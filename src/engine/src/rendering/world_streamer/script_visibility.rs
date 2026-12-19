@@ -113,9 +113,9 @@ impl WorldStreamer {
         }))
     }
 
-    /// The full-detail cell holding the reference, drawn or staged.
     /// Where the placed reference `key` stands in engine units, from its first row or, for an item,
-    /// its position; none for a reference outside the drawn full-detail cells.
+    /// its position; none for a reference outside the drawn full-detail cells (its placement in the
+    /// database, `PlacedPositions`, covers those).
     pub(crate) fn placed_ref_position(&self, key: &str) -> Option<Vec3> {
         let entity = refr_entity_id(key);
         let res = self.full_cell(self.drawn_cell_of(key, entity).ok()?)?;
@@ -128,6 +128,7 @@ impl WorldStreamer {
         row.or_else(|| res.items.get(&entity).map(|item| item.position))
     }
 
+    /// The full-detail cell holding the reference, drawn or staged.
     fn drawn_cell_of(&self, key: &str, entity: EntityId) -> Result<(i32, i32), VisibilityError> {
         self.entity_cell
             .get(&entity)

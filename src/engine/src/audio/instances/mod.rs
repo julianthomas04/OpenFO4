@@ -62,6 +62,14 @@ fn next_instance_id() -> u64 {
     LAST_INSTANCE_ID.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// The id as long as a Papyrus int holds it; checked before the sound starts, as a sound whose id
+/// the script cannot hold could never be stopped.
+fn papyrus_id(id: u64) -> Result<u64, InstanceError> {
+    i32::try_from(id)
+        .map(|_| id)
+        .map_err(|_| InstanceError::IdsExhausted)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum InstanceError {
     #[error("the loop points of sound files are not loaded, so no script sound can play")]
@@ -72,6 +80,10 @@ pub enum InstanceError {
     NoListener,
     #[error("the sound's position {0} is not a finite point")]
     InvalidSource(Vec3),
+    #[error("the instance ids no longer fit a Papyrus int")]
+    IdsExhausted,
+    #[error("the source {0} of the sound stands nowhere the data knows")]
+    UnplacedSource(String),
     #[error("the world is not running (phase {0:?}), so the sound cannot play")]
     NotInWorld(Phase),
     #[error(transparent)]
@@ -284,6 +296,7 @@ impl SoundInstances {
             source,
             listener: self.listener,
         };
+        let id = papyrus_id(next_instance_id())?;
         let mut started: Vec<RunningLayer> = Vec::with_capacity(layers.len());
         for layer in layers {
             match start_layer(sfx, resolver, loops, &levels, layer, self.menu_open) {
@@ -294,7 +307,6 @@ impl SoundInstances {
                 }
             }
         }
-        let id = next_instance_id();
         self.running.insert(
             id,
             Instance {
@@ -322,9 +334,10 @@ impl SoundInstances {
     /// Stops the instance `id`. A looping layer that plays leaves its loop and plays on to the end
     /// of its file, tail included, and the instance is forgotten when kira reports it stopped; every
     /// other layer, one that a menu holds paused (measured: no tail is heard when the menu closes)
-    /// or that does not loop, is cut at once. MEASURED once on the vault klaxon (stopped 0.5 s
-    /// before its loop end: full level to the loop end, then the tail); a plain cut delayed by
-    /// 1.7 s is not excluded. The cut of a non-looping layer is ASSUMED. A stop of an instance
+    /// or that does not loop, is cut at once. MEASURED twice on the vault klaxon (stopped 0.5 s
+    /// before its loop end: full level to the loop end, then the tail): the tail is favoured, not
+    /// conclusively separated from a cut at the loop end. The cut of a non-looping layer is
+    /// ASSUMED. A stop of an instance
     /// that already plays out is ignored, as is an id that is 0, unknown or finished.
     pub fn stop(&mut self, sfx: &SfxOutput, id: u64) {
         let Some(instance) = self.running.get_mut(&id) else {

@@ -621,6 +621,12 @@ impl DbClient {
         PlacedObject::get(cell, &self.conn, self.schema)
     }
 
+    /// Where the placed reference `form_key` stands in Bethesda space; none when the database has
+    /// no position for it.
+    pub fn get_placed_position(&self, form_key: &str) -> anyhow::Result<Option<[f64; 3]>> {
+        placed_objects::position_of(&self.conn, form_key)
+    }
+
     #[instrument(skip(self, cells))]
     pub fn get_placed_objects_batched(&self, cells: &[Cell]) -> anyhow::Result<Vec<PlacedObject>> {
         PlacedObject::get_for_cells(cells, &self.conn, self.schema)

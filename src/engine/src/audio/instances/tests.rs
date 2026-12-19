@@ -238,6 +238,39 @@ mod stopping {
         assert_eq!(rig.live(), 0);
     }
 
+    fn tail_peak(rig: &mut Rig, id: u64) -> f32 {
+        render(&mut rig.audio, SAMPLE_RATE, SHORT);
+        rig.audio.stop_script_sound(id);
+        render(&mut rig.audio, SAMPLE_RATE, SHORT * 2);
+        rig.peak_over(SHORT / 2)
+    }
+
+    #[test]
+    fn a_stopped_instance_of_a_loop_and_a_one_shot_plays_out_the_loop_and_cuts_the_one_shot() {
+        let mut catalog = two_layer_catalog(false);
+        catalog
+            .sounds
+            .descriptors
+            .get_mut("stone_sound")
+            .unwrap()
+            .looping_flags = LOOPING_FLAGS;
+        let loop_end = u64::from(HALF_SECOND_SAMPLES) / 2 - 1;
+        let mut mixed = Rig::from_catalog(catalog, Some(loop_row(0, loop_end, SAMPLE_RATE)));
+        let mut alone = quarter_loop_rig();
+        let mixed_id = mixed.play_named(BOTH);
+        let alone_id = alone.play();
+
+        let with_one_shot = tail_peak(&mut mixed, mixed_id);
+        let loop_only = tail_peak(&mut alone, alone_id);
+
+        assert!(loop_only > 0.0);
+        assert!(
+            (with_one_shot - loop_only).abs() < 1e-3,
+            "the one-shot played on: {with_one_shot} against {loop_only}"
+        );
+        assert_eq!(mixed.live(), 1);
+    }
+
     #[test]
     fn a_second_stop_of_an_instance_that_plays_out_changes_nothing() {
         let mut rig = quarter_loop_rig();
@@ -515,6 +548,15 @@ fn catalog_pausing_with(flags: u32) -> AnimationSoundCatalog {
 
 mod positioned {
     use super::*;
+
+    #[test]
+    fn an_id_a_papyrus_int_cannot_hold_is_refused_before_a_sound_starts() {
+        assert!(papyrus_id(i32::MAX as u64).is_ok());
+        assert!(matches!(
+            papyrus_id(i32::MAX as u64 + 1),
+            Err(InstanceError::IdsExhausted)
+        ));
+    }
 
     #[test]
     fn a_listener_set_between_syncs_lets_a_positioned_sound_start_before_the_next_one() {
@@ -891,6 +933,19 @@ mod menus {
         rig.sync_with(None, false);
         rig.peak_over(SHORT);
         assert!(rig.peak_over(SHORT) > 0.0);
+    }
+
+    #[test]
+    fn stopping_an_instance_that_is_fading_into_its_pause_cuts_it() {
+        let mut rig = rig(PAUSE_WITH_FADE);
+        let id = rig.play();
+        rig.peak_over(SHORT);
+        rig.sync_with(None, true);
+        rig.peak_over(MENU_PAUSE_FADE / 5);
+
+        rig.audio.stop_script_sound(id);
+
+        assert_eq!(rig.live(), 0, "it plays out instead of being cut");
     }
 
     #[test]

@@ -270,7 +270,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         event: FootstepEvent,
         material: Option<u32>,
     ) -> Result<(), AudioError> {
-        if !in_world(self.phase) {
+        if !self.phase.in_world() {
             return Ok(());
         }
         let Some(footsteps) = &mut self.footsteps else {
@@ -286,7 +286,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// and while no item sounds are set, like `play_footstep`. An error is fatal: item sound data
     /// that cannot be used, or a file that cannot be decoded or played.
     pub fn play_item_sound(&mut self, item: &str, kind: ItemSoundKind) -> Result<(), AudioError> {
-        if !in_world(self.phase) {
+        if !self.phase.in_world() {
             return Ok(());
         }
         let Some(sounds) = &mut self.item_sounds else {
@@ -319,7 +319,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         descriptor: &str,
         source: Option<Vec3>,
     ) -> u64 {
-        if !in_world(self.phase) {
+        if !self.phase.in_world() {
             return self.script_sounds.refuse(
                 script,
                 descriptor,
@@ -344,15 +344,27 @@ impl<B: AudioBackend> AudioSystem<B> {
         form_key: &str,
         source: Option<Vec3>,
     ) -> Option<ScriptSoundStart> {
-        let name = self
-            .sound_resolver
-            .as_ref()
-            .and_then(|resolver| resolver.editor_id_of(form_key))
-            .unwrap_or(form_key)
-            .to_owned();
+        let name = self.descriptor_name(form_key);
         let id = self.play_script_sound(script, &name, source);
         let length = self.script_sounds.length_of(id)?;
         Some(ScriptSoundStart { id, length })
+    }
+
+    /// The editor id of the sound descriptor `form_key`, or the key itself when it has none.
+    fn descriptor_name(&self, form_key: &str) -> String {
+        self.sound_resolver
+            .as_ref()
+            .and_then(|resolver| resolver.editor_id_of(form_key))
+            .unwrap_or(form_key)
+            .to_owned()
+    }
+
+    /// Refuses the sound `form_key` of `script` because its `source` stands nowhere the data
+    /// knows: an error once per script and descriptor, and no sound.
+    pub fn refuse_unplaced_script_sound(&mut self, script: &str, form_key: &str, source: &str) {
+        let name = self.descriptor_name(form_key);
+        let error = InstanceError::UnplacedSource(source.to_owned());
+        self.script_sounds.refuse(script, &name, &error);
     }
 
     /// Plays the sound of an event the HUD announces, at the listener, on the track of the script
@@ -383,7 +395,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// gameplay phases (`in_world`) and while no animation sounds are set, like `play_footstep`. A name that cannot be played is silent (see `AnimationSounds`); a file that
     /// cannot be decoded or played is a fatal error.
     pub fn play_animation_sound(&mut self, name: &str) -> Result<(), AudioError> {
-        if !in_world(self.phase) {
+        if !self.phase.in_world() {
             tracing::debug!("animation sound {name} dropped in phase {:?}", self.phase);
             return Ok(());
         }
@@ -402,7 +414,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// `play_item_sound`. An error is fatal: a descriptor that is not among the sounds set, or a
     /// file that cannot be decoded or played.
     pub fn play_sound_once(&mut self, descriptor: &str) -> Result<(), AudioError> {
-        if !in_world(self.phase) {
+        if !self.phase.in_world() {
             return Ok(());
         }
         let Some(sounds) = &mut self.one_shots else {
@@ -426,7 +438,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.events.advance();
         self.phase = frame.phase;
         self.report_backend_errors();
-        if !in_world(frame.phase) {
+        if !frame.phase.in_world() {
             self.script_sounds.stop_all(&self.script_output);
         }
         self.script_sounds.update(frame.listener, frame.menu_open);
@@ -555,7 +567,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         let Some(weather) = &mut self.weather else {
             return WeatherPlay::default();
         };
-        let input = input.filter(|_| in_world(self.phase));
+        let input = input.filter(|_| self.phase.in_world());
         match weather.update(input, time, self.plan_time) {
             Ok(play) => play,
             Err(error) => {
@@ -579,9 +591,4 @@ impl<B: AudioBackend> AudioSystem<B> {
             tracing::error!("{line}");
         }
     }
-}
-
-/// The phases the world plays in: its music, its footsteps and its weather.
-fn in_world(phase: Phase) -> bool {
-    matches!(phase, Phase::Revealing | Phase::InGame)
 }

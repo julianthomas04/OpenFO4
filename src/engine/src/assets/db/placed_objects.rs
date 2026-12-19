@@ -1,3 +1,5 @@
+use rusqlite::{Connection, OptionalExtension};
+
 use crate::assets::db::cells::Cell;
 use crate::assets::db::schema::{
     DbSchema, placed_object_item_select_list, placed_object_light_select_list,
@@ -477,10 +479,46 @@ fn median(values: &mut [f64]) -> f64 {
     }
 }
 
+/// Where the placed reference `form_key` stands in Bethesda space, from its row; none for a
+/// reference without a row or without a position.
+pub fn position_of(conn: &Connection, form_key: &str) -> anyhow::Result<Option<[f64; 3]>> {
+    let row = conn
+        .query_row(
+            "SELECT position_x, position_y, position_z FROM placed_objects WHERE form_key = ?1",
+            [form_key],
+            |row| {
+                Ok((
+                    row.get::<_, Option<f64>>(0)?,
+                    row.get::<_, Option<f64>>(1)?,
+                    row.get::<_, Option<f64>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(row.and_then(|(x, y, z)| Some([x?, y?, z?])))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::assets::db::test_support::{database_with, installed_database};
+
+    #[test]
+    fn a_placed_reference_has_the_position_of_its_row_and_an_unknown_one_has_none() {
+        let db = database_with(
+            "INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                 position_x, position_y, position_z)
+             VALUES ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, -2.5, 3),
+                    ('0C:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, NULL, 3);",
+        );
+
+        assert_eq!(
+            db.get_placed_position("0A:T.esm").unwrap(),
+            Some([1.0, -2.5, 3.0])
+        );
+        assert_eq!(db.get_placed_position("0C:T.esm").unwrap(), None);
+        assert_eq!(db.get_placed_position("0D:T.esm").unwrap(), None);
+    }
 
     const INSERT_REFS: &str = "INSERT INTO placed_objects
             (form_key, cell_form_key, base_object, object_type, position_x, position_y, position_z,

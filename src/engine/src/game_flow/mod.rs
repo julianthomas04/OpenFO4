@@ -49,6 +49,11 @@ pub enum Phase {
 }
 
 impl Phase {
+    /// The phases the world plays in: its music, its footsteps, its weather and its scripts' sounds.
+    pub fn in_world(self) -> bool {
+        matches!(self, Self::Revealing | Self::InGame)
+    }
+
     pub fn shows_menu(self) -> bool {
         matches!(self, Self::MainMenu | Self::SpawnSelect)
     }

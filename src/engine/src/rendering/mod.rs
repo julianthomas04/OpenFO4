@@ -888,6 +888,8 @@ pub struct State {
     scripts: script_link::ScriptLink,
     /// Where the lengths of script sounds come from when there is no audio device.
     sound_timing: Option<LazySoundResolver>,
+    /// Where the references scripts start sounds at were placed, wherever their cells are.
+    placed_positions: script_link::PlacedPositions,
     /// Dev override (`OPENFO4_AUTO_CHARACTER`): spawn skinned characters playing given clips.
     auto_characters: AutoCharacters,
     reveal_texture_check: RevealTextureCheck,
@@ -2442,6 +2444,7 @@ impl State {
             )
         });
         let sound_timing = sound_timing.flatten();
+        let placed_positions = script_link::PlacedPositions::open(&db_path);
         let menu_video = MenuVideo::new(
             settings.menu_video,
             Path::new(asset_server.asset_location()),
@@ -2711,6 +2714,7 @@ impl State {
             auto_anim: AutoAnim::from_env(),
             scripts,
             sound_timing,
+            placed_positions,
             auto_characters: AutoCharacters::from_env(),
             reveal_texture_check: RevealTextureCheck::default(),
             sim,
@@ -4560,7 +4564,7 @@ impl State {
     fn sync_audio(&mut self, dt: f32) -> Result<(), AudioError> {
         self.play_footsteps()?;
         self.play_animation_sounds()?;
-        if !matches!(self.flow.phase(), Phase::Revealing | Phase::InGame) {
+        if !self.flow.phase().in_world() {
             self.scripts.sounds_cut();
         }
         if self.audio.is_none() {

@@ -25,7 +25,7 @@ pub(in crate::rendering) struct SoundSeam<'a, B: AudioBackend> {
     audio: Option<&'a mut AudioSystem<B>>,
     /// Where lengths come from without an audio device.
     timing: Option<&'a mut LazySoundResolver>,
-    /// Where the reference `key` stands, in game units; none outside the drawn cells.
+    /// Where the reference `key` stands, in game units; none when the data does not say.
     position: &'a dyn Fn(&str) -> Option<Vec3>,
     /// The key of the player's reference, whose sounds sound at the listener.
     player: &'a str,
@@ -46,19 +46,16 @@ impl<'a, B: AudioBackend> SoundSeam<'a, B> {
         }
     }
 
-    /// Where the sound of `request` stands, or none when it sounds at the listener: for the
-    /// player's own sounds, with no source, and for a source outside the drawn cells.
-    fn source_position(&self, request: &SoundRequest<'_>) -> Option<Vec3> {
-        let source = request.source.filter(|source| source.key != self.player)?;
-        let position = (self.position)(&source.key);
-        if position.is_none() {
-            tracing::debug!(
-                target: LOG_TARGET,
-                "the source {} of a script sound is in no drawn cell; it sounds at the listener",
-                source.key
-            );
-        }
-        position
+    /// Where the sound of `request` stands: at the listener for the player's own sounds and
+    /// for a sound with no source, at the source otherwise; `Err` with the key of a source whose
+    /// position is not known.
+    fn source_position<'r>(&self, request: &SoundRequest<'r>) -> Result<Option<Vec3>, &'r str> {
+        let Some(source) = request.source.filter(|source| source.key != self.player) else {
+            return Ok(None);
+        };
+        (self.position)(&source.key)
+            .map(Some)
+            .ok_or(source.key.as_str())
     }
 
     /// The length of the sound with no audio device, from the sound files alone; the id is 0, as
@@ -81,9 +78,10 @@ impl<'a, B: AudioBackend> SoundSeam<'a, B> {
                 seconds: seconds_of(length),
             }),
             Err(error) => {
-                crate::utils::error_once(&format!("sound-timing:{name}"), || {
+                let script = request.script;
+                crate::utils::error_once(&format!("sound-timing:{script}:{name}"), || {
                     format!(
-                        "{LOG_TARGET}: the sound {name} cannot be timed without an audio device: {error}"
+                        "{LOG_TARGET}: {script} cannot time the sound {name} without an audio device: {error}"
                     )
                 });
                 None
@@ -94,20 +92,21 @@ impl<'a, B: AudioBackend> SoundSeam<'a, B> {
 
 impl<B: AudioBackend> SoundHost for SoundSeam<'_, B> {
     fn play(&mut self, request: &SoundRequest<'_>) -> Option<StartedSound> {
-        let position = self.source_position(request);
-        let Some(audio) = self.audio.as_deref_mut() else {
+        if self.audio.is_none() {
             return self.timed_without_device(request);
+        }
+        let position = self.source_position(request);
+        let audio = self.audio.as_deref_mut()?;
+        let position = match position {
+            Ok(position) => position,
+            Err(source) => {
+                audio.refuse_unplaced_script_sound(request.script, &request.sound.key, source);
+                return None;
+            }
         };
         let started = audio.start_script_sound(request.script, &request.sound.key, position)?;
-        let Ok(id) = i32::try_from(started.id) else {
-            audio.stop_script_sound(started.id);
-            crate::utils::error_once("script-sound-id-range", || {
-                format!("{LOG_TARGET}: the instance ids of script sounds outgrew a Papyrus int")
-            });
-            return None;
-        };
         Some(StartedSound {
-            id,
+            id: i32::try_from(started.id).ok()?,
             seconds: seconds_of(started.length),
         })
     }
@@ -135,8 +134,8 @@ mod tests {
     use crate::assets::db::sound_file_loops::SoundFileLoops;
     use crate::audio::test_support::footsteps::{STONE_FILE, all_files, catalog as sound_tables};
     use crate::audio::test_support::{
-        HALF_SECOND_SAMPLES, MockAudio, SAMPLE_RATE, SEED, mock_manager_settings, sine_flac,
-        write_audio_file,
+        HALF_SECOND_SAMPLES, MockAudio, SAMPLE_RATE, SEED, SharedBuffer, mock_manager_settings,
+        sine_flac, write_audio_file,
     };
     use crate::audio::{AudioFrame, MenuMusicSettings};
     use crate::game_flow::Phase;
@@ -296,14 +295,20 @@ mod tests {
     }
 
     #[test]
-    fn a_source_outside_the_drawn_cells_sounds_at_the_listener() {
+    fn a_source_the_data_does_not_place_plays_nothing_and_is_an_error_once_per_script_and_sound() {
         let mut rig = rig(false);
         let positions = Positions::new();
+        let log = SharedBuffer::default();
+        let _guard = log.capture("openfo4=error");
 
-        let started = play_from(&mut rig, &positions, Some("far_away"));
+        let first = play_from(&mut rig, &positions, Some("far_away"));
+        let second = play_from(&mut rig, &positions, Some("far_away"));
 
-        assert!(started.is_some());
-        assert_eq!(*positions.asked.borrow(), ["far_away"]);
+        assert_eq!((first, second), (None, None));
+        assert_eq!(*positions.asked.borrow(), ["far_away", "far_away"]);
+        let logged = log.drain();
+        assert_eq!(logged.matches("QuestScript").count(), 1, "{logged}");
+        assert!(logged.contains("far_away"), "{logged}");
     }
 
     #[test]

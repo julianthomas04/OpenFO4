@@ -59,10 +59,12 @@ impl State {
             audio.set_listener(crate::bethesda_space::position_from_engine(self.camera.eye));
         }
         let streamer = &self.streamer;
+        let placed_positions = &self.placed_positions;
         let position = |key: &str| {
             streamer
                 .placed_ref_position(key)
                 .map(crate::bethesda_space::position_from_engine)
+                .or_else(|| placed_positions.position_of(key))
         };
         let player = player_form();
         let mut sounds = SoundSeam::new(
