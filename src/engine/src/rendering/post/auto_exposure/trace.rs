@@ -37,12 +37,13 @@ impl Step {
 /// Follows the readbacks of the meter to the frames they were metered in. A frame starts with the
 /// poll of the readback ring, which the renderer makes once per frame before it writes the
 /// parameters of the frame and records its meter pass. The line of a frame is written when the
-/// next frame starts.
+/// next frame starts. A frame whose meter pass was not recorded has no line, so `frame` skips it.
 #[derive(Default)]
 pub(super) struct ExposureTrace {
     frames_started: u64,
     frame_started: Option<Instant>,
-    step: Cell<Option<Step>>,
+    written_step: Cell<Option<Step>>,
+    encoded_step: Option<Step>,
     slot_frames: [u64; SLOTS],
     latest: Option<(u64, ExposureReadout)>,
 }
@@ -50,12 +51,16 @@ pub(super) struct ExposureTrace {
 impl ExposureTrace {
     /// The parameters of the current frame were written.
     pub(super) fn step_written(&self, params: &AutoExposureParams) {
-        self.step.set(Some(Step::of(params)));
+        self.written_step.set(Some(Step::of(params)));
     }
 
-    /// The state of the current frame was copied into `slot`.
-    pub(super) fn encoded(&mut self, slot: usize) {
-        self.slot_frames[slot] = self.frame();
+    /// The meter pass of the current frame was recorded, with its state copied into `slot` if
+    /// the ring had one. Only now does the written step count as the step of the frame.
+    pub(super) fn encoded(&mut self, slot: Option<usize>) {
+        self.encoded_step = self.written_step.take();
+        if let Some(slot) = slot {
+            self.slot_frames[slot] = self.frame();
+        }
     }
 
     /// The index of the current frame, the one the last `start_frame` began.
@@ -70,16 +75,17 @@ impl ExposureTrace {
 
     /// Starts the frame polled at `now` and returns the line of the frame before it: the newest
     /// readout that arrived by its end, so frames without an arrival repeat the previous one.
-    /// `None` for a frame that wrote no parameters and until the first arrival.
+    /// `None` for a frame without a meter pass and until the first arrival.
     pub(super) fn start_frame(&mut self, now: Instant) -> Option<String> {
         let line = self.finished_line(now);
+        self.written_step.set(None);
         self.frames_started += 1;
         self.frame_started = Some(now);
         line
     }
 
-    fn finished_line(&self, now: Instant) -> Option<String> {
-        let step = self.step.take();
+    fn finished_line(&mut self, now: Instant) -> Option<String> {
+        let step = self.encoded_step.take();
         let (metered_frame, readout) = self.latest?;
         let frame_ms = (now - self.frame_started?).as_secs_f32() * 1000.0;
         Some(format_line(
@@ -141,7 +147,7 @@ mod tests {
     ) -> Option<String> {
         let line = trace.start_frame(at);
         trace.step_written(params);
-        trace.encoded(slot);
+        trace.encoded(Some(slot));
         line
     }
 
@@ -277,6 +283,40 @@ mod tests {
         assert!(first.contains("frame=0 ") && second.contains("frame=1 "));
         assert!(first.contains("metered_frame=0 ") && second.contains("metered_frame=0 "));
         assert!(first.contains("frame_ms=5.000 ") && second.contains("frame_ms=4.000 "));
+    }
+
+    #[test]
+    fn a_frame_without_a_meter_pass_has_no_line_and_the_next_one_keeps_its_own_step() {
+        let start = Instant::now();
+        let at = |frame: u64| start + Duration::from_millis(10 * frame);
+        let mut trace = ExposureTrace::default();
+        run_frame(&mut trace, at(0), 0, &params(0.01));
+        trace.arrived(0, readout(0.5, 0.25, 2.0));
+        trace.start_frame(at(1));
+        trace.step_written(&params(0.02));
+
+        let skipped = run_frame(&mut trace, at(2), 1, &params(0.03));
+        let metered = run_frame(&mut trace, at(3), 2, &params(0.04));
+
+        assert_eq!(skipped, None);
+        let metered = metered.unwrap();
+        assert!(metered.starts_with("exposure_trace frame=2 "), "{metered}");
+        assert!(metered.contains(" dt_ms=30.000 "), "{metered}");
+    }
+
+    #[test]
+    fn a_meter_pass_without_a_readback_slot_still_counts_as_the_frames_step() {
+        let start = Instant::now();
+        let mut trace = ExposureTrace::default();
+        run_frame(&mut trace, start, 0, &params(0.01));
+        trace.arrived(0, readout(0.5, 0.25, 2.0));
+        trace.start_frame(start + Duration::from_millis(5));
+        trace.step_written(&params(0.02));
+        trace.encoded(None);
+
+        let line = trace.start_frame(start + Duration::from_millis(10));
+
+        assert!(line.unwrap().contains(" dt_ms=20.000 "));
     }
 
     #[test]

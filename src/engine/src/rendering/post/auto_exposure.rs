@@ -208,11 +208,12 @@ impl AutoExposure {
             pass.set_pipeline(&self.adapt_pipeline);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        if let Some(slot) = self.ring.acquire() {
+        let slot = self.ring.acquire();
+        if let Some(slot) = slot {
             encoder.copy_buffer_to_buffer(&self.state, 0, self.ring.buffer(slot), 0, STATE_BYTES);
-            if let Some(trace) = &mut self.trace {
-                trace.encoded(slot);
-            }
+        }
+        if let Some(trace) = &mut self.trace {
+            trace.encoded(slot);
         }
     }
 

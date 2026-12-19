@@ -11,7 +11,7 @@ data, such as collision and navmeshes, over the scene.
 ## Profiling
 
 `OPENFO4_PERF_LOG=1` writes one line of frame statistics per second to the log.
-`OPENFO4_EXPOSURE_TRACE=1` logs the exposure meter's measured and adapted luminance, the exposure and the adaptation step once per frame. A readout arrives a few frames after the frame it was metered in (`metered_frame`), more at high frame rates; that frame's own line (`frame`) holds its step.
+`OPENFO4_EXPOSURE_TRACE=1` logs the exposure meter's measured and adapted luminance, the exposure and the adaptation step once per frame. A readout arrives a few frames after the frame it was metered in (`metered_frame`), more at high frame rates; that frame's own line (`frame`) holds its step. Frames without a meter pass have no line.
 Tracy can be used to profile the engine by building with the `tracy` feature.
 
 ## Logging
