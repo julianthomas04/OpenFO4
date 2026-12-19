@@ -110,6 +110,8 @@ const PACKAGE_OWNER_QUEST_TABLES_FIX: &str = "esm-only --tables packages";
 const GLOBAL_CONSTANT_COLUMNS: &[&str] = &["constant"];
 /// The installer command that fills the global constant column.
 const GLOBAL_CONSTANT_TABLES_FIX: &str = "esm-only --tables globals";
+/// The installer command that fills the placed primitive table.
+const PLACED_PRIMITIVES_TABLES_FIX: &str = "esm-only --tables placed_primitives";
 /// `npcs.template` and `npcs.template_flags` (TPLT and the template use flags).
 const NPC_TEMPLATE_COLUMNS: &[&str] = &["template", "template_flags"];
 /// `npc_template_actors`: the template actor of each template use (TPTA).
@@ -118,6 +120,8 @@ const NPC_TEMPLATE_ACTOR_COLUMNS: &[&str] = &["npc", "slot", "template"];
 const NPC_KEYWORD_COLUMNS: &[&str] = &["keywords"];
 /// `placed_linked_refs`: the linked references of placed references (XLKR).
 const PLACED_LINKED_REF_COLUMNS: &[&str] = &["ref", "ord", "keyword", "target"];
+/// `placed_primitives`: the XPRM volume of placed references, the columns the trigger volumes read.
+const PLACED_PRIMITIVE_COLUMNS: &[&str] = &["ref", "type", "bounds_x", "bounds_y", "bounds_z"];
 const WEAPON_DEFAULT_MODS_COLUMNS: &[&str] = &["default_mods"];
 const OBJECT_MOD_MODEL_COLUMNS: &[&str] = &["model_path", "attach_point_name", "properties"];
 const LOAD_SCREEN_COLUMNS: &[&str] = &[
@@ -400,6 +404,7 @@ pub enum ColumnGroup {
     NpcTemplate,
     NpcKeywords,
     PlacedLinkedRefs,
+    PlacedPrimitives,
     ScriptAttachment,
     ScriptFragment,
     LinkedRef,
@@ -455,6 +460,7 @@ impl std::fmt::Display for ColumnGroup {
             Self::NpcTemplate => "NPC template",
             Self::NpcKeywords => "NPC keywords",
             Self::PlacedLinkedRefs => "placed linked references",
+            Self::PlacedPrimitives => "placed primitives",
             Self::ScriptAttachment => "script attachment",
             Self::ScriptFragment => "script fragment",
             Self::LinkedRef => "linked reference",
@@ -720,6 +726,8 @@ pub struct DbSchema {
     pub npc_keyword_column_present: bool,
     /// `placed_linked_refs`.
     pub placed_linked_refs_table_present: bool,
+    /// `placed_primitives`.
+    pub placed_primitives_table_present: bool,
     /// The script attachment, script fragment, linked reference and form keyword tables, all or
     /// none. Without them scripts stay off.
     pub script_tables_present: bool,
@@ -978,6 +986,12 @@ impl DbSchema {
                 "placed_linked_refs",
                 PLACED_LINKED_REF_COLUMNS,
             )?,
+            placed_primitives_table_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedPrimitives,
+                "placed_primitives",
+                PLACED_PRIMITIVE_COLUMNS,
+            )?,
             script_tables_present: script_tables_present(conn)?,
         })
     }
@@ -1144,6 +1158,11 @@ impl DbSchema {
             if !self.placed_linked_refs_table_present {
                 tracing::warn!(
                     "placed_linked_refs table missing (database predates the linked reference export); quest conditions cannot tell linked references"
+                );
+            }
+            if !self.placed_primitives_table_present {
+                tracing::warn!(
+                    "placed_primitives table missing (database predates the placed primitive export); no primitive is a trigger volume. Fix: run the installer with `{PLACED_PRIMITIVES_TABLES_FIX}`"
                 );
             }
         });
@@ -1487,5 +1506,63 @@ fn column_group_present(
             missing,
         }
         .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::db::test_support::{database_with, open_database_with};
+
+    #[test]
+    fn the_installer_schema_has_the_placed_primitives_table() {
+        let db = database_with("");
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(schema.placed_primitives_table_present);
+    }
+
+    #[test]
+    fn a_database_without_the_placed_primitives_table_reports_it_missing() {
+        let db = database_with("DROP TABLE placed_primitives;");
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(!schema.placed_primitives_table_present);
+    }
+
+    #[test]
+    fn a_placed_primitives_table_missing_a_column_the_engine_reads_is_an_error() {
+        let error = open_database_with("ALTER TABLE placed_primitives DROP COLUMN bounds_z;")
+            .err()
+            .expect("a torn placed_primitives table must not open");
+
+        assert!(format!("{error:#}").contains("bounds_z"), "{error:#}");
+    }
+
+    #[test]
+    fn the_installer_schema_turns_off_the_npc_template_and_keyword_warnings() {
+        let db = database_with("");
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(schema.npc_template_columns_present);
+        assert!(schema.npc_keyword_column_present);
+    }
+
+    #[test]
+    fn a_database_without_the_npc_template_and_keyword_columns_reports_them_missing() {
+        let db = database_with(
+            "DROP TABLE npc_template_actors;
+             ALTER TABLE npcs DROP COLUMN template;
+             ALTER TABLE npcs DROP COLUMN template_flags;
+             ALTER TABLE npcs DROP COLUMN keywords;",
+        );
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(!schema.npc_template_columns_present);
+        assert!(!schema.npc_keyword_column_present);
     }
 }

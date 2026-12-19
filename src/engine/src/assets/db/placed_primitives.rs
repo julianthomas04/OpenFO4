@@ -120,14 +120,14 @@ pub(super) fn base_model_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::db::test_support::{PLACED_PRIMITIVES_TABLE as TABLE, database_with};
+    use crate::assets::db::test_support::database_with;
 
     #[test]
     fn a_box_reads_half_its_stored_size_and_a_reference_without_a_row_has_none() {
-        let db = database_with(&format!(
-            "{TABLE} INSERT INTO placed_primitives VALUES
-               ('A', 1, 240.0, 161.0, 80.0, 0, 0, 0, 0.0), ('B', 2, 50.0, 50.0, 50.0, 0, 0, 0, 0.0);"
-        ));
+        let db = database_with(
+            "INSERT INTO placed_primitives VALUES
+               ('A', 1, 240.0, 161.0, 80.0, 0, 0, 0, 0.0), ('B', 2, 50.0, 50.0, 50.0, 0, 0, 0, 0.0);",
+        );
 
         let primitives = of_refs(&db.conn, &["A", "C"]).unwrap();
 
@@ -145,9 +145,8 @@ mod tests {
 
     #[test]
     fn an_unknown_type_fails_the_read_naming_the_reference() {
-        let db = database_with(&format!(
-            "{TABLE} INSERT INTO placed_primitives VALUES ('A', 9, 1, 1, 1, 0, 0, 0, 0);"
-        ));
+        let db =
+            database_with("INSERT INTO placed_primitives VALUES ('A', 9, 1, 1, 1, 0, 0, 0, 0);");
 
         let message = format!("{:#}", of_refs(&db.conn, &["A"]).unwrap_err());
 
@@ -156,7 +155,7 @@ mod tests {
 
     #[test]
     fn a_database_without_the_table_is_an_error() {
-        let db = database_with("");
+        let db = database_with("DROP TABLE placed_primitives;");
 
         assert!(of_refs(&db.conn, &["A"]).is_err());
     }
@@ -177,6 +176,24 @@ mod tests {
                 ("ACTI".to_owned(), "Traps\\Wire.nif".to_owned()),
                 ("MSTT".to_owned(), "Props\\Can.nif".to_owned()),
             ])
+        );
+    }
+
+    #[test]
+    #[ignore = "needs an installation converted with the placed_primitives table (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
+    fn the_installed_database_has_a_non_empty_placed_primitives_table() {
+        let db = crate::assets::db::test_support::installed_database();
+
+        let rows: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM placed_primitives", [], |row| {
+                row.get(0)
+            })
+            .expect("the installed database has no placed_primitives table; run the installer's esm-only with `--tables placed_primitives`");
+
+        assert!(
+            rows > 0,
+            "the installed database's placed_primitives table is empty: no trigger volume would exist"
         );
     }
 }

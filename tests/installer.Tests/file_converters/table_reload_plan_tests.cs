@@ -32,11 +32,11 @@ namespace InstallerTests
         }
 
         [Fact]
-        public void Create_NpcFactionsTable_PlansTheNpcJobWithItsFactionRows()
+        public void Create_NpcFactionsTable_PlansTheNpcJobWithItsFactionAndTemplateRows()
         {
             var plan = TableReloadPlan.Create(["npc_factions"]);
 
-            Assert.Equal(["npc_factions", "npcs"], plan.Tables);
+            Assert.Equal(["npc_factions", "npc_template_actors", "npcs"], plan.Tables);
             Assert.Equal(["NPC_"], plan.RecordTypes);
         }
 
@@ -184,7 +184,7 @@ namespace InstallerTests
         {
             var withoutRecords = ESMLoader.AllJobs.Where(job => job.RecordTypes.Length == 0).SelectMany(job => job.Tables).Order(StringComparer.Ordinal);
 
-            Assert.Equal(["cell_places", "location_music", "placed_location_ref_types", "region_areas", "region_music", "worldspace_music"], withoutRecords);
+            Assert.Equal(["cell_places", "location_music", "placed_location_ref_types", "placed_primitives", "region_areas", "region_music", "worldspace_music"], withoutRecords);
         }
 
         [Fact]

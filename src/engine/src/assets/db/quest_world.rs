@@ -557,11 +557,20 @@ mod tests {
     }
 
     #[test]
-    fn the_tables_this_installer_does_not_write_read_as_unknown() {
-        let world = rows(WITHOUT_SCRIPT_TABLES);
+    fn the_tables_an_older_installer_did_not_write_read_as_unknown() {
+        let world = rows(&format!(
+            "DROP TABLE npc_template_actors; {WITHOUT_SCRIPT_TABLES}"
+        ));
 
         assert_eq!(world.npc_templates, None);
         assert_eq!(world.linked_refs, None);
+    }
+
+    #[test]
+    fn the_installer_schema_has_the_npc_template_table_so_templates_read_as_known() {
+        let world = rows(WITHOUT_SCRIPT_TABLES);
+
+        assert_eq!(world.npc_templates, Some(Vec::new()));
     }
 
     #[test]

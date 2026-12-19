@@ -76,6 +76,16 @@ These LCTN subrecords are not read, so their data is not in the database. Each h
 - `LCEC`, `ACEC`, `RCEC`, `LocationCellEncounterCell`: a location with a list of cell coordinates.
 - `LCEP`, `ACEP`, `LocationCellEnablePoint`: an actor and a reference with a cell grid.
 
+`placed_primitives` holds the `XPRM` primitive of each placed reference the cell load keeps: its shape (`type`: 0 none, 1 box, 2 sphere,
+3 plane, 4 line, 5 ellipsoid), bounds, display colour and the unknown float behind the colour. The plugin reader library doubles the
+bounds it reads, so the stored bounds are a box's full edge length and a sphere's diameter, and the engine halves them. Its job reads
+only the placed references, so reloading it leaves `cells` alone.
+
+`npcs.template` is the NPC's `TPLT` template and `npcs.template_flags` its raw template-use word, which says which of the 13 template
+slots the NPC inherits. `npc_template_actors` holds the actor each slot names, one row per slot whose `TPTA` entry is set; slot `n` is
+flag bit `1 << n`. `npcs.keywords` is a JSON array of the NPC's keyword form keys in record order, NULL when it has none. The `NPC_`
+job fills all four.
+
 `scenes.quest` is the scene's parent quest, NULL when the record names none. `dialog_topics.quest` is the topic's quest, and
 `topic_infos` pairs each `dialog_responseses` row with the topic it sits under. `packages.owner_quest` is the quest a package
 belongs to, NULL when it names none. `globals.constant` is 1 for a global with the constant record flag.

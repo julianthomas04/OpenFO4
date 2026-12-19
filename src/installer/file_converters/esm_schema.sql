@@ -177,7 +177,10 @@ CREATE TABLE IF NOT EXISTS npcs (
     confidence INTEGER,
     flags TEXT,                         -- JSON
     appearance TEXT,                    -- JSON: Face morphs, hair, etc.
-    ai_data TEXT                        -- JSON
+    ai_data TEXT,                       -- JSON
+    template TEXT,                      -- TPLT: NPC_ or LVLN form_key the actor takes data from
+    template_flags INTEGER,             -- ACBS template flags: which slots the actor inherits (Traits 0x1, Stats 0x2, Factions 0x4, Spell list 0x8, AI data 0x10, AI packages 0x20, Model or animation 0x40, Base data 0x80, Inventory 0x100, Script 0x200, Default package list 0x400, Attack data 0x800, Keywords 0x1000)
+    keywords TEXT                       -- JSON: KWDA form_keys
 );
 
 CREATE INDEX IF NOT EXISTS idx_npcs_race ON npcs(race);
@@ -192,6 +195,17 @@ CREATE TABLE IF NOT EXISTS npc_factions (
 
 CREATE INDEX IF NOT EXISTS idx_npc_factions_npc ON npc_factions(npc);
 
+-- TPTA: the actor each template slot of an NPC names; slots whose entry is null have no row.
+-- npcs.template_flags decides whether a slot is inherited, and the entry here gives the template for that slot.
+-- Open question: whether a slot flagged as inherited with a null entry falls back to npcs.template (TPLT). Decide from real data.
+-- slot: 0 Traits, 1 Stats, 2 Factions, 3 Spell list, 4 AI data, 5 AI packages, 6 Model or animation, 7 Base data,
+-- 8 Inventory, 9 Script, 10 Default package list, 11 Attack data, 12 Keywords; slot n is flag bit 1 << n.
+CREATE TABLE IF NOT EXISTS npc_template_actors (
+    npc TEXT NOT NULL,                  -- npcs.form_key
+    slot INTEGER NOT NULL,
+    template TEXT NOT NULL,             -- NPC_ or LVLN form_key
+    PRIMARY KEY (npc, slot)
+);
 -- Factions
 CREATE TABLE IF NOT EXISTS factions (
     form_key TEXT PRIMARY KEY REFERENCES records(form_key),
@@ -635,6 +649,20 @@ CREATE TABLE IF NOT EXISTS placed_location_ref_types (
     ord INTEGER NOT NULL,
     ref_type TEXT NOT NULL,
     PRIMARY KEY (ref, ord)
+);
+
+-- XPRM of every kept REFR: the volume a trigger, sound zone, fog or sandbox-location reference describes.
+-- The volume is centred on the reference's own position and oriented by its rotation (placed_objects, Bethesda space, rotation in radians).
+CREATE TABLE IF NOT EXISTS placed_primitives (
+    ref TEXT PRIMARY KEY,               -- placed_objects.form_key
+    type INTEGER NOT NULL,              -- 0 none, 1 box, 2 sphere, 3 plane, 4 line, 5 ellipsoid
+    bounds_x REAL NOT NULL,             -- XPRM Bounds in game units as the plugin reader gives them: twice the raw value on every axis, so a box's full edge length and a sphere's diameter (halved by the engine)
+    bounds_y REAL NOT NULL,
+    bounds_z REAL NOT NULL,
+    color_r INTEGER NOT NULL,           -- editor display colour, 0..255
+    color_g INTEGER NOT NULL,
+    color_b INTEGER NOT NULL,
+    unknown REAL NOT NULL               -- the float after the colour (xEdit: Unknown); meaning not documented
 );
 
 -- The reference lists of a location (LCTN). list is static (ACSR/LCSR/RCSR), unique (ACUN/LCUN/RCUN) or persistent (ACPR/LCPR/RCPR).

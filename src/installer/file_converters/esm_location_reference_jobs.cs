@@ -65,8 +65,7 @@ namespace AssetConverter
 
         internal static IReadOnlyList<object?[]> PlacedLocationRefTypeRows(IFallout4ModGetter file, ReadFailureTally readFailures)
         {
-            var batches = file.Worldspaces.Select(worldspace => WorldspaceCells(worldspace, readFailures)).Append(TopLevelCells(file, readFailures));
-            return batches.SelectMany(cells => cells)
+            return AllCells(file, readFailures)
                 .SelectMany(cell => (cell.Persistent ?? []).Concat(cell.Temporary ?? []))
                 .SelectMany(placed => (PlacedReferences.LocationRefTypes(placed) ?? []).Select((refType, ord) => new object?[]
                 {
