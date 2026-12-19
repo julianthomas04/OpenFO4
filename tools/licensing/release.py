@@ -79,16 +79,48 @@ def cargo_dependency_ids(repo):
     return {f'cargo:{name}/{version}' for name, version in re.findall(r'^([^\s]+) v([^\s]+)', tree, re.M)}
 
 
+RELEASE_PROJECTS = (('src/installer', 'installer'), ('tools/bink2-decoder', 'Bink2Decoder'))
+
+
+def deps_packages(path):
+    data = load(path)
+    return {'nuget:' + name.lower(): package for name, package in data['targets'][data['runtimeTarget']['name']].items()
+            if data['libraries'][name]['type'] == 'package'}
+
+
 def nuget_dependency_ids(repo):
     ids = set()
-    for project, program in (('src/installer', 'installer'), ('tools/bink2-decoder', 'Bink2Decoder')):
+    for project, program in RELEASE_PROJECTS:
         path = repo / project / f'bin/Release/net8.0/win-x64/{program}.deps.json'
         if not path.is_file():
             raise ReleaseError(f'Build the Release win-x64 project before packaging its dependencies: {project}')
-        data = load(path)
-        for name, package in data['targets'][data['runtimeTarget']['name']].items():
-            if data['libraries'][name]['type'] == 'package' and any(package.get(kind) for kind in ('runtime', 'native', 'resources', 'runtimeTargets')):
-                ids.add('nuget:' + name.lower())
+        ids |= {ident for ident, package in deps_packages(path).items()
+                if any(package.get(kind) for kind in ('runtime', 'native', 'resources', 'runtimeTargets'))}
+    return ids
+
+
+def lock_package_ids(path):
+    data = load(path)
+    if data.get('version') != 1:
+        raise ReleaseError(f'Unsupported NuGet lock file: {path}')
+    ids = set()
+    for packages in data['dependencies'].values():
+        for name, package in packages.items():
+            if package['type'] == 'Project':
+                continue
+            if 'resolved' not in package:
+                raise ReleaseError(f'Unresolved package {name} in {path}')
+            ids.add(f'nuget:{name}/{package["resolved"]}'.lower())
+    return ids
+
+
+def nuget_lock_ids(repo):
+    ids = set()
+    for project, _ in RELEASE_PROJECTS:
+        path = repo / project / 'packages.release.lock.json'
+        if not path.is_file():
+            raise ReleaseError(f'Missing release lock file: {path}')
+        ids |= lock_package_ids(path)
     return ids
 
 
@@ -142,10 +174,12 @@ def inventory_problems(repo, cargo_ids, nuget_ids):
 
 def check(repo):
     cargo_ids = cargo_dependency_ids(repo)
-    problems = inventory_problems(repo, cargo_ids, set())
+    nuget_ids = nuget_lock_ids(repo)
+    problems = inventory_problems(repo, cargo_ids, nuget_ids)
     if problems:
         raise ReleaseError('\n'.join(problems))
-    print(f'{len(cargo_ids)} Cargo packages in the Windows runtime tree, all inventoried with matching inputs.')
+    print(f'{len(cargo_ids)} Cargo packages in the Windows runtime tree and {len(nuget_ids)} NuGet packages in the release lock files, '
+          'all inventoried with matching inputs.')
 
 
 def package_components(repo):

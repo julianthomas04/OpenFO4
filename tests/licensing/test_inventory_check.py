@@ -1,7 +1,10 @@
 """Behaviour of the release inventory check: which shipped dependencies and referenced inputs it rejects."""
 
+import contextlib
 import hashlib
+import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -12,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "tools" / "licensing"))
 import release  # noqa: E402
 
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "release-graph"
 LICENSE_BYTES = b"Permission is hereby granted, free of charge."
 
 
@@ -22,7 +26,7 @@ def component(ident, license_path=None, license_bytes=LICENSE_BYTES, role="devel
     return {"id": ident, "role": role, "licenseFiles": files, "sourceInputs": []}
 
 
-class InventoryCheckTests(unittest.TestCase):
+class TempRepo(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -30,6 +34,8 @@ class InventoryCheckTests(unittest.TestCase):
         (self.repo / "tools/licensing").mkdir(parents=True)
         (self.repo / "LICENSE").write_bytes(LICENSE_BYTES)
 
+
+class InventoryCheckTests(TempRepo):
     def write_ledger(self, *components):
         path = self.repo / "tools/licensing/reviewed-packages.json"
         path.write_text(json.dumps({"schema": 1, "components": list(components)}), encoding="utf-8")
@@ -83,17 +89,100 @@ class InventoryCheckTests(unittest.TestCase):
         self.assertIn("Nonportable input path", problem)
 
 
-class CheckCommandTests(unittest.TestCase):
-    def test_failure_lists_every_missing_dependency(self):
-        with tempfile.TemporaryDirectory() as directory:
-            repo = Path(directory)
-            (repo / "tools/licensing").mkdir(parents=True)
-            (repo / "tools/licensing/reviewed-packages.json").write_text('{"schema": 1, "components": []}', encoding="utf-8")
-            with mock.patch.object(release, "cargo_dependency_ids", return_value={"cargo:a/1.0.0", "cargo:b/2.0.0"}):
-                with self.assertRaises(release.ReleaseError) as raised:
-                    release.check(repo)
-        self.assertEqual("Missing inventory: cargo:a/1.0.0\nMissing inventory: cargo:b/2.0.0", str(raised.exception))
+class CheckCommandTests(TempRepo):
+    def setUp(self):
+        super().setUp()
+        for project, program in release.RELEASE_PROJECTS:
+            target = self.repo / project / "packages.release.lock.json"
+            target.parent.mkdir(parents=True)
+            shutil.copyfile(FIXTURES / f"{program}.packages.release.lock.json", target)
+        cargo = mock.patch.object(release, "cargo_dependency_ids", return_value=set())
+        self.cargo_ids = cargo.start()
+        self.addCleanup(cargo.stop)
 
+    def write_ledger(self, ids):
+        path = self.repo / "tools/licensing/reviewed-packages.json"
+        components = [component(ident, "LICENSE") for ident in sorted(ids)]
+        path.write_text(json.dumps({"schema": 1, "components": components}), encoding="utf-8")
+
+    def lock_path(self, program):
+        project = {name: path for path, name in release.RELEASE_PROJECTS}[program]
+        return self.repo / project / "packages.release.lock.json"
+
+    def failure(self):
+        with self.assertRaises(release.ReleaseError) as raised:
+            release.check(self.repo)
+        return str(raised.exception)
+
+    def set_resolved_version(self, program, name, version):
+        path = self.lock_path(program)
+        lock = json.loads(path.read_text(encoding="utf-8"))
+        for packages in lock["dependencies"].values():
+            if name in packages:
+                packages[name]["resolved"] = version
+        path.write_text(json.dumps(lock), encoding="utf-8")
+
+    def test_release_lock_ids_equal_the_package_set_of_a_win_x64_deps_json(self):
+        published = set()
+        for _, program in release.RELEASE_PROJECTS:
+            published |= set(release.deps_packages(FIXTURES / f"{program}.deps.json"))
+        self.assertEqual(8, len(published))
+        self.assertEqual(published, release.nuget_lock_ids(self.repo))
+
+    def test_a_fully_inventoried_lock_passes_and_reports_the_nuget_count(self):
+        self.write_ledger(release.nuget_lock_ids(self.repo))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            release.check(self.repo)
+        self.assertIn("and 8 NuGet packages in the release lock files", output.getvalue())
+
+    def test_a_removed_nuget_entry_fails_with_its_id(self):
+        self.write_ledger(release.nuget_lock_ids(self.repo) - {"nuget:skiasharp/2.88.9"})
+        self.assertEqual("Missing inventory: nuget:skiasharp/2.88.9", self.failure())
+
+    def test_the_decoder_lock_is_checked_too(self):
+        self.write_ledger(release.nuget_lock_ids(self.repo))
+        self.set_resolved_version("Bink2Decoder", "Microsoft.NET.ILLink.Tasks", "8.0.33")
+        self.assertEqual("Missing inventory: nuget:microsoft.net.illink.tasks/8.0.33", self.failure())
+
+    def test_a_version_bump_in_the_lock_fails_with_the_new_id(self):
+        self.write_ledger(release.nuget_lock_ids(self.repo))
+        self.set_resolved_version("installer", "SkiaSharp", "2.88.10")
+        self.assertEqual("Missing inventory: nuget:skiasharp/2.88.10", self.failure())
+
+    def test_failure_lists_every_missing_dependency(self):
+        self.write_ledger(release.nuget_lock_ids(self.repo))
+        self.cargo_ids.return_value = {"cargo:a/1.0.0", "cargo:b/2.0.0"}
+        self.assertEqual("Missing inventory: cargo:a/1.0.0\nMissing inventory: cargo:b/2.0.0", self.failure())
+
+    def test_a_missing_release_lock_fails(self):
+        self.write_ledger(set())
+        self.lock_path("Bink2Decoder").unlink()
+        self.assertIn("Missing release lock file", self.failure())
+
+    def test_an_unsupported_lock_format_fails(self):
+        self.write_ledger(set())
+        self.lock_path("installer").write_text('{"version": 2, "dependencies": {}}', encoding="utf-8")
+        self.assertIn("Unsupported NuGet lock file", self.failure())
+
+    def test_an_unresolved_package_fails(self):
+        self.write_ledger(set())
+        self.lock_path("installer").write_text(
+            '{"version": 1, "dependencies": {"net8.0": {"SkiaSharp": {"type": "Transitive"}}}}', encoding="utf-8")
+        self.assertIn("Unresolved package SkiaSharp", self.failure())
+
+
+class PreparePackageSelectionTests(TempRepo):
+    def test_prepare_ships_only_packages_with_win_x64_assets(self):
+        for project, program in release.RELEASE_PROJECTS:
+            target = self.repo / project / f"bin/Release/net8.0/win-x64/{program}.deps.json"
+            target.parent.mkdir(parents=True)
+            shutil.copyfile(FIXTURES / f"{program}.deps.json", target)
+        self.assertEqual({"nuget:avalonia/11.3.22", "nuget:skiasharp/2.88.9", "nuget:skiasharp.nativeassets.win32/2.88.9"},
+                         release.nuget_dependency_ids(self.repo))
+
+
+class PackagePreparationTests(unittest.TestCase):
     def test_package_preparation_rejects_missing_inventory_with_the_same_message(self):
         with self.assertRaisesRegex(release.ReleaseError, "Add license/source inventory for dependencies: cargo:a/1.0.0, cargo:b/2.0.0"):
             release.require_reviewed({"cargo:b/2.0.0", "cargo:a/1.0.0"}, [])
