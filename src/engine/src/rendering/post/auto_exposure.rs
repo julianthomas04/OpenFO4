@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use wgpu::util::DeviceExt;
 
 use crate::rendering::{
@@ -7,6 +9,8 @@ use crate::rendering::{
     readback_ring::{ReadbackError, ReadbackRing},
     shaders,
 };
+
+use trace::{ExposureTrace, trace_enabled};
 
 const STATE_BYTES: u64 = std::mem::size_of::<ExposureReadout>() as u64;
 
@@ -59,6 +63,7 @@ pub struct AutoExposure {
     pub state: wgpu::Buffer,
     tile_sums: wgpu::Buffer,
     ring: ReadbackRing,
+    trace: Option<ExposureTrace>,
 }
 
 impl AutoExposure {
@@ -158,6 +163,7 @@ impl AutoExposure {
             state,
             tile_sums,
             ring: ReadbackRing::new(device, "auto_exposure", STATE_BYTES),
+            trace: trace_enabled(crate::utils::env_flag).then(ExposureTrace::default),
         }
     }
 
@@ -190,6 +196,9 @@ impl AutoExposure {
         }
         if let Some(slot) = self.ring.acquire() {
             encoder.copy_buffer_to_buffer(&self.state, 0, self.ring.buffer(slot), 0, STATE_BYTES);
+            if let Some(trace) = &mut self.trace {
+                trace.encoded(slot);
+            }
         }
     }
 
@@ -197,16 +206,27 @@ impl AutoExposure {
         self.ring.post_submit();
     }
 
-    /// Non-blocking: the newest completed readback, if any arrived.
+    /// Non-blocking: the newest completed readback, if any arrived. Called once per frame.
     pub fn poll(
         &mut self,
         device: &wgpu::Device,
         device_loss: &DeviceLossMonitor,
     ) -> Result<Option<ExposureReadout>, ReadbackError> {
         let mut latest = None;
-        self.ring.poll(device, device_loss, |_slot, data| {
-            latest = Some(*bytemuck::from_bytes::<ExposureReadout>(data));
+        let trace = &mut self.trace;
+        self.ring.poll(device, device_loss, |slot, data| {
+            let readout = *bytemuck::from_bytes::<ExposureReadout>(data);
+            if let Some(trace) = trace {
+                trace.arrived(slot, readout);
+            }
+            latest = Some(readout);
         })?;
+        if let Some(line) = trace
+            .as_mut()
+            .and_then(|trace| trace.end_frame(Instant::now()))
+        {
+            tracing::info!("{line}");
+        }
         Ok(latest)
     }
 
@@ -242,6 +262,8 @@ impl AutoExposure {
         })
     }
 }
+
+mod trace;
 
 #[cfg(test)]
 mod gpu_tests;

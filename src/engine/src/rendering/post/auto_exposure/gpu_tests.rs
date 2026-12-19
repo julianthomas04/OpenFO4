@@ -221,6 +221,43 @@ fn towards_a_brighter_picture_the_adapted_luminance_blends_by_the_adaptation() {
 }
 
 #[test]
+fn the_state_keeps_the_measured_luminance_apart_from_the_adapted_one() {
+    let Some(mut meter) = Meter::new("auto exposure measured") else {
+        return;
+    };
+    meter.frame(0.1, 0.1, &unclamped());
+    let slow = AutoExposureParams {
+        adaptation: 0.25,
+        darkening: 0.5,
+        ..unclamped()
+    };
+
+    let brighter = meter.frame(0.5, 0.5, &slow);
+    assert_near(brighter.measured_luminance, 0.5, "brighter picture");
+    assert_near(brighter.adapted_luminance, 0.2, "adapted luminance");
+
+    let darker = meter.frame(0.02, 0.02, &slow);
+    assert_near(darker.measured_luminance, 0.02, "darker picture");
+}
+
+#[test]
+fn the_readout_reads_the_state_buffer_in_field_order() {
+    let state = [0.25_f32, 2.0, 0.5];
+
+    let readout: ExposureReadout = *bytemuck::from_bytes(bytemuck::bytes_of(&state));
+
+    assert_eq!(
+        (
+            readout.adapted_luminance,
+            readout.exposure,
+            readout.measured_luminance
+        ),
+        (0.25, 2.0, 0.5)
+    );
+    assert_eq!(STATE_BYTES, std::mem::size_of_val(&state) as u64);
+}
+
+#[test]
 fn towards_a_darker_picture_the_adapted_luminance_falls_by_the_darkening_share() {
     let Some(mut meter) = Meter::new("auto exposure darkening") else {
         return;

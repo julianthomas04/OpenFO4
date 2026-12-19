@@ -11,6 +11,7 @@ struct Params {
 struct State {
     adapted_luminance: f32,
     exposure: f32,
+    measured_luminance: f32,
 }
 
 const TILES_PER_AXIS: u32 = 32u;
@@ -102,6 +103,7 @@ fn adapt_exposure(@builtin(local_invocation_index) thread: u32) {
         let measured = partial_sums[0] / (size.x * size.y);
         let adapted = adapt(state.adapted_luminance, measured);
         state.adapted_luminance = adapted;
+        state.measured_luminance = measured;
         let automatic = clamp(params.target_luminance / adapted, params.min_exposure, params.max_exposure);
         state.exposure = select(1.0, automatic, params.auto_enabled != 0u) * params.ev_scale;
     }

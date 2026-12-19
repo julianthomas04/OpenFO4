@@ -195,6 +195,8 @@ impl Default for FogSettings {
 pub struct ExposureReadout {
     pub adapted_luminance: f32,
     pub exposure: f32,
+    /// The mean luminance the meter measured this frame, before the eye adapts towards it.
+    pub measured_luminance: f32,
 }
 
 #[derive(Debug, Copy, Clone)]
