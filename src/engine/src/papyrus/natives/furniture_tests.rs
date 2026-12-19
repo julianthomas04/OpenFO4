@@ -136,6 +136,7 @@ fn both_natives_refuse_a_call_without_a_self_object() {
         let mut random = ScriptedRandom::silent();
         let mut call = NativeCall {
             self_value: Value::None,
+            caller: &Name::new("T"),
             args: &args,
             world: &mut world,
             host: &FakeHost::default(),
