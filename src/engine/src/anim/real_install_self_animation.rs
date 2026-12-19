@@ -109,7 +109,7 @@ impl Install {
             .expect("first-person skeleton")
     }
 
-    fn catalog(&self) -> ClipCatalog {
+    pub(super) fn catalog(&self) -> ClipCatalog {
         let library = ClipLibrary::open(&self.assets, FIRST_PERSON_ASSETS_DIR)
             .expect("first-person clip index");
         ClipCatalog::new(library, Arc::new(self.skeleton()), UNIT_ANIMATIONS)
@@ -142,7 +142,7 @@ impl Install {
         BehaviorFiles::open(&self.assets, UNIT).expect("first-person behavior files")
     }
 
-    fn selector(&self) -> SubgraphSelector {
+    pub(super) fn selector(&self) -> SubgraphSelector {
         let race = self
             .db
             .get_race_form_key(PLAYER_RACE)
