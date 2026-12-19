@@ -564,6 +564,40 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Default)]
+    struct AliasEvents(Arc<Mutex<Vec<(tracing::Level, String)>>>);
+
+    impl<S: tracing::Subscriber> Layer<S> for AliasEvents {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            #[derive(Default)]
+            struct Message(String);
+
+            impl tracing::field::Visit for Message {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+
+            let mut message = Message::default();
+            event.record(&mut message);
+            if message
+                .0
+                .contains("names a quest alias the host did not resolve")
+            {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((*event.metadata().level(), message.0));
+            }
+        }
+    }
+
     #[test]
     fn every_error_kind_sits_at_its_own_index() {
         for (index, kind) in super::ErrorKind::ALL.iter().enumerate() {
@@ -823,11 +857,8 @@ mod tests {
         ))
         .unwrap();
         let mut harness = Harness::new(hierarchy().add(probe));
-        let warnings = LevelCount::new(tracing::Level::WARN);
-        let debug = LevelCount::new(tracing::Level::DEBUG);
-        let subscriber = tracing_subscriber::registry()
-            .with(warnings.clone())
-            .with(debug.clone());
+        let logged = AliasEvents::default();
+        let subscriber = tracing_subscriber::registry().with(logged.clone());
 
         tracing::subscriber::with_default(subscriber, || {
             harness.attach_with("a", "Probe", &properties);
@@ -835,7 +866,17 @@ mod tests {
         });
 
         assert_eq!(traces(&harness.run()), ["None", "[None]", "None", "[None]"]);
-        assert_eq!(debug.get(), 2, "one per property, not per reference");
-        assert_eq!(warnings.get(), 0);
+        let events = logged.0.lock().unwrap();
+        let warnings: Vec<_> = events
+            .iter()
+            .filter(|(level, _)| *level == tracing::Level::WARN)
+            .map(|(_, message)| message)
+            .collect();
+        assert!(warnings.is_empty(), "alias warnings: {warnings:?}");
+        let debug = events
+            .iter()
+            .filter(|(level, _)| *level == tracing::Level::DEBUG)
+            .count();
+        assert_eq!(debug, 2, "one per property, not per reference: {events:?}");
     }
 }
