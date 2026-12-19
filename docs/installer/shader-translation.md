@@ -24,3 +24,29 @@ shader or family.
 
 The shaders folder is replaced as a whole, so a failed run leaves the previous
 one untouched.
+
+## Stand-ins
+
+Where the bytecode lacks information the WGSL needs, the translator substitutes
+an approximation. Each one is named `Stand-in L<n>` in the code and in a
+comment line of the generated WGSL where it is used.
+
+**L1, typed UAV format.** The texel format of a typed UAV is in the game's
+D3D view of the texture, not in the bytecode. `ShaderBindingMap.Sequential`,
+which builds the bindings when the translator is given none, chooses
+`r32`, `rg32` or `rgba32` with `float`, `uint` or `sint`: the scalar kind comes
+from the declared return type, the channel count from the channels the loads
+read (all four when the UAV is only stored to). A UAV that is both read and
+written with more than one channel is rejected, because WGSL allows
+`read_write` only for one 32-bit channel. A `uav_format` in a manifest binding
+always wins, and a manifest binding without one is still an error. The
+default is not faithful in channel width and in unorm, snorm and half
+quantisation, which differ when the game's texture is not 32 bits per channel.
+
+**L2, `lod`.** WGSL has no equivalent of the `lod` instruction. In pixel
+shaders on 2D textures it is emulated as the base-2 logarithm of the larger
+screen-space derivative of the coordinate in texels, clamped to the mip count
+of the bound texture for the first component and left unclamped for the
+second. The emulation is not faithful to the hardware's derivative precision
+and LOD rounding, to anisotropic filtering, to the sampler's minimum and
+maximum LOD and bias, and to the mip count of the game's own texture.
