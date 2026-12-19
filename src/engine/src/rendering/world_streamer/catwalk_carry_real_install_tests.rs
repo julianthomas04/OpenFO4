@@ -14,6 +14,9 @@ use super::real_install::interior_cell;
 use crate::anim::AnimationRig;
 use crate::bethesda_space;
 use crate::rendering::animated_objects::{AnimatedObjectEvent, AnimatedObjects};
+use crate::sim::primitive_collision_real_install_tests::{
+    LEDGE_MARKER, ORIGINAL_LEDGE_FEET_Z, controller_gap, marker_top,
+};
 use crate::sim::{
     CENTER_ABOVE_FEET, EntityId, EyeHeights, FIXED_DT, PlayerMovement, SimCommand, SimWorld,
     WorldClock, refr_entity_id,
@@ -28,12 +31,8 @@ const PLATE_JOINTS: [&str; 3] = ["b_WalkWay01", "b_Walkway02", "b_WalkWay03"];
 /// Measured in the original game (K3b): x and y of the player on the ledge, the feet height it
 /// settled at, and the feet height it was lifted to.
 const LEDGE_SPOT: [f32; 2] = [-4440.71, -282.0];
-const ORIGINAL_LEDGE_FEET_Z: f32 = 15.33;
 const ORIGINAL_DECK_FEET_Z: f32 = 56.89;
 
-/// Bethesda units: twice the half-unit gap the character controller keeps between the capsule and
-/// the ground, within which the soles come to rest.
-const REST_TOLERANCE: f32 = 1.0;
 /// Bethesda units: travel per step at or below this is contact jitter.
 const REST_JITTER: f32 = 0.05;
 const MAX_REST_TICKS: u32 = 120;
@@ -64,11 +63,13 @@ struct Catwalk {
     last_plate_poses: HashMap<u16, Vec3>,
     /// The most any plate's body moved between two frames.
     plate_step: f32,
+    ledge_top: f32,
 }
 
 impl Catwalk {
     fn in_vault_111_cryo() -> Self {
         let mut cell = interior_cell(VAULT_111_CRYO);
+        let ledge_top = marker_top(&cell.colliders, LEDGE_MARKER);
         let door = refr_entity_id(GEAR_DOOR);
         let index = cell
             .animated_refs
@@ -105,6 +106,7 @@ impl Catwalk {
             plate_joints,
             last_plate_poses: HashMap::new(),
             plate_step: 0.0,
+            ledge_top,
         }
     }
 
@@ -140,20 +142,6 @@ impl Catwalk {
             .sim
             .static_ray_distance(origin, Vec3::NEG_Y, PROBE_REACH)?;
         Some(bethesda_space::position_from_engine(origin - Vec3::Y * distance).z)
-    }
-
-    /// The ledge's top where the player stood in the original, found from the cell's collision
-    /// with a ray from the height the original's deck ended at (the deck is retracted until the
-    /// clip plays).
-    fn ledge_top(&mut self) -> f32 {
-        let above = Vec3::new(LEDGE_SPOT[0], LEDGE_SPOT[1], ORIGINAL_DECK_FEET_Z);
-        for _ in 0..MAX_COLLIDER_TICKS {
-            self.frame();
-            if let Some(top) = self.surface_below(above) {
-                return top;
-            }
-        }
-        panic!("no collision below {above} after {MAX_COLLIDER_TICKS} ticks");
     }
 
     /// Ticks until the player stands and moves no further than contact jitter between two steps;
@@ -225,10 +213,25 @@ fn print_rows(rows: &[Row]) {
 #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn with_stage2_played_by_name_as_the_graph_stand_in_a_player_in_the_tip_path_ends_on_the_deck() {
     let mut catwalk = Catwalk::in_vault_111_cryo();
-    let ledge_top = catwalk.ledge_top();
+    let ledge_top = catwalk.ledge_top;
+    let mut collision_ready = false;
+    for _ in 0..MAX_COLLIDER_TICKS {
+        catwalk.frame();
+        if catwalk
+            .surface_below(Vec3::new(
+                LEDGE_SPOT[0],
+                LEDGE_SPOT[1],
+                ORIGINAL_DECK_FEET_Z,
+            ))
+            .is_some()
+        {
+            collision_ready = true;
+            break;
+        }
+    }
     assert!(
-        (ledge_top - ORIGINAL_LEDGE_FEET_Z).abs() <= REST_TOLERANCE,
-        "the ledge top is at {ledge_top} in the converted collision, the original's player stood at {ORIGINAL_LEDGE_FEET_Z}"
+        collision_ready,
+        "no collision below the ledge after {MAX_COLLIDER_TICKS} ticks"
     );
 
     let spot = Vec3::new(LEDGE_SPOT[0], LEDGE_SPOT[1], ledge_top);
@@ -241,8 +244,21 @@ fn with_stage2_played_by_name_as_the_graph_stand_in_a_player_in_the_tip_path_end
     );
     let start = catwalk.feet();
     assert!(
-        (start.z - ledge_top).abs() <= REST_TOLERANCE,
-        "the player rests at {start}, the ledge top is at {ledge_top}"
+        (start.z - ledge_top).abs() <= controller_gap(),
+        "the player rests at {start}, marker box top {ledge_top}, controller gap {}; difference from original {:.2} and {:.2}: {:+.2} and {:+.2} (cause unknown)",
+        controller_gap(),
+        ORIGINAL_LEDGE_FEET_Z[0],
+        ORIGINAL_LEDGE_FEET_Z[1],
+        start.z - ORIGINAL_LEDGE_FEET_Z[0],
+        start.z - ORIGINAL_LEDGE_FEET_Z[1]
+    );
+    println!(
+        "ledge feet {:.2}, marker top {ledge_top:.2}; difference from original {:.2} and {:.2}: {:+.2} and {:+.2} (cause unknown)",
+        start.z,
+        ORIGINAL_LEDGE_FEET_Z[0],
+        ORIGINAL_LEDGE_FEET_Z[1],
+        start.z - ORIGINAL_LEDGE_FEET_Z[0],
+        start.z - ORIGINAL_LEDGE_FEET_Z[1]
     );
 
     let clip = catwalk

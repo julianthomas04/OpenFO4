@@ -1480,7 +1480,7 @@ mod npc_solid_tests;
 #[cfg(test)]
 mod platform_carry_tests;
 #[cfg(test)]
-mod primitive_collision_real_install_tests;
+pub(crate) mod primitive_collision_real_install_tests;
 #[cfg(test)]
 mod spawn_real_install_tests;
 #[cfg(test)]

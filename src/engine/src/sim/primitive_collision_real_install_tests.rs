@@ -16,14 +16,14 @@ use crate::sim::collision::CellColliderBatch;
 
 const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";
 /// The collision marker box the cryo ledge is made of.
-const LEDGE_MARKER: &str = "23223D:Fallout4.esm";
+pub(crate) const LEDGE_MARKER: &str = "23223D:Fallout4.esm";
 /// Where the original game's capture put the player on the ledge: x and y of the spawn, which is
 /// inside the marker's footprint.
 const LEDGE_SPOT: [f32; 2] = [-4440.71, -282.0];
 /// Bethesda units above the box top the spawn's downward ray starts, as in the suite spawn.
 const SPAWN_ABOVE_TOP: f32 = 6.0;
 /// The feet heights the original game measured on the ledge (two captures).
-const ORIGINAL_LEDGE_FEET_Z: [f32; 2] = [6.04, 6.21];
+pub(crate) const ORIGINAL_LEDGE_FEET_Z: [f32; 2] = [6.04, 6.21];
 
 /// The spawn destination of the vault's exterior load door (`01F180`): on the marker `04BAEE`.
 const VAULT_DOOR_ARRIVAL: [f32; 3] = [-88_744.7, 90_515.26, 8967.667];
@@ -31,7 +31,7 @@ const VAULT_DOOR_ARRIVAL: [f32; 3] = [-88_744.7, 90_515.26, 8967.667];
 const ORIGINAL_ARRIVAL_FEET_Z: f32 = 8967.05;
 
 /// The controller gap in Bethesda units: the soles rest within it of the surface.
-fn controller_gap() -> f32 {
+pub(crate) fn controller_gap() -> f32 {
     OFFSET / UNITS_TO_ENGINE
 }
 
@@ -40,7 +40,7 @@ fn feet_z(sim: &SimWorld) -> f32 {
 }
 
 /// The top of the marker `key`'s box in Bethesda units, from its collider.
-fn marker_top(batch: &CellColliderBatch, key: &str) -> f32 {
+pub(crate) fn marker_top(batch: &CellColliderBatch, key: &str) -> f32 {
     let marker = batch
         .primitives
         .iter()
