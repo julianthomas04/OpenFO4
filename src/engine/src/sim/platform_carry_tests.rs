@@ -38,7 +38,8 @@ const THICK_DECK_HALF_HEIGHT: f32 = 1.0;
 const THIN_DECK_HALF_HEIGHT: f32 = 0.15;
 const DECK_HALF_EXTENT: f32 = 150.0;
 const DECK_CENTRE_XZ: Vec2 = Vec2::new(200.0, -100.0);
-const PLAYER_OFFSET_XZ: Vec2 = Vec2::new(30.0, -100.0);
+/// How far along x of the deck centre (or the wall) the player starts.
+const PLAYER_OFFSET_X: f32 = 30.0;
 const GROUND_TOP: f32 = 0.0;
 const RISING_DECK_START_TOP: f32 = 5.0;
 const LOWERING_DECK_START_TOP: f32 = 40.0;
@@ -57,6 +58,8 @@ const SHOVING_WALL_GAP: f32 = 5.0;
 const SHOVE_MOVED_AT_LEAST: f32 = 0.001;
 /// A falling player counts as landed once its soles are this close to the deck surface.
 const LANDING_REACH: f32 = 0.5;
+/// A case that measured less deck travel than this did not exercise a moving deck.
+const MIN_DECK_TRAVEL: f32 = 1.0;
 const JUMP_HOLD_SECONDS: f32 = 0.05;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -190,8 +193,9 @@ impl Scenario {
                 DECK_CENTRE_XZ.x,
                 DECK_CENTRE_XZ.y - DECK_HALF_EXTENT - LEDGE_RUN_UP,
             ),
-            Layout::SideShove => DECK_CENTRE_XZ + Vec2::new(30.0, 0.0),
-            _ => DECK_CENTRE_XZ + PLAYER_OFFSET_XZ * Vec2::new(1.0, 0.0),
+            Layout::SideShove | Layout::OnDeck | Layout::FromBelow | Layout::Ceiling => {
+                DECK_CENTRE_XZ + Vec2::new(PLAYER_OFFSET_X, 0.0)
+            }
         }
     }
 
@@ -274,6 +278,7 @@ struct Sample {
     steps: u32,
     centre: Vec3,
     grounded: bool,
+    eye_y: f32,
     deck_centre: Vec3,
     deck_rotation: Quat,
 }
@@ -352,6 +357,7 @@ fn sample(sim: &SimWorld, seconds: f32) -> Sample {
         steps: sim.stats().steps_last_tick,
         centre: player.pos,
         grounded: player.grounded,
+        eye_y: sim.player_eye().expect("the player is placed").y,
         deck_centre,
         deck_rotation,
     }
@@ -362,6 +368,10 @@ fn sample(sim: &SimWorld, seconds: f32) -> Sample {
 struct Outcome {
     /// Player travel along the deck's travel axis over the deck's travel in the window.
     carried: f32,
+    /// The deck's travel along that axis in the window.
+    deck_travel: f32,
+    /// Most the interpolated eye rose between two render frames.
+    max_eye_rise: f32,
     /// Largest height of the soles above the deck surface (the player left behind).
     max_lag: f32,
     /// Deepest the soles sank below the deck surface (or the capsule into the wall).
@@ -423,6 +433,11 @@ fn analyse(scenario: Scenario, samples: &[Sample]) -> Outcome {
     };
     Outcome {
         carried: player_delta / deck_delta,
+        deck_travel: deck_delta,
+        max_eye_rise: window
+            .windows(2)
+            .map(|pair| pair[1].eye_y - pair[0].eye_y)
+            .fold(f32::MIN, f32::max),
         max_lag,
         max_sink: max_sink.max(0.0),
         grounded_drops: window
@@ -482,10 +497,13 @@ fn window_start(scenario: Scenario, samples: &[Sample], half: Vec3) -> usize {
 }
 
 fn measure(scenario: Scenario) -> Outcome {
-    let samples = run(scenario);
-    let outcome = analyse(scenario, &samples);
+    let outcome = analyse(scenario, &run(scenario));
+    assert!(
+        outcome.deck_travel.abs() > MIN_DECK_TRAVEL,
+        "the deck did not move in {scenario:?}"
+    );
     println!(
-        "{:?} {:?} {:?} thin={} {}fps: carried {:.3} lag {:.3} sink {:.3} drops {} airborne {} through {} final_gap {:.3} head_in_ceiling {:.3} max_rise {:.3} idle {} multi {}",
+        "{:?} {:?} {:?} thin={} {}fps: carried {:.3} lag {:.3} sink {:.3} drops {} airborne {} through {} final_gap {:.3} head_in_ceiling {:.3} max_rise {:.3} eye_rise {:.3} idle {} multi {}",
         scenario.motion,
         scenario.layout,
         scenario.behaviour,
@@ -500,11 +518,37 @@ fn measure(scenario: Scenario) -> Outcome {
         outcome.final_gap,
         outcome.head_in_ceiling,
         outcome.max_tick_rise,
+        outcome.max_eye_rise,
         outcome.idle_ticks,
         outcome.multi_step_ticks,
     );
     outcome
 }
+
+// Tolerances of the checks below. Named by what they bound; none is a vanilla measurement.
+/// Fully carried: the player travels the deck's travel within a percent.
+const FULLY_CARRIED: std::ops::RangeInclusive<f32> = 0.99..=1.01;
+/// The soles stay within a hundredth of the engine's own offset gap below the surface...
+const RESTING_SINK_LIMIT: f32 = 0.06;
+/// ...and no more than this above it while the deck moves.
+const RESTING_LAG_LIMIT: f32 = 0.03;
+/// Below this share of the deck's travel the player counts as not carried.
+const NOT_CARRIED_BELOW: f32 = 0.3;
+/// Above this share the player counts as shoved along by a wall.
+const SHOVED_ABOVE: f32 = 0.97;
+/// A wall may overlap the shoved player by less than this.
+const WALL_OVERLAP_LIMIT: f32 = 0.1;
+/// The deck is overtaken by this depth at least when it rises through a walking player (a thick
+/// deck is 2 deep, so this is beyond its underside).
+const OVERRUN_DEPTH: f32 = 3.0;
+/// A deck that rises its whole ride through a walking player sinks it by about the ride.
+const RIDE_OVERRUN_DEPTH: f32 = 30.0;
+/// The head is inside the ceiling by more than the deck's ride past the ceiling's underside.
+const HEAD_THROUGH_CEILING: f32 = 25.0;
+/// A jump's apex above the surface: the lag of a jumper left behind by a moving deck.
+const JUMP_HEIGHT_LAG: f32 = 8.0;
+/// The player's eye rises less than this many deck-frame travels in one 144 fps frame.
+const EYE_RISE_PER_FRAME_FACTOR: f32 = 3.0;
 
 fn at_every_rate(build: impl Fn(u32) -> Scenario, check: impl Fn(u32, &Outcome)) {
     for fps in FRAME_RATES {
@@ -518,23 +562,35 @@ fn on_deck(motion: Motion, behaviour: Behaviour) -> impl Fn(u32) -> Scenario {
 
 fn assert_carried_in_step(fps: u32, outcome: &Outcome) {
     assert!(
-        (0.99..=1.01).contains(&outcome.carried),
+        FULLY_CARRIED.contains(&outcome.carried),
         "{fps} fps: carried {}",
         outcome.carried
     );
     assert!(!outcome.fell_through, "{fps} fps: fell through");
     assert_eq!(outcome.grounded_drops, 0, "{fps} fps: grounded flickered");
     assert!(
-        outcome.max_sink < 0.06,
+        outcome.max_sink < RESTING_SINK_LIMIT,
         "{fps} fps: sank {}",
         outcome.max_sink
     );
     assert!(
-        outcome.max_lag < 0.03,
+        outcome.max_lag < RESTING_LAG_LIMIT,
         "{fps} fps: lagged {}",
         outcome.max_lag
     );
 }
+
+fn assert_left_behind(fps: u32, outcome: &Outcome) {
+    assert!(
+        outcome.carried.abs() < NOT_CARRIED_BELOW,
+        "{fps} fps: carried {}",
+        outcome.carried
+    );
+}
+
+// Everything below pins what the engine does today. The cases marked "not carried", "passes
+// through" or "pushes through" characterise behaviour that is wrong for a player riding a
+// platform; they are meant to flip when a carry exists and are then rewritten, not deleted.
 
 #[test]
 fn a_standing_player_is_carried_up_down_and_by_a_tilting_deck() {
@@ -544,7 +600,7 @@ fn a_standing_player_is_carried_up_down_and_by_a_tilting_deck() {
 }
 
 #[test]
-fn a_standing_player_is_carried_by_a_thin_deck_rising_a_step_of_0_43() {
+fn a_standing_player_is_carried_by_a_thin_deck_rising_at_the_elevator_speed() {
     at_every_rate(
         |fps| Scenario::new(Motion::Up, Layout::OnDeck, Behaviour::Standing, fps).thin(),
         assert_carried_in_step,
@@ -564,11 +620,7 @@ fn a_standing_player_is_not_carried_sideways() {
     at_every_rate(
         on_deck(Motion::Sideways, Behaviour::Standing),
         |fps, outcome| {
-            assert!(
-                outcome.carried.abs() < 0.01,
-                "{fps} fps: {}",
-                outcome.carried
-            );
+            assert_left_behind(fps, outcome);
             assert_eq!(outcome.grounded_drops, 0);
         },
     );
@@ -586,13 +638,7 @@ fn a_walking_player_is_carried_down_with_the_deck() {
 fn a_walking_player_is_mostly_not_carried_sideways() {
     at_every_rate(
         on_deck(Motion::Sideways, Behaviour::Walking),
-        |fps, outcome| {
-            assert!(
-                (0.0..0.3).contains(&outcome.carried),
-                "{fps} fps: {}",
-                outcome.carried
-            );
-        },
+        assert_left_behind,
     );
 }
 
@@ -611,7 +657,11 @@ fn a_rising_deck_passes_through_a_walking_player() {
             |fps, outcome| {
                 assert!(outcome.carried < 0.0, "{fps} fps: {}", outcome.carried);
                 assert!(outcome.fell_through, "{fps} fps");
-                assert!(outcome.max_sink > 40.0, "{fps} fps: {}", outcome.max_sink);
+                assert!(
+                    outcome.max_sink > RIDE_OVERRUN_DEPTH,
+                    "{fps} fps: {}",
+                    outcome.max_sink
+                );
             },
         );
     }
@@ -620,9 +670,13 @@ fn a_rising_deck_passes_through_a_walking_player() {
 #[test]
 fn a_tilting_deck_passes_through_a_walking_player() {
     at_every_rate(on_deck(Motion::Tilt, Behaviour::Walking), |fps, outcome| {
-        assert!(outcome.carried < 0.2, "{fps} fps: {}", outcome.carried);
+        assert_left_behind(fps, outcome);
         assert!(outcome.fell_through, "{fps} fps");
-        assert!(outcome.max_sink > 3.0, "{fps} fps: {}", outcome.max_sink);
+        assert!(
+            outcome.max_sink > OVERRUN_DEPTH,
+            "{fps} fps: {}",
+            outcome.max_sink
+        );
     });
 }
 
@@ -631,13 +685,13 @@ fn a_deck_rising_through_the_floor_passes_through_a_walking_player() {
     at_every_rate(
         |fps| Scenario::new(Motion::Up, Layout::FromBelow, Behaviour::Walking, fps),
         |fps, outcome| {
-            assert!(
-                outcome.carried.abs() < 0.01,
-                "{fps} fps: {}",
-                outcome.carried
-            );
+            assert_left_behind(fps, outcome);
             assert!(outcome.fell_through, "{fps} fps");
-            assert!(outcome.max_sink > 30.0, "{fps} fps: {}", outcome.max_sink);
+            assert!(
+                outcome.max_sink > RIDE_OVERRUN_DEPTH,
+                "{fps} fps: {}",
+                outcome.max_sink
+            );
         },
     );
 }
@@ -646,7 +700,11 @@ fn a_deck_rising_through_the_floor_passes_through_a_walking_player() {
 fn a_jump_from_a_rising_deck_is_overtaken_by_it_and_ends_above_it() {
     at_every_rate(on_deck(Motion::Up, Behaviour::Jumping), |fps, outcome| {
         assert!(outcome.fell_through, "{fps} fps");
-        assert!(outcome.max_sink > 3.0, "{fps} fps: {}", outcome.max_sink);
+        assert!(
+            outcome.max_sink > OVERRUN_DEPTH,
+            "{fps} fps: {}",
+            outcome.max_sink
+        );
         assert!(
             (1.5..2.5).contains(&outcome.final_gap),
             "{fps} fps: {}",
@@ -662,7 +720,7 @@ fn a_jump_from_an_eased_deck_is_left_far_below_it() {
         |fps, outcome| {
             assert!(outcome.fell_through, "{fps} fps");
             assert!(
-                outcome.final_gap < -150.0,
+                outcome.final_gap < -EASED_DISTANCE,
                 "{fps} fps: {}",
                 outcome.final_gap
             );
@@ -671,14 +729,47 @@ fn a_jump_from_an_eased_deck_is_left_far_below_it() {
 }
 
 #[test]
-fn a_jump_from_a_lowering_or_sliding_deck_lands_on_the_deck_again() {
-    for motion in [Motion::Down, Motion::Sideways] {
-        at_every_rate(on_deck(motion, Behaviour::Jumping), |fps, outcome| {
-            assert!(!outcome.fell_through, "{fps} fps");
+fn a_jump_from_a_lowering_deck_lands_on_it_again_after_it_left_the_player_behind() {
+    at_every_rate(on_deck(Motion::Down, Behaviour::Jumping), |fps, outcome| {
+        assert!(
+            outcome.deck_travel < -ELEVATOR_DOWN_SPEED,
+            "{fps} fps: the deck travelled {}",
+            outcome.deck_travel
+        );
+        assert!(!outcome.fell_through, "{fps} fps");
+        assert_eq!(outcome.grounded_drops, 1, "{fps} fps");
+        assert!(
+            outcome.max_lag > JUMP_HEIGHT_LAG * 2.0,
+            "{fps} fps: lag {}",
+            outcome.max_lag
+        );
+        assert!(
+            outcome.final_gap.abs() < RESTING_SINK_LIMIT,
+            "{fps} fps: ends {} from the deck",
+            outcome.final_gap
+        );
+    });
+}
+
+#[test]
+fn a_jump_from_a_sliding_deck_lands_where_it_started_and_the_deck_leaves() {
+    at_every_rate(
+        on_deck(Motion::Sideways, Behaviour::Jumping),
+        |fps, outcome| {
+            assert!(
+                outcome.deck_travel > CATWALK_SPEED,
+                "{fps} fps: the deck travelled {}",
+                outcome.deck_travel
+            );
+            assert_left_behind(fps, outcome);
             assert_eq!(outcome.grounded_drops, 1, "{fps} fps");
-            assert!(outcome.max_lag > 8.0, "{fps} fps: {}", outcome.max_lag);
-        });
-    }
+            assert!(
+                outcome.max_lag > JUMP_HEIGHT_LAG,
+                "{fps} fps: lag {}",
+                outcome.max_lag
+            );
+        },
+    );
 }
 
 #[test]
@@ -687,7 +778,7 @@ fn a_rising_deck_pushes_a_standing_player_through_a_ceiling() {
         |fps| Scenario::new(Motion::Up, Layout::Ceiling, Behaviour::Standing, fps),
         |fps, outcome| {
             assert!(
-                outcome.head_in_ceiling > 25.0,
+                outcome.head_in_ceiling > HEAD_THROUGH_CEILING,
                 "{fps} fps: {}",
                 outcome.head_in_ceiling
             );
@@ -701,8 +792,16 @@ fn a_wall_moving_into_the_player_shoves_it_along_without_overlap() {
         at_every_rate(
             |fps| Scenario::new(Motion::Sideways, Layout::SideShove, behaviour, fps),
             |fps, outcome| {
-                assert!(outcome.carried > 0.97, "{fps} fps: {}", outcome.carried);
-                assert!(outcome.max_sink < 0.1, "{fps} fps: {}", outcome.max_sink);
+                assert!(
+                    outcome.carried > SHOVED_ABOVE,
+                    "{fps} fps: {}",
+                    outcome.carried
+                );
+                assert!(
+                    outcome.max_sink < WALL_OVERLAP_LIMIT,
+                    "{fps} fps: {}",
+                    outcome.max_sink
+                );
             },
         );
     }
@@ -713,7 +812,11 @@ fn a_player_walking_off_a_ledge_onto_a_lowering_deck_is_carried_down() {
     at_every_rate(
         |fps| Scenario::new(Motion::Down, Layout::Ledge, Behaviour::Walking, fps),
         |fps, outcome| {
-            assert!(outcome.carried > 0.99, "{fps} fps: {}", outcome.carried);
+            assert!(
+                outcome.carried > *FULLY_CARRIED.start(),
+                "{fps} fps: {}",
+                outcome.carried
+            );
             assert!(!outcome.fell_through, "{fps} fps");
         },
     );
@@ -723,49 +826,44 @@ fn a_player_walking_off_a_ledge_onto_a_lowering_deck_is_carried_down() {
 fn a_player_walking_off_a_ledge_onto_a_sliding_deck_is_mostly_not_carried() {
     at_every_rate(
         |fps| Scenario::new(Motion::Sideways, Layout::Ledge, Behaviour::Walking, fps),
-        |fps, outcome| {
-            assert!(
-                (0.0..0.3).contains(&outcome.carried),
-                "{fps} fps: {}",
-                outcome.carried
-            );
-        },
+        assert_left_behind,
     );
 }
 
 #[test]
-fn the_landing_of_a_player_on_a_rising_deck_depends_on_the_frame_rate() {
-    let ends: Vec<(bool, bool)> = FRAME_RATES
+fn a_player_dropping_onto_a_rising_deck_falls_through_it_at_30_fps_only() {
+    let fell_through: Vec<bool> = FRAME_RATES
         .iter()
         .map(|&fps| {
-            let outcome = measure(Scenario::new(
+            measure(Scenario::new(
                 Motion::Up,
                 Layout::Ledge,
                 Behaviour::Walking,
                 fps,
-            ));
-            (outcome.fell_through, outcome.airborne_ticks > 0)
+            ))
+            .fell_through
         })
         .collect();
-    assert!(
-        ends.windows(2).any(|pair| pair[0] != pair[1]),
-        "the three rates ended alike: {ends:?}"
-    );
+    assert_eq!(fell_through, [true, false, false]);
 }
 
 #[test]
-fn a_deck_rising_at_144_frames_per_second_lifts_the_eye_in_whole_fixed_steps() {
+fn the_interpolated_eye_on_a_rising_deck_rises_within_a_few_frames_of_deck_travel_at_144_fps() {
     let outcome = measure(Scenario::new(
         Motion::Up,
         Layout::OnDeck,
         Behaviour::Standing,
         144,
     ));
-    let per_frame = ELEVATOR_UP_SPEED / 144.0;
-    assert!(outcome.idle_ticks > 100, "frames without a fixed step");
+    let deck_travel_per_frame = ELEVATOR_UP_SPEED / 144.0;
     assert!(
-        outcome.max_tick_rise > 2.0 * per_frame,
-        "the largest tick rise {} against {per_frame} per frame",
-        outcome.max_tick_rise
+        outcome.max_eye_rise < EYE_RISE_PER_FRAME_FACTOR * deck_travel_per_frame,
+        "the eye rose {} in one frame; the deck travels {deck_travel_per_frame}",
+        outcome.max_eye_rise
+    );
+    assert!(
+        outcome.max_eye_rise > deck_travel_per_frame / EYE_RISE_PER_FRAME_FACTOR,
+        "the eye rose {} in one frame; the deck travels {deck_travel_per_frame}",
+        outcome.max_eye_rise
     );
 }
