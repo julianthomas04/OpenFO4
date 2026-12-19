@@ -6,7 +6,7 @@ namespace AssetConverter.ShaderTranslation.Wgsl
 
     /// <summary>
     /// Where a DXBC register lives in WGSL. <see cref="UavFormat"/> (WGSL storage texel format such as <c>r32float</c>) is required
-    /// for typed UAVs. <see cref="Name"/> must be a module-unique identifier (prefix it with the
+    /// for typed UAVs; <see cref="ShaderBindingMap.Sequential"/> fills it with a default when it builds the bindings. <see cref="Name"/> must be a module-unique identifier (prefix it with the
     /// shader name). An <see cref="External"/> binding is not declared by the emitter: the wrapper declares a global of that
     /// name with a compatible type. <see cref="DefaultedUavFormat"/> marks a <see cref="UavFormat"/> that is a stand-in chosen without
     /// a manifest entry (Stand-in L1).
