@@ -384,23 +384,25 @@ impl ScriptWorld {
 
 /// What `Actor.GetSitState` answers for the player's furniture phase (`None`: in no furniture).
 ///
-/// ASSUMED: 3 while the player is in the furniture (entering or seated), 4 while it stands up,
-/// 0 otherwise. Evidence, none of it settling the entering phase:
+/// ASSUMED: 3 while the player is seated in the furniture, 4 while it stands up, 0 otherwise,
+/// the entering phase included. Evidence:
 /// - The public Creation Kit wiki, as relayed by search summaries (the pages themselves were not
 ///   read): 0 is not sitting, 3 is sitting, 4 is sitting and wants to stand; "wants to sit" is 1
 ///   or 2, the summaries contradict each other.
 /// - A forum post, also by summary: the state reads 4 from the exit key press through the exit
 ///   animation.
-/// - MEASURED in the original: the console's `getsitting` read 2 throughout the clip. That is
-///   the console condition, not the script function, and is not mapped to a value here.
+/// - MEASURED in the original: the console's `getsitting` read 0 while the player moved onto the
+///   marker (at 1.34 s, already on it) and 2 only during the clip. Console 0 and Papyrus 0 both
+///   mean not sitting, so the measurement decides the entering phase: 0. The console 2 is the
+///   console condition, not the script function, and is not mapped to a value here.
 ///
 /// The vault door control panel's script requires `GetSitState() == 0`: 0 lets it go on, any
 /// other value stops it. Only 0 against not-0 matters on that route, so a wrong guess for 3 or
 /// 4 changes nothing there.
 fn sit_state_of(phase: Option<FurniturePhase>) -> SitState {
     match phase {
-        None => SitState::NotSitting,
-        Some(FurniturePhase::Entering | FurniturePhase::Seated) => SitState::Sitting,
+        None | Some(FurniturePhase::Entering) => SitState::NotSitting,
+        Some(FurniturePhase::Seated) => SitState::Sitting,
         Some(FurniturePhase::Leaving) => SitState::WantsToStand,
     }
 }

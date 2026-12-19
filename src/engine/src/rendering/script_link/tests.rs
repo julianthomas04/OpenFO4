@@ -6612,7 +6612,7 @@ fn reported_with_player_in(furniture: Option<PlayerFurniture>) -> Vec<EngineActi
 fn a_script_sees_the_sit_state_and_the_use_of_the_furniture_the_player_is_in() {
     assert_eq!(reported_with_player_in(None), [message("0")]);
     for (phase, state) in [
-        (FurniturePhase::Entering, "3"),
+        (FurniturePhase::Entering, "0"),
         (FurniturePhase::Seated, "3"),
         (FurniturePhase::Leaving, "4"),
     ] {
