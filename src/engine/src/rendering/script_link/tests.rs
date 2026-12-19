@@ -5,22 +5,22 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use super::{Activation, EngineAction, ScriptLink, player_form};
+use super::{Activation, EngineAction, ScriptLink, identity, player_form};
 use crate::assets::db::scripts::{AttachedScript, EnableChild, EnableChildren, LinkedRef};
 use crate::papyrus::opcode::Opcode;
 use crate::papyrus::test_pex::{
     FunctionBuilder, ObjectBuilder, boolean, func, id, int, none, script, string,
 };
 use crate::papyrus::test_vm::{FunctionExt, Scripts};
-use crate::papyrus::{Budget, HostIdentity, ScriptEffect, ScriptVm, VmStats};
+use crate::papyrus::{Budget, HostIdentity, HostView, ScriptEffect, ScriptVm, SitState, VmStats};
 use crate::papyrus::{InstructionBudget, PropertyInput};
 use crate::random::test_support::ScriptedRandom;
 use crate::rendering::animated_objects::DoorState;
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent, ScriptPlacement,
 };
-use crate::sim::SimWorld;
 use crate::sim::test_world::flat_world;
+use crate::sim::{FurniturePhase, PlayerFurniture, SimWorld};
 
 const SKELETON: &str = "0AB6AF:Fallout4.esm";
 const FURNITURE: &str = "075039:Fallout4.esm";
@@ -6565,4 +6565,94 @@ mod animation_wait {
 
         assert_eq!(run(&mut link), []);
     }
+}
+
+const SEAT: &str = "0A0001:Test.esm";
+const OTHER_SEAT: &str = "0A0002:Test.esm";
+
+/// Reports the player's `GetSitState` as a HUD line, then "in use" when this reference is the
+/// furniture someone is in.
+fn sit_reporter() -> ObjectBuilder {
+    script("SitReporter").parent("ObjectReference").function(
+        func("OnInit")
+            .local("::player", "Actor")
+            .local("::state", "Int")
+            .local("::text", "String")
+            .local("::used", "Bool")
+            .global_call("Game", "GetPlayer", "::player", vec![])
+            .method("GetSitState", id("::player"), "::state", vec![])
+            .op(Opcode::Cast, [id("::text"), id("::state")])
+            .global_call("Debug", "Notification", "::nonevar", vec![id("::text")])
+            .method(
+                "IsFurnitureInUse",
+                id("self"),
+                "::used",
+                vec![boolean(false)],
+            )
+            .op(Opcode::JmpF, [id("::used"), int(2)])
+            .global_call("Debug", "Notification", "::nonevar", vec![string("in use")]),
+    )
+}
+
+fn furniture(reference: &str, phase: FurniturePhase) -> PlayerFurniture {
+    PlayerFurniture {
+        reference: reference.to_owned(),
+        phase,
+    }
+}
+
+fn reported_with_player_in(furniture: Option<PlayerFurniture>) -> Vec<EngineAction> {
+    let mut link = link_with(base_types().add(sit_reporter()));
+    link.set_player_furniture(furniture);
+    load(&mut link, &cell(&[SEAT], &[(SEAT, "SitReporter")]));
+    run(&mut link)
+}
+
+#[test]
+fn a_script_sees_the_sit_state_and_the_use_of_the_furniture_the_player_is_in() {
+    assert_eq!(reported_with_player_in(None), [message("0")]);
+    for (phase, state) in [
+        (FurniturePhase::Entering, "3"),
+        (FurniturePhase::Seated, "3"),
+        (FurniturePhase::Leaving, "4"),
+    ] {
+        assert_eq!(
+            reported_with_player_in(Some(furniture(SEAT, phase))),
+            [message(state), message("in use")],
+            "{phase:?}"
+        );
+    }
+}
+
+#[test]
+fn furniture_the_player_is_not_in_is_not_in_use() {
+    assert_eq!(
+        reported_with_player_in(Some(furniture(OTHER_SEAT, FurniturePhase::Seated))),
+        [message("3")]
+    );
+}
+
+#[test]
+fn the_world_answers_the_sit_state_of_the_furniture_the_sim_last_reported() {
+    let mut link = link_with(base_types());
+    let player = player_form().identity;
+
+    link.set_player_furniture(Some(furniture(SEAT, FurniturePhase::Seated)));
+    assert_eq!(link.world.sit_state(&player), SitState::Sitting);
+    assert!(link.world.is_furniture_in_use(&identity(SEAT), false));
+
+    link.set_player_furniture(None);
+    assert_eq!(link.world.sit_state(&player), SitState::NotSitting);
+    assert!(!link.world.is_furniture_in_use(&identity(SEAT), false));
+}
+
+#[test]
+fn another_actor_is_not_sitting_whatever_the_player_does() {
+    let mut link = link_with(base_types());
+    link.set_player_furniture(Some(furniture(SEAT, FurniturePhase::Seated)));
+
+    assert_eq!(
+        link.world.sit_state(&identity("0B0001:Test.esm")),
+        SitState::NotSitting
+    );
 }

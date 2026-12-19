@@ -82,6 +82,11 @@ pub(super) const NATIVES: &[NativeEntry] = &[
         function: "IsDestroyed",
         call: is_destroyed,
     },
+    NativeEntry {
+        script: SCRIPT,
+        function: "IsFurnitureInUse",
+        call: is_furniture_in_use,
+    },
 ];
 
 /// `bool Activate(ObjectReference akActivator, bool abDefaultProcessingOnly = false)`
@@ -238,4 +243,22 @@ fn is_destroyed(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError>
     });
     let destroyed = pending.unwrap_or_else(|| call.host.is_destroyed(&form));
     Ok(NativeOutcome::Return(Value::Bool(destroyed)))
+}
+
+/// `bool IsFurnitureInUse(bool abIgnoreReserved = false)`
+///
+/// ASSUMED: reservations are not modelled, so `abIgnoreReserved` changes nothing; asking with it
+/// set is logged once.
+fn is_furniture_in_use(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let furniture = call.self_identity()?;
+    let ignore_reserved = call.bool(0)?;
+    if ignore_reserved {
+        crate::utils::warn_once("furniture-ignore-reserved", || {
+            "IsFurnitureInUse: reservations are not modelled, abIgnoreReserved changes nothing"
+                .to_owned()
+        });
+    }
+    Ok(NativeOutcome::Return(Value::Bool(
+        call.host.is_furniture_in_use(&furniture, ignore_reserved),
+    )))
 }

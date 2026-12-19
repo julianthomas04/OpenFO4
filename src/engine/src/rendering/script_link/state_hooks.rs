@@ -47,6 +47,8 @@ impl State {
         if let Some(player) = self.sim.player_capsule() {
             self.scripts.detect_triggers(&PlayerCapsule::new(&player));
         }
+        self.scripts
+            .set_player_furniture(self.sim.player_furniture());
         for settled in self.animated_objects.take_settled() {
             self.scripts
                 .door_settled(&settled.key, settled.state, settled.cause);

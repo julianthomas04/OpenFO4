@@ -17,6 +17,25 @@ pub struct HostForm {
     pub native_type: String,
 }
 
+/// Whether an actor is in furniture, as `Actor.GetSitState` answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SitState {
+    NotSitting,
+    Sitting,
+    WantsToStand,
+}
+
+impl SitState {
+    /// The number the script sees.
+    pub fn papyrus_value(self) -> i32 {
+        match self {
+            Self::NotSitting => 0,
+            Self::Sitting => 3,
+            Self::WantsToStand => 4,
+        }
+    }
+}
+
 /// Read-only questions the natives ask the host. One production implementation in the engine,
 /// one fake in the tests: the virtual machine must not depend on engine state.
 pub trait HostView {
@@ -27,6 +46,10 @@ pub trait HostView {
     fn is_3d_loaded(&self, form: &HostIdentity) -> bool;
     fn is_in_combat(&self, form: &HostIdentity) -> bool;
     fn is_destroyed(&self, form: &HostIdentity) -> bool;
+    fn sit_state(&self, form: &HostIdentity) -> SitState;
+    /// Whether an actor is in the furniture `form`. `ignore_reserved` is the script's
+    /// `abIgnoreReserved`: whether a reservation does not count as use.
+    fn is_furniture_in_use(&self, form: &HostIdentity, ignore_reserved: bool) -> bool;
     /// The base form of the reference `form`, typed as the scripts know it; `None` for a reference
     /// the host has no base for.
     fn base_object(&self, form: &HostIdentity) -> Option<HostForm>;

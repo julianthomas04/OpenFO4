@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use super::{LOG_TARGET, PLAYER_REF, identity, player_form};
 use crate::conditions::PLAYER_BASE;
-use crate::papyrus::{HostForm, HostIdentity, HostView};
+use crate::papyrus::{HostForm, HostIdentity, HostView, SitState};
 use crate::rendering::world_streamer::{
     BaseForm, CellScripts, EnableIndex, EnableOverlay, ScriptPlacement, native_type_of,
 };
-use crate::sim::{EntityId, refr_entity_id};
+use crate::sim::{EntityId, FurniturePhase, PlayerFurniture, refr_entity_id};
 
 /// A placed reference the scripts know of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +67,8 @@ pub(crate) struct ScriptWorld {
     /// Blocked references, with whether the activation text is hidden.
     blocked: HashMap<String, bool>,
     destroyed: HashSet<String>,
+    /// The furniture the player is in, as the sim last reported it.
+    player_furniture: Option<PlayerFurniture>,
 }
 
 impl ScriptWorld {
@@ -82,7 +84,12 @@ impl ScriptWorld {
             changes_made: 0,
             blocked: HashMap::new(),
             destroyed: HashSet::new(),
+            player_furniture: None,
         }
+    }
+
+    pub(crate) fn set_player_furniture(&mut self, furniture: Option<PlayerFurniture>) {
+        self.player_furniture = furniture;
     }
 
     pub(crate) fn state(&self, key: &str) -> Option<&RefState> {
@@ -375,6 +382,29 @@ impl ScriptWorld {
     }
 }
 
+/// What `Actor.GetSitState` answers for the player's furniture phase (`None`: in no furniture).
+///
+/// ASSUMED: 3 while the player is in the furniture (entering or seated), 4 while it stands up,
+/// 0 otherwise. Evidence, none of it settling the entering phase:
+/// - The public Creation Kit wiki, as relayed by search summaries (the pages themselves were not
+///   read): 0 is not sitting, 3 is sitting, 4 is sitting and wants to stand; "wants to sit" is 1
+///   or 2, the summaries contradict each other.
+/// - A forum post, also by summary: the state reads 4 from the exit key press through the exit
+///   animation.
+/// - MEASURED in the original: the console's `getsitting` read 2 throughout the clip. That is
+///   the console condition, not the script function, and is not mapped to a value here.
+///
+/// The vault door control panel's script requires `GetSitState() == 0`: 0 lets it go on, any
+/// other value stops it. Only 0 against not-0 matters on that route, so a wrong guess for 3 or
+/// 4 changes nothing there.
+fn sit_state_of(phase: Option<FurniturePhase>) -> SitState {
+    match phase {
+        None => SitState::NotSitting,
+        Some(FurniturePhase::Entering | FurniturePhase::Seated) => SitState::Sitting,
+        Some(FurniturePhase::Leaving) => SitState::WantsToStand,
+    }
+}
+
 impl HostView for ScriptWorld {
     fn player(&self) -> Option<HostForm> {
         Some(player_form())
@@ -411,6 +441,31 @@ impl HostView for ScriptWorld {
 
     fn is_destroyed(&self, form: &HostIdentity) -> bool {
         ScriptWorld::is_destroyed(self, &form.key)
+    }
+
+    /// Only the player's furniture state is modelled; every other actor answers `NotSitting`,
+    /// logged once per actor.
+    fn sit_state(&self, form: &HostIdentity) -> SitState {
+        if form.key != PLAYER_REF {
+            crate::utils::warn_once(&format!("sit-state:{}", form.key), || {
+                format!(
+                    "actor furniture state not modelled: {} answers not sitting",
+                    form.key
+                )
+            });
+            return SitState::NotSitting;
+        }
+        sit_state_of(
+            self.player_furniture
+                .as_ref()
+                .map(|furniture| furniture.phase),
+        )
+    }
+
+    fn is_furniture_in_use(&self, form: &HostIdentity, _ignore_reserved: bool) -> bool {
+        self.player_furniture
+            .as_ref()
+            .is_some_and(|furniture| furniture.reference == form.key)
     }
 
     /// The player's base is its fixed player record; a placed reference's is the one its data names.

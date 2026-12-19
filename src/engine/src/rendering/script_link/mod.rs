@@ -48,7 +48,7 @@ use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerOccupancy};
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead, ScriptCellEvent,
 };
-use crate::sim::{AliasKind, QuestKey, ScriptObject, SimWorld};
+use crate::sim::{AliasKind, PlayerFurniture, QuestKey, ScriptObject, SimWorld};
 
 pub(crate) use budget::update_budget;
 
@@ -576,6 +576,12 @@ impl ScriptLink {
             };
             self.post_trigger(event, &crossing.key);
         }
+    }
+
+    /// The furniture the player is in, where the sim has it now: what `GetSitState` and
+    /// `IsFurnitureInUse` answer from until the next call.
+    pub(crate) fn set_player_furniture(&mut self, furniture: Option<PlayerFurniture>) {
+        self.world.set_player_furniture(furniture);
     }
 
     /// How many trigger volumes the drawn cells hold.
