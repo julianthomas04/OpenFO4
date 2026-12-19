@@ -26,6 +26,7 @@ mod panel;
 mod quest_events;
 mod quest_scripts;
 mod quests;
+mod script_doors;
 mod state_hooks;
 mod variables;
 
@@ -117,6 +118,10 @@ pub(crate) enum EngineAction {
     ForceWeather {
         weather: String,
         hold: bool,
+    },
+    SetOpen {
+        reference: String,
+        open: bool,
     },
 }
 
@@ -1250,6 +1255,12 @@ impl ScriptLink {
                         hold,
                     });
                 }
+                ScriptEffect::SetOpen { target, open } => {
+                    actions.push(EngineAction::SetOpen {
+                        reference: target.key,
+                        open,
+                    });
+                }
                 ScriptEffect::Activate {
                     target,
                     activator,
@@ -1272,12 +1283,12 @@ impl ScriptLink {
         actions
     }
 
-    /// `Activate` with `abDefaultProcessingOnly`: the default action without telling scripts.
+    /// `Activate` with `abDefaultProcessingOnly`: the default action without telling scripts, a
+    /// blocked reference included. The Creation Kit wiki, `Activate - ObjectReference`: "no
+    /// `OnActivate` event will be sent to any scripts and the object will ignore the blocked flag".
     fn default_only(&self, key: &str) -> Activation {
         if self.is_inert(key) {
             Activation::Inert
-        } else if self.world.blocked(key).is_some() {
-            Activation::Blocked
         } else {
             Activation::Default
         }

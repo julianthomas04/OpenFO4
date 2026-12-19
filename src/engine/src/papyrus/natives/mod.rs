@@ -25,6 +25,11 @@ mod script_object;
 mod utility;
 mod weather;
 
+mod game_pipboy;
+mod message;
+mod object_reference_doors;
+mod scene;
+
 use std::collections::HashMap;
 
 use crate::random::RandomSource;
@@ -97,6 +102,7 @@ pub(crate) enum NativeError {
 /// Everything a native sees: its self object, its arguments, the world, the host and the sinks.
 pub(crate) struct NativeCall<'a> {
     pub self_value: Value,
+    pub caller: &'a Name,
     pub args: &'a [Value],
     pub world: &'a mut World,
     pub host: &'a dyn HostView,
@@ -118,7 +124,7 @@ pub(crate) struct NativeTable {
     entries: HashMap<(Name, Name), NativeFn>,
 }
 
-const STANDARD: [&[NativeEntry]; 12] = [
+const STANDARD: [&[NativeEntry]; 16] = [
     actor::NATIVES,
     alias::NATIVES,
     debug::NATIVES,
@@ -131,6 +137,10 @@ const STANDARD: [&[NativeEntry]; 12] = [
     script_object::NATIVES,
     utility::NATIVES,
     weather::NATIVES,
+    game_pipboy::NATIVES,
+    message::NATIVES,
+    object_reference_doors::NATIVES,
+    scene::NATIVES,
 ];
 
 /// Every native the machine implements, across all files.
@@ -287,6 +297,8 @@ fn acknowledge(result: QuestResult<()>) -> Result<NativeOutcome, NativeError> {
 mod fade_weather_tests;
 #[cfg(test)]
 mod quest_tests;
+#[cfg(test)]
+mod vault_route_tests;
 
 #[cfg(test)]
 mod tests {
@@ -890,6 +902,7 @@ mod tests {
             .function(func("NativeInt").native().returns("Int"))
             .function(func("NativeFloat").native().returns("Float"))
             .function(func("NativeString").native().returns("String"))
+            .function(func("NativeVoid").native())
             .function(
                 func("OnInit")
                     .method("NativeBool", id("self"), "b", vec![])
@@ -897,8 +910,8 @@ mod tests {
                     .method("NativeFloat", id("self"), "f", vec![])
                     .method("NativeString", id("self"), "s", vec![])
                     .method("GetCurrentLocation", id("self"), "o", vec![])
-                    .method("SetOpen", id("self"), "::nonevar", vec![boolean(true)])
-                    .method("SetOpen", id("self"), "::nonevar", vec![boolean(false)]),
+                    .method("NativeVoid", id("self"), "::nonevar", vec![])
+                    .method("NativeVoid", id("self"), "::nonevar", vec![]),
             );
         let mut harness = harness_with(natives);
         harness.run();
@@ -919,11 +932,11 @@ mod tests {
         );
         let expected: BTreeMap<String, u64> = [
             ("ObjectReference.GetCurrentLocation", 1),
-            ("ObjectReference.SetOpen", 2),
             ("T.NativeBool", 1),
             ("T.NativeFloat", 1),
             ("T.NativeInt", 1),
             ("T.NativeString", 1),
+            ("T.NativeVoid", 2),
         ]
         .into_iter()
         .map(|(name, count)| (name.to_owned(), count))

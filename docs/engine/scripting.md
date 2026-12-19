@@ -80,7 +80,7 @@ variables can be answered (`rendering/new_game.rs`).
 | Event | Sent when |
 |---|---|
 | `OnActivate` | The player activates a reference. The scripts of an alias that holds the reference hear it as well. |
-| `OnOpen`, `OnClose` | An activated door or lever finishes its motion. |
+| `OnOpen`, `OnClose` | An activated door or lever, or a door a script opened or closed, finishes its motion. |
 | `OnTriggerEnter`, `OnTriggerLeave` | The player's capsule crosses into or out of a trigger volume of a drawn scripted reference. |
 | `OnAnimationEvent` | A clip of a reference reaches a text key, for scripts that registered for it with `RegisterForAnimationEvent`. |
 | `OnContainerChanged` | The player takes a scripted item. |
@@ -114,6 +114,9 @@ trigger volume; the volumes of model shapes are unaffected.
   reference leaves the world, or after the clip's length plus one second.
 - `Activate` runs the engine's default activation of the target, as the player
   would.
+- `SetOpen` sends a drawn animated door to the open or closed state it
+  names. A door already there or on its way there is left alone; one moving
+  the other way turns round.
 - `SetDisabledControls` carries the player controls scripts have switched off
   (see [Player controls](#player-controls)).
 - `FadeScreen` starts the screen fade (see [Screen fade](#screen-fade)).
@@ -189,29 +192,6 @@ looks the weather's form key up in the climate's `WeatherLibrary`
 (`rendering/weather/force.rs`) and applies `WeatherEdit::Force`, which settles
 the weather at once and ends a running transition. A weather the climate does
 not pick from is logged and ignored.
-
-## Known differences from the original
-
-- `Weather.ForceActive(abOverride = true)` keeps the weather until it is
-  released. The weather cycle has no hold, so the weather is forced once, the
-  next roll may change it, and the call is logged once. `Weather.ReleaseOverride`
-  is not bound.
-- The fades take longer than the original's and start earlier. Measured in
-  `20261218-2206-qp_fade`, a 3 s fade takes 2.4 to 2.9 s, a 2 s fade 1.8 to
-  1.9 s, and a fade without a delay starts about 0.4 s after the call.
-- A fade that asks for another colour while a cover is held takes that colour
-  at once: a held white cover turns black the moment a black fade-in is asked.
-  The original's behaviour is not measured.
-- The fade runs on world time, so it stands still while the Pip-Boy holds the
-  world (ASSUMED). A capture that decides it starts a fade with a long delay and
-  opens the Pip-Boy during the delay.
-- The exit of Vault 111 also runs two image-space effects, `VaultExitImod`
-  (04290B, 27 s) and `BlackHalfSecond` (054797). `VaultExitImod` is black until
-  1.5 s and clear by 6 s, blurs the picture until about 23 s and over-exposes it
-  until about 27 s. They are not applied, because `ImageSpaceModifier.Apply` is
-  not bound, so the engine shows only the fade of
-  `vaultExitCommonWealthSCRIPT`: black for its 2 s delay and clear after a
-  further 0.5 s.
 
 ## Developer tools
 
