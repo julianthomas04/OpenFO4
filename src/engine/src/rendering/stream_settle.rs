@@ -116,6 +116,7 @@ mod tests {
             batch: Arc::new(CellColliderBatch {
                 terrain: TerrainCollision::Present(TerrainColliderSpec::flat(0.0)),
                 objects: Vec::new(),
+                primitives: Vec::new(),
             }),
             baked: None,
         }

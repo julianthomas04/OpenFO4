@@ -1480,6 +1480,8 @@ mod npc_solid_tests;
 #[cfg(test)]
 mod platform_carry_tests;
 #[cfg(test)]
+mod primitive_collision_real_install_tests;
+#[cfg(test)]
 mod spawn_real_install_tests;
 #[cfg(test)]
 pub(crate) mod test_world;
@@ -3294,6 +3296,7 @@ mod compass_marker_tests {
         let plateau = CellColliderBatch {
             terrain: TerrainCollision::Present(TerrainColliderSpec::flat(PLATEAU_HEIGHT)),
             objects: vec![],
+            primitives: Vec::new(),
         };
         let mut sim = world_in(plateau, &[]);
         sim.set_start_player_marker(0.0, 3000.0);

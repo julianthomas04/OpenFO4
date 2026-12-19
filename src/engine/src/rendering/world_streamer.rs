@@ -18,6 +18,7 @@ use crate::assets::db::landscapes::Landscape;
 use crate::assets::db::lights::Light;
 use crate::assets::db::material_swaps::SwapEntry;
 use crate::assets::db::placed_objects::PlacedObject;
+use crate::assets::db::placed_primitives::PlacedPrimitive;
 use crate::assets::layout::{TEXTURES_DIR, below_meshes, collision_manifest_path, texture_key};
 use crate::assets::script_files::{InstalledScripts, ScriptPrefetch};
 use crate::assets::types::animated_mesh::{AnimatedModel, LoadedModel, ModelAsset, ModelLoadError};
@@ -128,9 +129,11 @@ mod load_pacing;
 #[cfg(test)]
 mod moving_collision_real_install_tests;
 mod physics_prebake;
+mod primitive_colliders;
 #[cfg(test)]
 pub(crate) use physics_prebake::test_install;
 pub(crate) use physics_prebake::{PrebakeProgress, prebake_install};
+use primitive_colliders::{COLLISION_MARKER_LAYER, MarkerColliders, read_marker_primitives};
 mod placeholders;
 mod ref_model;
 mod row_poses;
@@ -747,6 +750,9 @@ struct CellLoadResult {
     scripts: Option<Arc<CellScripts>>,
     /// Placed containers the player can look into. Always empty for LOD cells.
     containers: Vec<PlacedContainer>,
+    /// The primitives of the cell's collision markers, read before assembly; assembly builds
+    /// their colliders. Empty for LOD cells and dropped objects.
+    marker_primitives: HashMap<String, PlacedPrimitive>,
 }
 
 impl CellLoadResult {
@@ -772,6 +778,7 @@ impl CellLoadResult {
             items: Vec::new(),
             scripts: None,
             containers: Vec::new(),
+            marker_primitives: HashMap::new(),
         }
     }
 }
@@ -1064,6 +1071,19 @@ struct CellResources {
     ref_rows: HashMap<EntityId, Vec<script_visibility::RowSlot>>,
     /// The references scripts hid while the cell is drawn, with what showing them puts back.
     hidden: HashMap<EntityId, script_visibility::HiddenRef>,
+}
+
+impl CellResources {
+    /// The placed references the cell holds: those with instance rows and those that are only a
+    /// primitive collider, which scripts hide and show all the same.
+    fn reference_entities(&self) -> impl Iterator<Item = EntityId> + '_ {
+        let primitives = self
+            .collider_payload
+            .iter()
+            .flat_map(|(batch, _)| &batch.primitives)
+            .map(|primitive| refr_entity_id(&primitive.ref_key));
+        self.ref_rows.keys().copied().chain(primitives)
+    }
 }
 
 /// Per-frame time budget for releasing cells that left the rings.
@@ -2566,8 +2586,8 @@ impl WorldStreamer {
         Self::add_cell_grass(&mut res, &result.grass, &result.grass_models, targets);
         // Index the REFRs now: dynamic bodies simulate while the cell is staged, and the pose
         // readback keeps their rows where the bodies are by the time it is drawn.
-        for entity in res.ref_rows.keys() {
-            self.entity_cell.insert(*entity, grid);
+        for entity in res.reference_entities() {
+            self.entity_cell.insert(entity, grid);
         }
         self.container_cells.register(grid, res.containers.keys());
         let spawn = DeferredSpawn {
@@ -2825,8 +2845,8 @@ impl WorldStreamer {
     /// so it holds no slab ranges or navigation meshes and is not in the tallies.
     fn drop_staged(&mut self, res: &CellResources, targets: &mut StreamTargets) {
         self.demand_stale = true;
-        for entity in res.ref_rows.keys() {
-            self.entity_cell.remove(entity);
+        for entity in res.reference_entities() {
+            self.entity_cell.remove(&entity);
         }
         self.container_cells.forget(res.containers.keys());
         if res.has_grass {
@@ -3241,8 +3261,8 @@ impl WorldStreamer {
 
     fn forget_cell_entities(&mut self, res: &CellResources) {
         self.nav.retire(&res.nav_meshes);
-        for entity in res.ref_rows.keys() {
-            self.entity_cell.remove(entity);
+        for entity in res.reference_entities() {
+            self.entity_cell.remove(&entity);
         }
         self.container_cells.forget(res.containers.keys());
         self.animated_events.extend(
@@ -6065,6 +6085,7 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                             let batch = Arc::new(CellColliderBatch {
                                 terrain: std::mem::take(&mut terrain_collider).without_objects(),
                                 objects: Vec::new(),
+                                primitives: Vec::new(),
                             });
                             result.baked_colliders = Some(bake_cell_colliders(shared, &batch));
                             result.colliders = Some(batch);
@@ -6083,6 +6104,8 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                 result.scripts = shared
                     .scripts
                     .cell(db, placed_objects.iter().chain(persistent_objs.iter()));
+                result.marker_primitives =
+                    read_marker_primitives(db, placed_objects.iter().chain(persistent_objs.iter()));
             }
             assemble_cell_payload(
                 &mut result,
@@ -6124,6 +6147,7 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                 }
             };
             result.scripts = shared.scripts.cell(db, placed_objects.iter());
+            result.marker_primitives = read_marker_primitives(db, placed_objects.iter());
             assemble_cell_payload(
                 &mut result,
                 placed_objects.iter(),
@@ -6448,6 +6472,9 @@ fn assemble_cell_payload<'a>(
     shared: &WorkerShared,
 ) {
     let (gx, gy) = result.grid;
+    let placements: Vec<&PlacedObject> = placements.collect();
+    let marker_primitives = std::mem::take(&mut result.marker_primitives);
+    let mut marker_colliders = Vec::new();
 
     // Resolve placements to mesh paths, grouped so each path parses once.
     // Keyed by (path, is_marker, is_fx, swap): a mesh placed under more
@@ -6505,8 +6532,16 @@ fn assemble_cell_payload<'a>(
             || shared.scripts.overlay.snapshot(),
             |scripts| Arc::clone(&scripts.enable_state),
         );
+        if !is_lod {
+            marker_colliders = MarkerColliders {
+                primitives: &marker_primitives,
+                layers: &shared.player_layers,
+                layer: COLLISION_MARKER_LAYER,
+            }
+            .colliders(placements.iter().copied(), &overlay);
+        }
         for (obj, model) in walk_refs(
-            placements,
+            placements.iter().copied(),
             is_lod,
             rolls,
             shared,
@@ -6644,6 +6679,7 @@ fn assemble_cell_payload<'a>(
             let batch = Arc::new(CellColliderBatch {
                 terrain: terrain_collider,
                 objects: std::mem::take(&mut groups.objects),
+                primitives: std::mem::take(&mut marker_colliders),
             });
             {
                 // Trimesh BVH builds happen here, off the main thread — add_cell

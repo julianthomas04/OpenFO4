@@ -1297,7 +1297,43 @@ impl PhysicsContext {
                 }
             }
         }
+        handles.extend(self.insert_primitive_colliders(grid, batch, skip));
         (handles, keys)
+    }
+
+    /// The static boxes of the batch's placed primitives. They carry the reference bits of their
+    /// `user_data` like every static collider of a reference, so disabling the reference removes
+    /// them with the rest.
+    fn insert_primitive_colliders(
+        &mut self,
+        grid: CellGrid,
+        batch: &CellColliderBatch,
+        skip: &HashSet<EntityId>,
+    ) -> Vec<ColliderHandle> {
+        let mut handles = Vec::new();
+        for primitive in &batch.primitives {
+            if !primitive.is_valid() {
+                warn_once(
+                    &format!("collision: invalid primitive {}", primitive.ref_key),
+                    || {
+                        format!(
+                            "collision: the primitive of {} has a non-finite or empty box; skipped",
+                            primitive.ref_key
+                        )
+                    },
+                );
+                continue;
+            }
+            if skip.contains(&refr_entity_id(&primitive.ref_key)) {
+                continue;
+            }
+            let half = primitive.half_extents;
+            let collider = ColliderBuilder::new(SharedShape::cuboid(half.x, half.y, half.z))
+                .position(Pose::from_parts(primitive.translation, primitive.rotation))
+                .user_data(pack_grid(grid) | self.pack_ref_key(Some(&primitive.ref_key)));
+            handles.push(self.world.insert_collider(collider, None));
+        }
+        handles
     }
 
     /// Registers more objects in the already registered cell `grid` (a runtime-added item):

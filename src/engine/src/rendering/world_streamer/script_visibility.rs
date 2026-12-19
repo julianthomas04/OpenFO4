@@ -13,7 +13,9 @@ use super::{
     world_aabb,
 };
 use crate::rendering::gpu_driven::GpuInstance;
-use crate::sim::collision::{CellColliderBatch, ObjectColliderGroup, TerrainCollision};
+use crate::sim::collision::{
+    CellColliderBatch, ObjectColliderGroup, PrimitiveCollider, TerrainCollision,
+};
 use crate::sim::{EntityId, SimCommand, refr_entity_id};
 
 /// Where one instance row of a reference sits: its object group and its index in that group.
@@ -295,9 +297,16 @@ pub(super) fn colliders_of(batch: &CellColliderBatch, key: &str) -> Option<CellC
             })
         })
         .collect();
-    (!objects.is_empty()).then_some(CellColliderBatch {
+    let primitives: Vec<PrimitiveCollider> = batch
+        .primitives
+        .iter()
+        .filter(|primitive| primitive.ref_key == key)
+        .cloned()
+        .collect();
+    (!objects.is_empty() || !primitives.is_empty()).then_some(CellColliderBatch {
         terrain: TerrainCollision::Absent,
         objects,
+        primitives,
     })
 }
 
@@ -316,6 +325,7 @@ mod tests {
     /// scripts may reach decides what can be hidden, every reference of the cell has its rows.
     const ANY: &str = "00ABCD:Test.esm";
     const NEIGHBOUR: &str = "00ABCE:Test.esm";
+    const MARKER_ONLY: &str = "00ABCF:Test.esm";
 
     fn at(position: Vec3) -> GpuInstance {
         GpuInstance {
@@ -450,6 +460,7 @@ mod tests {
         let batch = CellColliderBatch {
             terrain: TerrainCollision::Failed,
             objects: vec![group("a", &[ANY, NEIGHBOUR]), group("b", &[NEIGHBOUR])],
+            primitives: Vec::new(),
         };
 
         let own = colliders_of(&batch, ANY).unwrap();
@@ -459,6 +470,48 @@ mod tests {
         assert_eq!(own.objects[0].path, "a");
         assert_eq!(own.objects[0].placements.len(), 1);
         assert!(colliders_of(&batch, "000001:Test.esm").is_none());
+    }
+
+    fn marker_box(key: &str) -> PrimitiveCollider {
+        PrimitiveCollider {
+            ref_key: key.to_owned(),
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            half_extents: Vec3::ONE,
+        }
+    }
+
+    #[test]
+    fn the_colliders_of_a_reference_with_only_a_primitive_are_that_box() {
+        let batch = CellColliderBatch {
+            primitives: vec![marker_box(ANY), marker_box(NEIGHBOUR)],
+            ..CellColliderBatch::default()
+        };
+
+        let own = colliders_of(&batch, ANY).unwrap();
+
+        assert!(own.objects.is_empty());
+        assert_eq!(own.primitives, [marker_box(ANY)]);
+    }
+
+    #[test]
+    fn a_reference_with_only_a_primitive_collider_is_held_by_its_cell_and_hides_like_any_other() {
+        let mut res = cell();
+        res.collider_payload = Some((
+            Arc::new(CellColliderBatch {
+                primitives: vec![marker_box(MARKER_ONLY)],
+                ..CellColliderBatch::default()
+            }),
+            None,
+        ));
+
+        let held: Vec<EntityId> = res.reference_entities().collect();
+        let hidden = hide_in_cell(&mut res, refr_entity_id(MARKER_ONLY));
+        let shown = show_in_cell(&mut res, refr_entity_id(MARKER_ONLY));
+
+        assert!(held.contains(&refr_entity_id(MARKER_ONLY)));
+        assert!(held.contains(&refr_entity_id(ANY)));
+        assert!(hidden.is_some() && shown.is_some());
     }
 
     /// A taken item is in the cell's removed set, so no registration builds its body again. A

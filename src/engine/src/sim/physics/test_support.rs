@@ -26,6 +26,7 @@ pub fn ground_batch() -> CellColliderBatch {
     CellColliderBatch {
         terrain: TerrainCollision::Present(TerrainColliderSpec::flat(0.0)),
         objects: vec![],
+        primitives: Vec::new(),
     }
 }
 

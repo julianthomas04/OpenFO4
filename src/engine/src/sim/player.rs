@@ -152,7 +152,7 @@ const MIN_SLOPE_SLIDE: f32 = 75.0 * std::f32::consts::PI / 180.0;
 /// ~20 cm ground snap bridges seams between adjacent collision meshes.
 const SNAP_LEN: f32 = 1.5;
 /// Gap the controller preserves around the capsule (safe-margin analog).
-const OFFSET: f32 = 0.05;
+pub(super) const OFFSET: f32 = 0.05;
 /// Height of the capsule centre above the soles: half the height plus the controller gap.
 pub const CENTER_ABOVE_FEET: f32 = center_above_feet(HEIGHT, OFFSET);
 /// Height of the capsule top above the soles.
@@ -1081,6 +1081,7 @@ mod tests {
             batch: Arc::new(CellColliderBatch {
                 terrain: TerrainCollision::Failed,
                 objects: Vec::new(),
+                primitives: Vec::new(),
             }),
             baked: None,
         });

@@ -226,10 +226,34 @@ impl TerrainCollision {
     }
 }
 
+/// A static box a placed reference's primitive makes (a collision marker), in engine space with
+/// the reference's scale already applied: it has no mesh, so it is not an [`ObjectColliderGroup`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrimitiveCollider {
+    /// Form key of the reference, the key its colliders are removed and added back by.
+    pub ref_key: String,
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub half_extents: Vec3,
+}
+
+impl PrimitiveCollider {
+    /// Whether every number the collider is built from is finite and the box has volume; parry
+    /// builds a collider with a NaN pose into a NaN broad-phase centre (see [`Placement::is_finite`]).
+    pub fn is_valid(&self) -> bool {
+        self.translation.is_finite()
+            && self.rotation.is_finite()
+            && self.half_extents.is_finite()
+            && self.half_extents.min_element() > 0.0
+    }
+}
+
 #[derive(Default)]
 pub struct CellColliderBatch {
     pub terrain: TerrainCollision,
     pub objects: Vec<ObjectColliderGroup>,
+    /// Static boxes of placed primitives, built next to `objects` and removed with them.
+    pub primitives: Vec<PrimitiveCollider>,
 }
 
 /// Parsed `.col.json`: just the shapes. The Havok `dynamic`/`mass` body metadata
