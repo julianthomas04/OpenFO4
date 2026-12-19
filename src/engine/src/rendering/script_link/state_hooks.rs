@@ -9,10 +9,9 @@ use crate::rendering::State;
 use crate::rendering::activation::Activation as DefaultAction;
 use crate::rendering::animated_objects::PlayedClip;
 use crate::rendering::trigger_volumes::PlayerCapsule;
-use crate::rendering::weather::force::force_edit;
+use crate::rendering::weather::force::apply_force;
 use crate::rendering::world_streamer::VisibilityError;
 use crate::sim::{EntityId, SimCommand, refr_entity_id};
-use crate::utils::warn_once;
 
 /// Whether a pick-up goes ahead as far as scripts are concerned.
 pub(in crate::rendering) enum PickupGate {
@@ -152,21 +151,9 @@ impl State {
         }
     }
 
-    /// A script forced the sky weather to `weather`. The cycle has no hold, so `hold` is a known
-    /// difference: the weather is forced and the next roll may change it.
+    /// A script forced the sky weather to `weather`.
     fn force_weather(&mut self, weather: &str, hold: bool) {
-        if hold {
-            warn_once("force-weather-hold", || {
-                "Weather.ForceActive(abOverride = true) forces the weather but does not hold it: the weather cycle has no hold, so the next roll may change it".to_owned()
-            });
-        }
-        match force_edit(self.weather.library(), weather) {
-            Ok(edit) => {
-                tracing::info!(target: LOG_TARGET, "ForceActive: {weather} is the weather now");
-                self.sim.apply(SimCommand::SetWeather(edit));
-            }
-            Err(error) => tracing::warn!(target: LOG_TARGET, "ForceActive on {weather}: {error}"),
-        }
+        apply_force(self.weather.library(), &mut self.sim, weather, hold);
     }
 
     /// A script plays the clip `clip` on `reference`; what started, when something did.
