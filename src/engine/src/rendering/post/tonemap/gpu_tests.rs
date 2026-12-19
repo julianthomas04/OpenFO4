@@ -110,6 +110,7 @@ impl Picture {
             contents: bytemuck::bytes_of(&ExposureReadout {
                 adapted_luminance: 1.0,
                 exposure: self.exposure,
+                measured_luminance: 1.0,
             }),
             usage: wgpu::BufferUsages::STORAGE,
         });
