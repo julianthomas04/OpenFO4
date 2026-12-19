@@ -198,7 +198,10 @@ mod tests {
 
     #[test]
     fn a_database_without_form_keywords_fails_the_load() {
-        let db = database_with("DROP TABLE form_keywords;");
+        let db = database_with(
+            "DROP TABLE script_attachments; DROP TABLE script_fragments;
+             DROP TABLE placed_linked_refs; DROP TABLE form_keywords;",
+        );
 
         let error = load_furniture_catalog(&db).unwrap_err();
 
