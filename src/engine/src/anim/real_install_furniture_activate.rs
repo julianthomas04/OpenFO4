@@ -170,11 +170,11 @@ fn the_vault_console_clip_fires_its_annotations_at_the_times_in_the_data() {
     assert_plays_as_the_data_says(&VAULT_CONSOLE);
 }
 
-/// The names the behavior graph raises while it plays the real pickup clip once, as the player's
-/// animation hands them to the scripts: `raised_names` of every tick, with the clip time of the
-/// tick. It starts at the clip's own time zero; the furniture slot of the player's graph, which
-/// would start the clip from the furniture activation, is not part of this run.
-fn names_raised_while_the_graph_plays(clip: Clip) -> Vec<(String, f32)> {
+/// The names the behavior graph raises while it plays the real pickup clip once: `raised_names`
+/// of every tick with the number of the frame (counted from 1) that raised it. The clip starts at
+/// its own time zero; the player's animation and the furniture slot that would start it from the
+/// furniture activation are not part of this run.
+fn names_raised_by_frame(clip: Clip) -> Vec<(String, usize)> {
     let mut graph = Graph::new("Behaviors/Test.hkx");
     let root = graph.clip("Pickup", "Pickup.hkt", "singlePlay");
     let file = graph.file(root);
@@ -184,38 +184,38 @@ fn names_raised_while_the_graph_plays(clip: Clip) -> Vec<(String, f32)> {
     let frames = (PIPBOY_PICKUP.length_seconds / FRAME_SECONDS).ceil() as usize + 2;
     for frame in 1..=frames {
         let output = instance.tick(FRAME_SECONDS, &[], &[]).unwrap();
-        let time = frame as f32 * FRAME_SECONDS;
         raised.extend(
             output
                 .raised_names(instance.names(), AnnotationFilter::All)
-                .map(|name| (name.to_owned(), time)),
+                .map(|name| (name.to_owned(), frame)),
         );
     }
     raised
 }
 
+/// Clip annotation through the graph runtime into `raised_names` for the real clip; the player's
+/// animation (`PlayerAnimation`) is not part of it.
 #[test]
 #[ignore = "needs the converted first-person clips in the install"]
-fn the_names_the_graph_raises_while_the_pickup_clip_plays_include_pipboy_idle_root_at_its_time() {
+fn the_graph_raises_the_pickup_clips_pipboy_idle_root_in_the_frame_that_crosses_its_time() {
     let install = Install::open();
     let clip = install.clip(PIPBOY_PICKUP.name).unwrap();
-    let raised = names_raised_while_the_graph_plays((*clip).clone());
+    let raised = names_raised_by_frame((*clip).clone());
     let (_, expected) = PIPBOY_PICKUP
         .annotations
         .iter()
         .find(|(text, _)| *text == "pipboyIdleRoot")
         .unwrap();
+    let crossing_frame = (expected / FRAME_SECONDS).ceil() as usize;
 
-    let times: Vec<f32> = raised
+    let frames: Vec<usize> = raised
         .iter()
         .filter(|(name, _)| name == "pipboyIdleRoot")
-        .map(|&(_, time)| time)
+        .map(|&(_, frame)| frame)
         .collect();
-    assert_eq!(times.len(), 1, "pipboyIdleRoot is raised once: {raised:?}");
-    let late = times[0] - expected;
-    assert!(
-        (-DATA_PRECISION_SECONDS..=FRAME_SECONDS + DATA_PRECISION_SECONDS).contains(&late),
-        "pipboyIdleRoot raised at {} s, data {expected} s",
-        times[0]
+    assert_eq!(
+        frames,
+        [crossing_frame],
+        "pipboyIdleRoot at {expected} s crosses in frame {crossing_frame}: {raised:?}"
     );
 }

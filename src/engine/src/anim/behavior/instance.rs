@@ -41,6 +41,8 @@ pub struct AnimOutput {
 /// Which annotations [`AnimOutput::raised_names`] lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnnotationFilter {
+    /// The player must switch to world behaviour graphs' "without event" filter once
+    /// `Annotation.event` exists, or a name raised as both is delivered twice.
     All,
 }
 
