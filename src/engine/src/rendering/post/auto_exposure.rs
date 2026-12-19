@@ -10,6 +10,8 @@ use crate::rendering::{
     shaders,
 };
 
+mod trace;
+
 use trace::{ExposureTrace, trace_enabled};
 
 const STATE_BYTES: u64 = std::mem::size_of::<ExposureReadout>() as u64;
@@ -30,15 +32,24 @@ pub struct AutoExposureParams {
     pub auto: u32,
 }
 
+const AT_ONCE_ADAPTATION: f32 = 1.0;
+const AT_ONCE_DARKENING: f32 = 0.0;
+
 impl AutoExposureParams {
     /// The same parameters with the eye adapting fully within one frame, as if it had converged.
     #[must_use]
     pub fn adapted_at_once(self) -> Self {
         Self {
-            adaptation: 1.0,
-            darkening: 0.0,
+            adaptation: AT_ONCE_ADAPTATION,
+            darkening: AT_ONCE_DARKENING,
             ..self
         }
+    }
+
+    /// Whether the eye adapts fully within one frame.
+    #[must_use]
+    pub fn adapts_at_once(&self) -> bool {
+        self.adaptation == AT_ONCE_ADAPTATION && self.darkening == AT_ONCE_DARKENING
     }
 }
 
@@ -180,6 +191,9 @@ impl AutoExposure {
 
     pub fn write_params(&self, queue: &wgpu::Queue, params: &AutoExposureParams) {
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(params));
+        if let Some(trace) = &self.trace {
+            trace.step_written(params);
+        }
     }
 
     pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, profiler: &GpuProfiler) {
@@ -212,8 +226,14 @@ impl AutoExposure {
         device: &wgpu::Device,
         device_loss: &DeviceLossMonitor,
     ) -> Result<Option<ExposureReadout>, ReadbackError> {
-        let mut latest = None;
         let trace = &mut self.trace;
+        if let Some(line) = trace
+            .as_mut()
+            .and_then(|trace| trace.start_frame(Instant::now()))
+        {
+            tracing::info!("{line}");
+        }
+        let mut latest = None;
         self.ring.poll(device, device_loss, |slot, data| {
             let readout = *bytemuck::from_bytes::<ExposureReadout>(data);
             if let Some(trace) = trace {
@@ -221,12 +241,6 @@ impl AutoExposure {
             }
             latest = Some(readout);
         })?;
-        if let Some(line) = trace
-            .as_mut()
-            .and_then(|trace| trace.end_frame(Instant::now()))
-        {
-            tracing::info!("{line}");
-        }
         Ok(latest)
     }
 
@@ -262,8 +276,6 @@ impl AutoExposure {
         })
     }
 }
-
-mod trace;
 
 #[cfg(test)]
 mod gpu_tests;

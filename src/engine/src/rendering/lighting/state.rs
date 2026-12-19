@@ -219,6 +219,11 @@ impl Default for ExposureSettings {
     }
 }
 
+/// The time step in seconds that `ExposureSettings::gpu_params` turned into `darkening`.
+pub fn darkening_dt(darkening: f32) -> f32 {
+    -darkening.ln() / DARKENING_LOG_RATE
+}
+
 impl ExposureSettings {
     pub fn gpu_params(&self, dt: f32) -> AutoExposureParams {
         AutoExposureParams {
