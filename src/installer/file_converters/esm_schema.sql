@@ -863,7 +863,10 @@ CREATE TABLE IF NOT EXISTS music_tracks (
     duration REAL,                      -- FLTV seconds
     fade_out REAL,                      -- DNAM seconds
     file_key TEXT,                      -- audio output key of ANAM (Single only), below assets/audio
-    anam_path TEXT                      -- ANAM exactly as the record spells it
+    anam_path TEXT,                     -- ANAM exactly as the record spells it
+    loop_begin REAL,                    -- LNAM loop begin, seconds; the three loop columns are NULL when LNAM is absent
+    loop_end REAL,                      -- LNAM loop end, seconds
+    loop_count INTEGER                  -- LNAM loop count
 );
 
 CREATE TABLE IF NOT EXISTS music_track_layers (

@@ -90,8 +90,8 @@ namespace AssetConverter
             if (record.Type == MusicTrack.TypeEnum.SingleTrack && anamPath is null)
                 throw new UnsupportedEsmDataException($"{subject}: a Single track has no ANAM, so it names no file to play.");
             await conn.ExecuteAsync(
-                @"INSERT OR REPLACE INTO music_tracks (form_key, editor_id, track_type, duration, fade_out, file_key, anam_path)
-                  VALUES (@FormKey, @EditorId, @TrackType, @Duration, @FadeOut, @FileKey, @AnamPath)",
+                @"INSERT OR REPLACE INTO music_tracks (form_key, editor_id, track_type, duration, fade_out, file_key, anam_path, loop_begin, loop_end, loop_count)
+                  VALUES (@FormKey, @EditorId, @TrackType, @Duration, @FadeOut, @FileKey, @AnamPath, @LoopBegin, @LoopEnd, @LoopCount)",
                 new
                 {
                     FormKey = formKey,
@@ -101,6 +101,9 @@ namespace AssetConverter
                     FadeOut = record.FadeOut,
                     FileKey = anamPath is null ? null : AudioLayout.ToAudioKey(anamPath),
                     AnamPath = anamPath,
+                    LoopBegin = (double?)record.LoopData?.Begins,
+                    LoopEnd = (double?)record.LoopData?.Ends,
+                    LoopCount = (long?)record.LoopData?.Count,
                 }, transaction);
 
             var layers = MusicLayers.Split(record.Tracks, subject).Select(row => new { Track = formKey, row.Layer, row.Ord, row.SubTrack });
