@@ -37,6 +37,8 @@ pub struct AnimatorAssets {
 pub enum AnimatorError {
     #[error("no {situation} subgraph applies to the actor")]
     NoSubgraph { situation: &'static str },
+    #[error("the furniture graph '{graph}' does not declare start event '{event}'")]
+    MissingFurnitureStart { graph: String, event: &'static str },
     #[error("the {situation} subgraph '{graph}' cannot be swapped in: {source}")]
     Swap {
         situation: &'static str,
@@ -367,6 +369,15 @@ impl ActorAnimator {
             .ok_or(AnimatorError::NoSubgraph { situation: label })?;
         let graph = subgraph.behavior_graph.clone();
         let anim_paths = subgraph.anim_paths.clone();
+        if matches!(target, SwapTarget::Furniture { .. })
+            && let Some(file) = self.assets.behaviors.behavior(&graph)
+            && !file.events.iter().any(|event| event == super::furniture::START_EVENT)
+        {
+            return Err(AnimatorError::MissingFurnitureStart {
+                graph,
+                event: super::furniture::START_EVENT,
+            });
+        }
         let report = self
             .instance
             .swap_graph_blending(

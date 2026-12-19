@@ -266,6 +266,21 @@ fn a_furniture_graph_that_cannot_be_loaded_fails_the_same_way() {
 }
 
 #[test]
+fn a_furniture_graph_missing_its_start_event_fails_without_replacing_the_graph() {
+    let mut furniture = furniture_graph("singlePlay");
+    let event = furniture.events.iter_mut()
+        .find(|event| *event == "activateStartFromStand").unwrap();
+    *event = "otherStart".to_owned();
+    let behaviors = TestBehaviors::default()
+        .with(UNARMED, unarmed_graph(None))
+        .with(FURNITURE, furniture);
+    let mut actor = actor_of(&[Role::Mt, Role::Furniture], behaviors).unwrap();
+    actor.idle(DT, &[enter()]);
+    assert_eq!(phase(&actor), FurniturePhase::Failed);
+    assert_arm(&actor, UNARMED_IDLE);
+}
+
+#[test]
 fn a_furniture_graph_without_a_single_play_clip_ends_after_the_transition_timeout() {
     let behaviors = TestBehaviors::default()
         .with(super::UNARMED, super::unarmed_graph(None))
