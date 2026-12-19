@@ -14,6 +14,8 @@
     Skip the Python (installer collision worker) tests.
 .PARAMETER SkipGuard
     Skip the repo guard (no game-derived material in the tree) and its tests.
+.PARAMETER SkipLicensing
+    Skip the release licensing inventory check (every shipped Cargo dependency has a reviewed entry whose license and source inputs match).
 .PARAMETER SkipDeps
     Skip cargo-deny and cargo-machete.
 .PARAMETER SkipNaga
@@ -31,6 +33,7 @@ param(
     [switch]$SkipPython,
     [switch]$SkipGuard,
     [switch]$SkipDeps,
+    [switch]$SkipLicensing,
     [switch]$SkipNaga,
     [switch]$Coverage,
     [switch]$IncludeIgnored
@@ -135,6 +138,14 @@ if (-not $SkipPython) {
     if (-not $SkipGuard) {
         Invoke-Step 'python: unittest (repo guard)' { python -m unittest discover -s tests/repo_guard -v }
     }
+    Invoke-Step 'python: unittest (licensing inventory check)' { python -m unittest discover -s tests/licensing -v }
+}
+
+if (-not $SkipLicensing) {
+    Assert-Tool 'python' 'https://www.python.org/downloads/'
+    Assert-Tool 'cargo' 'https://rustup.rs'
+
+    Invoke-Step 'licensing: shipped Cargo dependencies have reviewed license and source inventory' { python tools/licensing/release.py check --repo . }
 }
 
 if (-not $SkipDotnet) {
