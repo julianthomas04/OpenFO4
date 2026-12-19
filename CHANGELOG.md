@@ -1,7 +1,20 @@
-# Unreleased
-
+# 19.12.2026 (0.3.0-alpha)
 ## Features
-- After an install the game no longer builds the collision cache on first load; blobs that are missing, for example after deleting the cache, are still built when needed
+- Doors now show their name or destination. Walk-in entrances show the destination when in range
+- Items can now be picked up and dropped
+- Added the compass to the HUD
+- Guns can now be equipped and holstered
+- The PipBoy now shows its model and animation
+- Containers can now be looted via the quick-loot menu and the transfer screen
+
+## Bug fixes
+- Dev builds no longer overflow the main-thread stack at launch
+- Loading no longer stalls intermittently
+- Freshly activated clutter finds its support before sleeping
+- World drawn with fDefault1stPersonFOV in first person
+- Rain draws one streak per drop instead of the entire atlas
+
+## Built from `184835f`
 
 # 07.11.2026 (0.2.0-alpha)
 
