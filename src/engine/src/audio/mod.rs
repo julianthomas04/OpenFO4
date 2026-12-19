@@ -14,6 +14,7 @@ pub mod event_log;
 pub mod events;
 mod file_probe;
 pub mod footsteps;
+mod hud_sounds;
 mod instances;
 pub mod item_sounds;
 mod lazy_resolver;
@@ -41,6 +42,8 @@ mod world_playback;
 #[cfg(test)]
 mod event_tests;
 #[cfg(test)]
+mod hud_tests;
+#[cfg(test)]
 mod open_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -54,6 +57,7 @@ pub use backend::AudioBackend;
 pub use diagnostics::AudioDiagnostics;
 pub use error::AudioError;
 pub use footsteps::{FootstepError, Footsteps};
+pub use hud_sounds::HudSoundEvent;
 pub use instances::NO_INSTANCE;
 pub use item_sounds::{ItemSoundError, ItemSoundKind, ItemSounds};
 pub use lazy_resolver::{LazySoundResolver, SoundResolveError};

@@ -15,6 +15,7 @@ use super::error::AudioError;
 use super::event_log::JsonlSink;
 use super::events::{AudioEventRecorder, AudioEventSink};
 use super::footsteps::Footsteps;
+use super::hud_sounds::{HUD_SOUND_SOURCE, HudSoundEvent};
 use super::instances::{NO_INSTANCE, SCRIPT_SOUND_CAPACITY, SoundInstances};
 use super::item_sounds::{ItemSoundKind, ItemSounds};
 use super::lazy_resolver::LazySoundResolver;
@@ -318,6 +319,13 @@ impl<B: AudioBackend> AudioSystem<B> {
             descriptor,
             source,
         )
+    }
+
+    /// Plays the sound of an event the HUD announces, at the listener, on the track of the script
+    /// sounds. Dropped outside the world like them; a sound that cannot play is an error logged
+    /// once per event, never fatal.
+    pub fn play_hud_event(&mut self, event: HudSoundEvent) {
+        self.play_script_sound(HUD_SOUND_SOURCE, event.descriptor(), None);
     }
 
     /// Cuts the script sound instance `id`; an unknown or finished id is ignored.
