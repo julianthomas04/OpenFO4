@@ -926,6 +926,60 @@ fn a_blocked_lift_stops_the_head_at_the_ceiling_on_the_step_it_is_blocked() {
 }
 
 #[test]
+fn a_player_carried_by_a_deck_never_has_its_head_in_the_ceiling_the_deck_rises_into() {
+    // One step a frame: at 30 fps the frame holds the blocked step and the squeeze after it.
+    for fps in ONE_STEP_PER_FRAME_RATES {
+        let samples = run(Scenario::new(
+            Motion::Up,
+            Layout::Ceiling,
+            Behaviour::Standing,
+            fps,
+        ));
+        // After the support ends, the squeeze is the placeholder's.
+        for sample in samples.iter().take_while(|sample| sample.supported) {
+            let head_in_the_ceiling = sample.head() - CEILING_UNDERSIDE;
+            assert!(
+                head_in_the_ceiling < RESTING_SINK_LIMIT,
+                "{fps} fps at {}s: supported with the head {head_in_the_ceiling} in the ceiling",
+                sample.seconds
+            );
+        }
+    }
+}
+
+#[test]
+fn a_blocked_lift_ends_the_support_and_a_free_one_keeps_it() {
+    let scenario = Scenario::new(Motion::Up, Layout::OnDeck, Behaviour::Standing, 60);
+    let mut sim = world_with(&scenario.props());
+    sim.apply(SimCommand::SpawnPlayer {
+        pos: scenario.spawn_point(),
+    });
+    tick(&mut sim, SETTLE_TICKS);
+    assert!(
+        sim.player.support.is_some(),
+        "the player stands on the deck"
+    );
+    let soles = sim.player.pos.y - CENTER_ABOVE_FEET;
+
+    sim.player
+        .track_support(&mut sim.physics, soles, false, FIXED_DT);
+    let kept = sim.player.support.is_some();
+    sim.player
+        .track_support(&mut sim.physics, soles, true, FIXED_DT);
+
+    assert!(kept, "a lift that was not blocked ended the support");
+    assert!(
+        sim.player.support.is_none(),
+        "a blocked lift kept the support"
+    );
+}
+
+/// How deep the head goes into the ceiling at most: the deck rises that far after the head meets
+/// it, and nothing carries the head faster than the deck.
+const DECK_RISE_PAST_THE_CEILING: f32 =
+    ELEVATOR_UP_SPEED * CONSTANT_SPEED_SECONDS - CEILING_CLEARANCE_ABOVE_HEAD;
+
+#[test]
 fn a_rising_deck_overtakes_a_player_it_cannot_lift_into_a_ceiling_placeholder_squeeze() {
     at_every_rate(
         |fps| Scenario::new(Motion::Up, Layout::Ceiling, Behaviour::Standing, fps),
@@ -938,10 +992,54 @@ fn a_rising_deck_overtakes_a_player_it_cannot_lift_into_a_ceiling_placeholder_sq
                 outcome.fell_through,
                 "{fps} fps: the deck did not pass the player"
             );
+            assert!(
+                outcome.head_in_ceiling <= DECK_RISE_PAST_THE_CEILING + RESTING_SINK_LIMIT,
+                "{fps} fps: the head went {} into the ceiling, further than the deck rose past it",
+                outcome.head_in_ceiling
+            );
         },
     );
 }
 
+/// The depth of the placeholder squeeze at 30 fps that `72c24dc91` measured, and the frames of the
+/// 61 it lasts there; the fix of the glue and the push-out measured 3.113 and 3.
+const SQUEEZE_DEPTH_AT_30_FPS: f32 = 3.1;
+const SQUEEZE_FRAMES_AT_30_FPS: usize = 3;
+
+#[test]
+fn at_30_fps_the_frame_that_holds_the_blocked_step_also_squeezes_the_head_a_little_placeholder_squeeze()
+ {
+    // Two steps a frame: the first is blocked and ends the support, the second runs the old
+    // pipeline whose push-out out of the deck goes into the ceiling (Q), and takes the deck again.
+    let samples = run(Scenario::new(
+        Motion::Up,
+        Layout::Ceiling,
+        Behaviour::Standing,
+        30,
+    ));
+    let depths: Vec<f32> = samples
+        .iter()
+        .map(|sample| (sample.head() - CEILING_UNDERSIDE).max(0.0))
+        .collect();
+    let deepest = depths.iter().copied().fold(0.0, f32::max);
+    let frames_in = depths
+        .iter()
+        .filter(|&&depth| depth > RESTING_SINK_LIMIT)
+        .count();
+
+    assert!(
+        deepest > RESTING_SINK_LIMIT,
+        "the squeeze is gone: update the placeholder"
+    );
+    assert!(
+        deepest <= SQUEEZE_DEPTH_AT_30_FPS + RESTING_SINK_LIMIT,
+        "the head went {deepest} into the ceiling"
+    );
+    assert!(
+        frames_in <= SQUEEZE_FRAMES_AT_30_FPS,
+        "the head stayed in the ceiling for {frames_in} frames"
+    );
+}
 #[test]
 fn a_wall_moving_into_the_player_shoves_it_along_without_overlap() {
     for behaviour in [Behaviour::Standing, Behaviour::Walking] {
