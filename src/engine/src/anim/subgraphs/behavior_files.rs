@@ -54,6 +54,7 @@ pub enum BehaviorFileError {
 /// relative to the unit (`Behaviors\X.hkx`) or to the meshes folder (`Actors\Unit\Behaviors\X.hkx`,
 /// optionally with a leading `Meshes\`). Matching ignores case and the slash direction.
 pub struct BehaviorFiles {
+    meshes_dir: String,
     unit_dir: String,
     /// The unit's path below the meshes folder, normalized.
     unit_path: String,
@@ -68,8 +69,9 @@ pub struct BehaviorFiles {
 impl BehaviorFiles {
     /// Lists the converted files of the unit `unit_path` below `<asset_root>/meshes`.
     pub fn open(asset_root: &str, unit_path: &str) -> Result<Self, BehaviorFileError> {
+        let meshes_dir = format!("{asset_root}/{MESHES_DIR}");
         let unit_dir = format!(
-            "{asset_root}/{MESHES_DIR}/{}",
+            "{meshes_dir}/{}",
             unit_path.replace('\\', "/").trim_matches('/')
         );
         let mut files = HashMap::new();
@@ -84,6 +86,7 @@ impl BehaviorFiles {
         }
         let project = read_json(&project_path(Path::new(&unit_dir))?)?;
         Ok(Self {
+            meshes_dir,
             unit_dir,
             unit_path: normalize_folder(unit_path),
             files,
@@ -91,6 +94,25 @@ impl BehaviorFiles {
             reported: HashSet::new(),
             project,
         })
+    }
+
+    /// Also finds the behavior files of the unit `shared_unit_path` (below the meshes folder), which
+    /// several units' race data name: only by names relative to the meshes folder, as the race
+    /// data gives them. A behavior of the opened unit keeps its unit-relative name.
+    pub fn include_shared_behaviors(
+        &mut self,
+        shared_unit_path: &str,
+    ) -> Result<(), BehaviorFileError> {
+        let (folder, suffix) = CONVERTED_FOLDERS[0];
+        let dir = Path::new(&self.meshes_dir)
+            .join(shared_unit_path.replace('\\', "/").trim_matches('/'))
+            .join(folder);
+        if !dir.is_dir() {
+            return Err(BehaviorFileError::MissingFolder {
+                path: dir.display().to_string(),
+            });
+        }
+        index_folder(Path::new(&self.meshes_dir), &dir, suffix, &mut self.files)
     }
 
     /// The unit's project file: among others, what a transition effect's default event mode is.
@@ -313,6 +335,39 @@ mod tests {
             ));
             assert!(files.behavior(name).is_none());
         }
+    }
+
+    #[test]
+    fn the_behaviors_of_a_shared_unit_are_found_by_their_names_below_the_meshes_folder() {
+        let root = unit();
+        let shared = root.path().join("meshes/Actors/Shared/Behaviors");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(
+            shared.join("Furn.behavior.json"),
+            behavior_json("Behaviors/Furn.hkx"),
+        )
+        .unwrap();
+        let name = r"Actors\Shared\Behaviors\Furn.hkx";
+        let mut files = open(&root);
+        assert!(files.behavior(name).is_none(), "not before it is included");
+
+        files.include_shared_behaviors(r"Actors\Shared").unwrap();
+
+        assert_eq!(files.behavior(name).unwrap().file, "Behaviors/Furn.hkx");
+        assert!(
+            files.behavior(r"Behaviors\Furn.hkx").is_none(),
+            "no unit-relative alias"
+        );
+        assert!(files.behavior(r"Behaviors\Sub\Walk.hkx").is_some());
+    }
+
+    #[test]
+    fn a_shared_unit_without_a_behaviors_folder_is_reported() {
+        let root = unit();
+        assert!(matches!(
+            open(&root).include_shared_behaviors(r"Actors\Nowhere"),
+            Err(BehaviorFileError::MissingFolder { .. })
+        ));
     }
 
     #[test]
