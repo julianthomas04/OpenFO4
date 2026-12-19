@@ -1,6 +1,6 @@
 //! The forms the scripts know and the script instances attached to them.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use super::class::ScriptClass;
@@ -92,6 +92,12 @@ pub(crate) struct World {
     pub instances: Instances,
     pub registrations: Registrations,
     pub input_layers: InputLayers,
+    /// Whether scripts last locked or unlocked each reference; the engine enforces no locks.
+    pub lock_states: HashMap<FormHandle, bool>,
+    /// References whose lock was read before any script set it, each reported once.
+    pub reported_lock_reads: HashSet<FormHandle>,
+    /// Messages shown without an answer, each reported once.
+    pub reported_messages: HashSet<FormHandle>,
     next_timer_sequence: u64,
 }
 

@@ -705,6 +705,12 @@ impl Machine {
         let mut posts = Vec::new();
         let mut call = NativeCall {
             self_value: callee.self_value.clone(),
+            caller: &stack
+                .frames
+                .last()
+                .expect("a calling frame")
+                .function
+                .script,
             args,
             world: &mut self.world,
             host: context.host,
