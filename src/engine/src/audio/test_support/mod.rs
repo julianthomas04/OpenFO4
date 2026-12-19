@@ -15,7 +15,7 @@ pub mod weather;
 
 pub use audio_files::write_audio_file;
 pub use events::{MemorySink, RecordedEvents, memory_sink};
-pub use flac::{sine_flac, undecodable_flac};
+pub use flac::{sine_flac, sine_flac_stating_no_length, stereo_sine_flac, undecodable_flac};
 pub use log_capture::SharedBuffer;
 pub use meter::{PeakMeterBuilder, PeakReader, peak_meter};
 pub use mock_audio::{

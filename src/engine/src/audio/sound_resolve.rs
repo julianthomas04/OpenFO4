@@ -395,6 +395,7 @@ fn mix_error(descriptor: &SoundDescriptor, source: MixError) -> SoundError {
 mod tests {
     use super::*;
     use crate::assets::db::conditions::{Comparand, CompareOp};
+    use crate::assets::db::sound_catalog::OutputChannel;
     use crate::audio::test_support::SEED;
     use crate::audio::test_support::footsteps::{
         DIRT_FIRST_PERSON_FILES, DIRT_QUIET_FILE, STONE_FILE, catalog, compound, expected_gain_db,
@@ -442,6 +443,83 @@ mod tests {
         sounds
     }
 
+    fn files_with_channels(channels: u8) -> SoundFiles {
+        SoundFiles::new(
+            HashSet::new(),
+            HashMap::from([(
+                STONE_FILE.to_string(),
+                SoundFileInfo {
+                    channels,
+                    sample_rate: 48_000,
+                    frames: 4_800,
+                },
+            )]),
+        )
+    }
+
+    fn stone_one_shot(sounds: &SoundCatalog, files: &SoundFiles) -> Result<LayerPlay, SoundError> {
+        resolve_one_shot(sounds, "stone_sound", files, &mut SplitMix64::new(SEED))
+            .map(|play| play.expect("the stone file is present"))
+    }
+
+    fn with_mono_and_stereo_rows(mono_percent: i32, stereo_percent: i32) -> SoundCatalog {
+        let mut sounds = sounds();
+        let row = |input_channel, speaker: &str, percent| OutputChannel {
+            input_channel,
+            speaker: speaker.to_string(),
+            percent,
+        };
+        sounds.output_models.get_mut("model").unwrap().channels = vec![
+            row(0, "L", mono_percent),
+            row(0, "R", mono_percent),
+            row(1, "L", stereo_percent),
+            row(1, "R", 0),
+            row(2, "L", 0),
+            row(2, "R", stereo_percent),
+        ];
+        sounds
+    }
+
+    #[test]
+    fn a_stereo_file_is_mixed_through_the_stereo_rows_and_a_mono_file_through_the_mono_row() {
+        let sounds = with_mono_and_stereo_rows(80, 40);
+
+        let mono = stone_one_shot(&sounds, &files_with_channels(1)).unwrap();
+        let stereo = stone_one_shot(&sounds, &files_with_channels(2)).unwrap();
+
+        let expected_difference = 20.0 * (40.0_f32 / 80.0).log10();
+        assert!(
+            (stereo.mix.gain_db - mono.mix.gain_db - expected_difference).abs() < GAIN_TOLERANCE,
+            "mono {} dB, stereo {} dB",
+            mono.mix.gain_db,
+            stereo.mix.gain_db
+        );
+    }
+
+    #[test]
+    fn a_file_with_more_than_two_channels_is_an_error_naming_the_sound() {
+        let error = stone_one_shot(&with_mono_and_stereo_rows(80, 40), &files_with_channels(6))
+            .unwrap_err();
+
+        assert!(
+            matches!(&error, SoundError::Mix { descriptor, source: MixError::UnsupportedChannelCount(6) } if descriptor == "stone_sound"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_the_probe_did_not_see_is_an_error_naming_it() {
+        let unprobed = SoundFiles::default();
+
+        assert_eq!(
+            stone_one_shot(&sounds(), &unprobed),
+            Err(SoundError::UnprobedFile(STONE_FILE.to_string()))
+        );
+        assert_eq!(
+            looped(&sounds(), "stone_sound", &unprobed),
+            Err(SoundError::UnprobedFile(STONE_FILE.to_string()))
+        );
+    }
     #[test]
     fn a_positional_model_is_an_error_for_a_caller_that_states_no_placement() {
         let error = one_shot(&with_positional_model(), "stone_sound").unwrap_err();

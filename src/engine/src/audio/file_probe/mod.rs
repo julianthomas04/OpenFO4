@@ -133,8 +133,8 @@ pub(super) fn require_directory(audio_dir: &Path) -> Result<(), ProbeError> {
 mod tests {
     use super::*;
     use crate::audio::test_support::{
-        HALF_SECOND_SAMPLES, SAMPLE_RATE, SharedBuffer, sine_flac, undecodable_flac,
-        write_audio_file,
+        HALF_SECOND_SAMPLES, SAMPLE_RATE, SharedBuffer, sine_flac, sine_flac_stating_no_length,
+        stereo_sine_flac, undecodable_flac, write_audio_file,
     };
 
     const PRESENT: &str = "sound/present.flac";
@@ -247,6 +247,66 @@ mod tests {
         assert_eq!(files.info(ABSENT), None);
     }
 
+    #[test]
+    fn a_stereo_file_is_probed_with_two_channels() {
+        let root = install();
+        write_audio_file(
+            root.path(),
+            PRESENT,
+            &stereo_sine_flac(SAMPLE_RATE, HALF_SECOND_SAMPLES),
+        );
+
+        let files =
+            probe_sounds("test sound", &[sound("a", &[PRESENT])], &audio_dir(&root)).unwrap();
+
+        assert_eq!(files.info(PRESENT).map(|info| info.channels), Some(2));
+    }
+
+    #[test]
+    fn a_file_that_states_no_length_is_rejected_naming_the_file() {
+        let root = install();
+        write_audio_file(
+            root.path(),
+            PRESENT,
+            &sine_flac_stating_no_length(SAMPLE_RATE, HALF_SECOND_SAMPLES),
+        );
+
+        let error =
+            probe_sounds("test sound", &[sound("a", &[PRESENT])], &audio_dir(&root)).unwrap_err();
+
+        assert!(error.to_string().contains("present.flac"), "{error}");
+    }
+
+    #[test]
+    fn a_header_that_states_no_length_names_the_file_in_its_message() {
+        let error = ProbeError::Header {
+            label: "test sound".to_string(),
+            path: PathBuf::from("sound/present.flac"),
+            source: FlacHeaderError::NoLength,
+        };
+
+        let message = error.to_string();
+
+        assert!(
+            message.contains("present.flac") && message.contains("states no length"),
+            "{message}"
+        );
+    }
+    #[test]
+    fn a_header_that_states_no_sample_rate_names_the_file_in_its_message() {
+        let error = ProbeError::Header {
+            label: "test sound".to_string(),
+            path: PathBuf::from("sound/present.flac"),
+            source: FlacHeaderError::NoSampleRate,
+        };
+
+        let message = error.to_string();
+
+        assert!(
+            message.contains("present.flac") && message.contains("states no sample rate"),
+            "{message}"
+        );
+    }
     #[test]
     fn a_file_that_cannot_be_opened_is_an_error_naming_the_kind_of_sound_and_the_file() {
         let root = install();
