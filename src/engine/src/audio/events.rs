@@ -187,6 +187,14 @@ pub struct AudioStart {
     pub note: Option<String>,
 }
 
+/// A stretch of the audio the mix recording could not capture and holds as silence instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioGap {
+    /// The audio clock's sample frame where the stretch begins.
+    pub sample_frame: u64,
+    pub frames: u64,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum EventSinkError {
     #[error("cannot write the audio event log {path}: {source}")]
@@ -199,6 +207,7 @@ pub enum EventSinkError {
 pub trait AudioEventSink: Send {
     fn begin(&mut self, start: AudioStart) -> Result<(), EventSinkError>;
     fn record(&mut self, event: &AudioEvent) -> Result<(), EventSinkError>;
+    fn record_gap(&mut self, gap: &AudioGap) -> Result<(), EventSinkError>;
 }
 
 /// How many events wait for the first rendered chunk. The game starts its music on its first
@@ -309,6 +318,21 @@ impl AudioEventRecorder {
             shared.frame.fetch_add(1, Ordering::Relaxed);
             let mut state = shared.sink.lock().unwrap_or_else(PoisonError::into_inner);
             state.begin_if_ready(&shared.clock, &shared.failures, false);
+        }
+    }
+
+    /// Records a gap of the mix recording. Gaps are found while the recording is written, so they
+    /// do not follow the events in time; they carry the sample frame to be sorted by.
+    pub fn record_gap(&self, gap: AudioGap) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let mut state = shared.sink.lock().unwrap_or_else(PoisonError::into_inner);
+        state.begin_if_ready(&shared.clock, &shared.failures, false);
+        if state.begun {
+            note(&shared.failures, state.sink.record_gap(&gap));
+        } else {
+            state.lost += 1;
         }
     }
 

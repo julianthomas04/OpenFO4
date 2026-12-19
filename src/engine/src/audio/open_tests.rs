@@ -126,6 +126,23 @@ fn with_a_device_both_files_exist_once_it_is_open() {
 }
 
 #[test]
+fn the_files_being_written_are_named_in_the_log() {
+    let root = install();
+    let out = tempfile::tempdir().unwrap();
+    let diagnostics = diagnostics(out.path());
+    let log = SharedBuffer::default();
+    let _guard = log.capture("openfo4=info");
+
+    let _audio = open_mock(root.path(), false, &diagnostics)
+        .unwrap()
+        .unwrap();
+
+    let logged = log.drain();
+    assert!(logged.contains("events.jsonl"), "{logged}");
+    assert!(logged.contains("mix.wav"), "{logged}");
+}
+
+#[test]
 fn music_started_before_the_first_rendered_block_is_written_after_the_start_line() {
     let root = install();
     let out = tempfile::tempdir().unwrap();

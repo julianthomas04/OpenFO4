@@ -149,7 +149,7 @@ fn an_event_and_the_recording_index_the_same_sample_frame() {
     let wav_path = dir.path().join("mix.wav");
     let (tap, pending) = wav_tap::create(&wav_path);
     let mut rig = rig_with(true, Some(tap));
-    let recording: WavTapHandle = pending.start().unwrap();
+    let recording: WavTapHandle = pending.start(AudioEventRecorder::default()).unwrap();
     rig.audio.sync(Phase::InGame).unwrap();
     for _ in 0..7 {
         render_buffer(&mut rig.audio);

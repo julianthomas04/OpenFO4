@@ -1,6 +1,6 @@
 //! The audio events as a file of JSON lines. The first line is the audio start (`audio.start`,
 //! the Unix time of the first rendered block and the sample rate, see `audio::clock`), every other
-//! line one event.
+//! line one event (`event`) or one gap of the mix recording (`audio.gap`, see `audio::wav_tap`).
 
 use std::fs::File;
 use std::io::Write;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::events::{AudioEvent, AudioEventSink, AudioStart, EventSinkError};
+use super::events::{AudioEvent, AudioEventSink, AudioGap, AudioStart, EventSinkError};
 
 #[derive(Serialize)]
 #[serde(tag = "record")]
@@ -17,6 +17,8 @@ enum Line<'a> {
     Start(AudioStart),
     #[serde(rename = "event")]
     Event(&'a AudioEvent),
+    #[serde(rename = "audio.gap")]
+    Gap(&'a AudioGap),
 }
 
 pub struct JsonlSink {
@@ -57,6 +59,10 @@ impl AudioEventSink for JsonlSink {
 
     fn record(&mut self, event: &AudioEvent) -> Result<(), EventSinkError> {
         self.write_line(&Line::Event(event))
+    }
+
+    fn record_gap(&mut self, gap: &AudioGap) -> Result<(), EventSinkError> {
+        self.write_line(&Line::Gap(gap))
     }
 }
 

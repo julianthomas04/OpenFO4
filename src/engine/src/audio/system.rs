@@ -21,7 +21,7 @@ use super::one_shots::{OneShotSoundError, OneShotSounds};
 use super::place::PlaceSnapshot;
 use super::settings::MenuMusicSettings;
 use super::sfx_output::SfxOutput;
-use super::wav_tap::{self, PendingWavTap, WavTapHandle};
+use super::wav_tap::{self, WavTapHandle};
 use super::weather::{WeatherAudio, WeatherAudioInput, WeatherPlay, report_disabled};
 use super::weather_output::WeatherOutput;
 use super::world_music::WorldMusic;
@@ -142,7 +142,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         if let (Some(path), Some(clock)) = (diagnostics.event_log.as_deref(), clock) {
             audio.set_event_sink(Box::new(JsonlSink::create(path)?), clock);
         }
-        audio.mix_recording = recording.map(PendingWavTap::start).transpose()?;
+        let events = audio.events.clone();
+        audio.mix_recording = recording
+            .map(|recording| recording.start(events))
+            .transpose()?;
+        diagnostics.announce();
         Ok(Some(audio))
     }
     pub fn new(

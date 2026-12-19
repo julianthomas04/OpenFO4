@@ -12,6 +12,21 @@ pub struct AudioDiagnostics {
 }
 
 impl AudioDiagnostics {
+    /// Names the files being written, once the audio is up.
+    pub fn announce(&self) {
+        if self.is_requested() {
+            let name = |path: &Option<PathBuf>| {
+                path.as_ref()
+                    .map_or_else(|| "off".to_string(), |path| path.display().to_string())
+            };
+            tracing::info!(
+                "audio diagnostics: event log {}, mix recording {}",
+                name(&self.event_log),
+                name(&self.mix_wav)
+            );
+        }
+    }
+
     /// Whether anything is asked for.
     pub fn is_requested(&self) -> bool {
         self.event_log.is_some() || self.mix_wav.is_some()

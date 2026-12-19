@@ -1,11 +1,14 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::audio::events::{AudioEvent, AudioEventSink, AudioStart, EventKind, EventSinkError};
+use crate::audio::events::{
+    AudioEvent, AudioEventSink, AudioGap, AudioStart, EventKind, EventSinkError,
+};
 
 #[derive(Default)]
 struct Recorded {
     start: Option<AudioStart>,
     events: Vec<AudioEvent>,
+    gaps: Vec<AudioGap>,
 }
 
 /// An event sink that keeps what it is given in memory.
@@ -34,6 +37,11 @@ impl AudioEventSink for MemorySink {
         lock(&self.0).events.push(event.clone());
         Ok(())
     }
+
+    fn record_gap(&mut self, gap: &AudioGap) -> Result<(), EventSinkError> {
+        lock(&self.0).gaps.push(*gap);
+        Ok(())
+    }
 }
 
 impl RecordedEvents {
@@ -43,6 +51,10 @@ impl RecordedEvents {
 
     pub fn events(&self) -> Vec<AudioEvent> {
         lock(&self.0).events.clone()
+    }
+
+    pub fn gaps(&self) -> Vec<AudioGap> {
+        lock(&self.0).gaps.clone()
     }
 
     pub fn kinds(&self) -> Vec<EventKind> {
