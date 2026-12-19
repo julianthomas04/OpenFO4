@@ -1152,3 +1152,68 @@ mod failures {
         assert_eq!(stops_recorded(&rig), 0);
     }
 }
+
+mod starting_by_form_key {
+    use super::*;
+    use crate::audio::sound_resolve::SoundLength;
+
+    const KEY: &str = "stone_sound";
+
+    fn rig_naming_the_descriptors(looping: bool) -> Rig {
+        let mut catalog = two_layer_catalog(looping);
+        for (key, name) in [(KEY, SOUND), ("both", BOTH)] {
+            catalog.sounds.descriptors.get_mut(key).unwrap().editor_id = Some(name.to_owned());
+        }
+        Rig::from_catalog(catalog, Some(SoundFileLoops::default()))
+    }
+
+    fn start(rig: &mut Rig, key: &str) -> Option<crate::audio::ScriptSoundStart> {
+        rig.audio.start_script_sound(SCRIPT, key, None)
+    }
+
+    #[test]
+    fn a_one_shot_says_it_lasts_as_long_as_its_file() {
+        let mut rig = rig_naming_the_descriptors(false);
+
+        let started = start(&mut rig, KEY).expect("it starts");
+
+        assert_eq!(started.length, SoundLength::Finite(FILE_LENGTH));
+        assert!(rig.audio.is_script_sound_live(started.id));
+    }
+
+    #[test]
+    fn a_compound_lasts_as_long_as_its_longest_layer() {
+        let mut rig = rig_naming_the_descriptors(false);
+        write_audio_file(rig.root.path(), SPRINT_FILE, &sine_flac(SAMPLE_RATE, 800));
+
+        let started = start(&mut rig, "both").expect("it starts");
+
+        assert_eq!(started.length, SoundLength::Finite(FILE_LENGTH));
+    }
+
+    #[test]
+    fn a_sound_with_a_looping_layer_never_ends_by_itself() {
+        let mut rig = rig_naming_the_descriptors(true);
+
+        let started = start(&mut rig, KEY).expect("it starts");
+
+        assert_eq!(started.length, SoundLength::Looping);
+    }
+
+    #[test]
+    fn a_sound_that_cannot_start_gives_nothing_back() {
+        let mut rig = rig_naming_the_descriptors(false);
+
+        assert_eq!(start(&mut rig, "no_such_descriptor"), None);
+    }
+
+    #[test]
+    fn a_stopped_sound_is_no_longer_live() {
+        let mut rig = rig_naming_the_descriptors(true);
+        let id = start(&mut rig, KEY).expect("it starts").id;
+
+        rig.audio.stop_script_sound(id);
+
+        assert!(!rig.audio.is_script_sound_live(id));
+    }
+}

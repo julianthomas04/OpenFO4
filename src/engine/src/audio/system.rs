@@ -25,6 +25,7 @@ use super::one_shots::{OneShotSoundError, OneShotSounds};
 use super::place::PlaceSnapshot;
 use super::settings::MenuMusicSettings;
 use super::sfx_output::{SFX_SOUND_CAPACITY, SfxOutput};
+use super::sound_resolve::SoundLength;
 use super::wav_tap::{self, WavTapHandle};
 use super::weather::{WeatherAudio, WeatherAudioInput, WeatherPlay, report_disabled};
 use super::weather_output::WeatherOutput;
@@ -53,6 +54,13 @@ pub struct AudioFrame {
     pub listener: Option<Vec3>,
     /// Whether a menu is open, which pauses the sounds of the categories that ask for it.
     pub menu_open: bool,
+}
+
+/// A script sound that started: its instance id and how long it plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptSoundStart {
+    pub id: u64,
+    pub length: SoundLength,
 }
 
 /// A frame without a place, time or weather, for tests that only follow the phase.
@@ -321,11 +329,36 @@ impl<B: AudioBackend> AudioSystem<B> {
         )
     }
 
+    /// Plays the sound descriptor `form_key` for `script` like `play_script_sound`, and says how
+    /// long it plays; none when it did not start (an error is logged once per script and
+    /// descriptor).
+    pub fn start_script_sound(
+        &mut self,
+        script: &str,
+        form_key: &str,
+        source: Option<Vec3>,
+    ) -> Option<ScriptSoundStart> {
+        let name = self
+            .sound_resolver
+            .as_ref()
+            .and_then(|resolver| resolver.editor_id_of(form_key))
+            .unwrap_or(form_key)
+            .to_owned();
+        let id = self.play_script_sound(script, &name, source);
+        let length = self.script_sounds.length_of(id)?;
+        Some(ScriptSoundStart { id, length })
+    }
+
     /// Plays the sound of an event the HUD announces, at the listener, on the track of the script
     /// sounds. Dropped outside the world like them; a sound that cannot play is an error logged
     /// once per event, never fatal.
     pub fn play_hud_event(&mut self, event: HudSoundEvent) {
         self.play_script_sound(HUD_SOUND_SOURCE, event.descriptor(), None);
+    }
+
+    /// Whether the script sound instance `id` still plays.
+    pub fn is_script_sound_live(&self, id: u64) -> bool {
+        self.script_sounds.length_of(id).is_some()
     }
 
     /// Cuts the script sound instance `id`; an unknown or finished id is ignored.

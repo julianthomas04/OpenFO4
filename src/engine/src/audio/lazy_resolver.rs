@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use super::file_probe::{SoundFiles, SoundProbeError, probe_sounds};
 use super::sound_mix::SourcePlacement;
 use super::sound_resolve::{
-    InstanceLayer, LayerPlay, LayersError, SoundError, reachable_sounds, resolve_instance_layers,
-    resolve_layers_placed,
+    InstanceLayer, LayerPlay, LayersError, SoundError, SoundLength, length_of_layers,
+    reachable_sounds, resolve_instance_layers, resolve_layers_placed,
 };
 use crate::assets::db::animation_sounds::AnimationSoundCatalog;
 use crate::conditions::FreshWorldContext;
@@ -119,6 +119,23 @@ impl LazySoundResolver {
             placement,
             &mut self.rng,
         )?)
+    }
+
+    /// The editor id of the descriptor `key`, when it has one.
+    pub fn editor_id_of(&self, key: &str) -> Option<&str> {
+        self.catalog
+            .sounds
+            .descriptors
+            .get(key)?
+            .editor_id
+            .as_deref()
+    }
+
+    /// How long the descriptor with the editor id `name` plays at the listener, as one draw of its
+    /// layers; for the callers that need a length without playing.
+    pub fn length_of_name(&mut self, name: &str) -> Result<SoundLength, SoundResolveError> {
+        let layers = self.instance_layers_of_name(name, SourcePlacement::AtListener)?;
+        Ok(length_of_layers(&layers, &self.files)?)
     }
 
     /// The files of the descriptor with the editor id `name`, and of the descriptors it reaches,

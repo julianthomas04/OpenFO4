@@ -30,7 +30,7 @@ use super::events::{AudioEvent, EventKind};
 use super::lazy_resolver::{LazySoundResolver, SoundResolveError};
 use super::sfx_output::SfxOutput;
 use super::sound_mix::SourcePlacement;
-use super::sound_resolve::InstanceLayer;
+use super::sound_resolve::{InstanceLayer, SoundLength, length_of_layers};
 use crate::assets::db::sound_file_loops::SoundFileLoops;
 use crate::utils::finite_or_zero;
 pub use loops::LoopError;
@@ -137,6 +137,7 @@ impl Levels {
 struct Instance {
     layers: Vec<RunningLayer>,
     levels: Levels,
+    length: SoundLength,
 }
 
 impl Instance {
@@ -246,6 +247,8 @@ impl SoundInstances {
             self.failures
                 .report(script, descriptor, &InstanceError::MissingFiles(missing));
         }
+        let length =
+            length_of_layers(&layers, resolver.files()).map_err(SoundResolveError::from)?;
         let levels = Levels {
             volume: 1.0,
             source,
@@ -267,10 +270,16 @@ impl SoundInstances {
             Instance {
                 layers: started,
                 levels,
+                length,
             },
         );
         Ok(id)
     }
+    /// How long the instance `id` plays; none for an id that is 0, unknown or finished.
+    pub fn length_of(&self, id: u64) -> Option<SoundLength> {
+        self.running.get(&id).map(|instance| instance.length)
+    }
+
     /// Cuts every instance at once and forgets them: the world they sounded in is gone.
     pub fn stop_all(&mut self, sfx: &SfxOutput) {
         for (_, mut instance) in self.running.drain() {

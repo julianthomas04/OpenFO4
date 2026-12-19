@@ -64,6 +64,6 @@ pub use lazy_resolver::{LazySoundResolver, SoundResolveError};
 pub use music::{MusicCommand, MusicDirector};
 pub use one_shots::{LabelledRoot, OneShotSoundError, OneShotSounds};
 pub use settings::MenuMusicSettings;
-pub use system::{AudioFrame, AudioSystem};
+pub use system::{AudioFrame, AudioSystem, ScriptSoundStart};
 pub use weather::{WeatherAudio, WeatherAudioError, WeatherAudioInput};
 pub use world_playback::{PLACE_POLLS_PER_SECOND, PlacePoll};

@@ -12,6 +12,7 @@
 )]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Duration;
 
 use super::distance_gain::{DistanceGain, DistanceGainError};
 use super::events::DescriptorId;
@@ -46,6 +47,8 @@ pub enum SoundError {
     },
     #[error("sound file {0} was not probed; its channel count is unknown")]
     UnprobedFile(String),
+    #[error("sound file {0} has no usable length")]
+    UnusableLength(String),
     #[error("sound {0} loops; it was asked to play once")]
     Looping(String),
     #[error("sound {0} lists no sound file")]
@@ -270,6 +273,38 @@ pub struct InstanceLayer {
     pub distance_gain: Option<DistanceGain>,
     /// How a menu pauses the layer; `None` when it plays through menus.
     pub menu_pause: Option<MenuPause>,
+}
+
+/// How long a sound plays before it ends by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundLength {
+    Finite(Duration),
+    /// At least one layer loops, so the sound ends only when it is stopped.
+    Looping,
+}
+
+/// The length of a sound that starts as `layers`: that of its longest layer, each file as long as
+/// its frames at the layer's playback rate.
+pub fn length_of_layers(
+    layers: &[InstanceLayer],
+    files: &SoundFiles,
+) -> Result<SoundLength, SoundError> {
+    if layers.iter().any(|layer| layer.looping) {
+        return Ok(SoundLength::Looping);
+    }
+    let mut longest = Duration::ZERO;
+    for layer in layers {
+        let file_key = &layer.play.file_key;
+        let info = files
+            .info(file_key)
+            .ok_or_else(|| SoundError::UnprobedFile(file_key.clone()))?;
+        let seconds =
+            info.frames as f64 / f64::from(info.sample_rate) / layer.play.mix.playback_rate;
+        let length = Duration::try_from_secs_f64(seconds)
+            .map_err(|_| SoundError::UnusableLength(file_key.clone()))?;
+        longest = longest.max(length);
+    }
+    Ok(SoundLength::Finite(longest))
 }
 
 /// The layers of the descriptor `key`, walked as `resolve_layers_placed` walks them, for a sound
