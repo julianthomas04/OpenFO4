@@ -72,9 +72,9 @@ The "Scripts" section of the developer menu shows the script machine's
 statistics, see [scripting](scripting.md#developer-tools). The machine and the
 script link log under the target `openfo4::papyrus`.
 
-`OPENFO4_PAPYRUS_TRACE_CALLS=1` logs every native call at debug level, with the
-script function making it and the form its script is on, and every call of an
-unbound native at warn level.
+`OPENFO4_PAPYRUS_TRACE_CALLS=1` logs every native call with the script function
+making it and the form its script is on: a call of a bound native at debug level,
+a call of an unbound native at warn level only.
 
 `OPENFO4_AUTO_ACTIVATE="<ref>[@<seconds>],..."` activates references in order
 without input, as the player activates them with E: the scripts hear it first,

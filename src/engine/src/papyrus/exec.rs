@@ -689,7 +689,7 @@ impl Machine {
     }
 
     /// Logs a native call with the script function making it and the form its script is on: at
-    /// debug level, and at warn level, naming the native, when it is unbound. Only with
+    /// debug level when the native is bound, else at warn level only, marked unbound. Only with
     /// `OPENFO4_PAPYRUS_TRACE_CALLS`; the lines carry the log's own timestamp.
     fn trace_native_call(&self, stack: &Stack, native: &FunctionDef, bound: bool) {
         let (caller, host) = stack.frames.last().map_or_else(
