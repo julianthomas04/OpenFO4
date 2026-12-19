@@ -1495,6 +1495,15 @@ CREATE TABLE IF NOT EXISTS sound_output_channels (
     PRIMARY KEY (model, ord, speaker)
 );
 
+-- Filled from the game's sound archives by the sound file loops step, not by the ESM load.
+CREATE TABLE IF NOT EXISTS sound_file_loops (
+    file_key TEXT PRIMARY KEY,          -- audio output key of the WAV, below assets/audio (for example sound/fx/obj/x.flac)
+    loop_start INTEGER NOT NULL,        -- smpl loop start, in frames at sample_rate
+    loop_end INTEGER NOT NULL,          -- smpl loop end, in frames, inclusive as smpl spells it
+    play_count INTEGER NOT NULL,        -- smpl play count; 0 plays endlessly
+    sample_rate INTEGER NOT NULL        -- of the file; the FLAC keeps it
+);
+
 -- ============================================
 -- WORLD / REGIONS
 -- ============================================
