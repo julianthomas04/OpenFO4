@@ -2877,6 +2877,76 @@ struct VaultExitRun {
     link: Linked,
     quest: crate::sim::QuestKey,
     actions: Vec<EngineAction>,
+    /// Every script error counted up to the moment before the trigger event is delivered: the
+    /// persistent references, the new game's quests and the load of the cell.
+    errors_before_the_trigger: ScriptErrors,
+}
+
+/// Script errors counted where they happen (not once per message like the log), by script, function
+/// and kind.
+type ScriptErrors = std::collections::BTreeMap<(String, String, String), u64>;
+
+fn script_errors(link: &Linked) -> ScriptErrors {
+    let diagnostics = &link
+        .vm
+        .as_ref()
+        .expect("the link has a machine")
+        .machine()
+        .diagnostics;
+    diagnostics
+        .occurrences
+        .iter()
+        .map(|((script, function, kind), count)| {
+            (
+                (
+                    script.to_string(),
+                    function.to_string(),
+                    format!("{kind:?}"),
+                ),
+                *count,
+            )
+        })
+        .collect()
+}
+
+fn errors_since(now: &ScriptErrors, before: &ScriptErrors) -> ScriptErrors {
+    now.iter()
+        .filter_map(|(key, count)| {
+            let new = count - before.get(key).copied().unwrap_or(0);
+            (new > 0).then(|| (key.clone(), new))
+        })
+        .collect()
+}
+
+/// The errors grouped by kind: how many distinct script and function pairs, how many occurrences,
+/// and the pairs with most of them.
+fn print_error_table(title: &str, errors: &ScriptErrors) {
+    let mut kinds = std::collections::BTreeMap::<&str, Vec<(&str, &str, u64)>>::default();
+    for ((script, function, kind), count) in errors {
+        kinds
+            .entry(kind)
+            .or_default()
+            .push((script, function, *count));
+    }
+    println!(
+        "{title}: {} occurrences in {} script and function pairs",
+        errors.values().sum::<u64>(),
+        errors.len()
+    );
+    for (kind, mut rows) in kinds {
+        rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+        let top: Vec<String> = rows
+            .iter()
+            .take(3)
+            .map(|(script, function, count)| format!("{script}.{function} x{count}"))
+            .collect();
+        println!(
+            "  {kind}: {} distinct, {} occurrences; top: {}",
+            rows.len(),
+            rows.iter().map(|row| row.2).sum::<u64>(),
+            top.join(", ")
+        );
+    }
 }
 
 /// The trigger `051877` runs `vaultExitCommonWealthSCRIPT`: the script takes the player's controls
@@ -2908,6 +2978,7 @@ fn run_the_vault_exit_trigger() -> VaultExitRun {
     let player = player_standing_at(glam::Vec3::new(middle.x, mins.y, middle.z));
     assert!(!link.sim.quest_is_stage_done(&quest, 10).unwrap());
 
+    let errors_before_the_trigger = script_errors(&link);
     link.detect_triggers(&player);
     let mut actions = Vec::new();
     for _ in 0..200 {
@@ -2921,14 +2992,16 @@ fn run_the_vault_exit_trigger() -> VaultExitRun {
         link,
         quest,
         actions,
+        errors_before_the_trigger,
     }
 }
 
-/// The elevator's trigger reference, which MQ102's stage 10 fragment disables after it calls
-/// `(RespecTriggerREF as vaultExitElevatorSCRIPT).DeleteMyInputLayer()`. That call reaches the
-/// elevator's own layer `RespecEnableLayer`, which only the elevator's `OnTriggerEnter` makes and which
-/// is None on this route, so it deletes no layer: the layer of `vaultExitCommonWealthSCRIPT` is released
-/// by the sweep for layers nothing names.
+/// The elevator's trigger reference. MQ102's stage 10 fragment calls
+/// `(RespecTriggerREF as vaultExitElevatorSCRIPT).DeleteMyInputLayer()` and disables it. With the
+/// elevator's own layer `RespecEnableLayer` unset (only the elevator's `OnTriggerEnter` makes it) that
+/// call raises no error and deletes no layer (checked by a direct call that counted the
+/// `InputEnableLayer.Delete` natives), so the layer of `vaultExitCommonWealthSCRIPT` is released by the
+/// sweep for layers nothing names.
 const RESPEC_TRIGGER: &str = "08C94A:Fallout4.esm";
 
 /// What each version of this test supported: v1 (no persistent references, no quest scripts): stage 10
@@ -2950,6 +3023,7 @@ fn real_install_the_vault_exit_trigger_has_its_outcomes() {
         link,
         quest,
         actions,
+        ..
     } = run_the_vault_exit_trigger();
 
     let elevator = super::identity(RESPEC_TRIGGER);
@@ -3005,17 +3079,38 @@ fn real_install_the_vault_exit_trigger_has_its_outcomes() {
     );
 }
 
-/// The route runs without a script error. Run with `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+/// The route runs without a script error: none is counted from the moment the trigger event is
+/// delivered on. The errors are counted where they happen, so one a start-up script raised before the
+/// trigger cannot hide a route error of the same message, and what comes before the trigger belongs
+/// to the start-up test. A script still working off start-up events after the delivery counts here
+/// too, which fails the test loudly instead of hiding an error. Run with
+/// `OPENFO4_INSTALL_DIR=<install> cargo test --lib
 /// real_install_the_vault_exit_trigger_runs_without_script_errors -- --ignored --nocapture`.
 #[test]
 #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
 fn real_install_the_vault_exit_trigger_runs_without_script_errors() {
-    let VaultExitRun { link, .. } = run_the_vault_exit_trigger();
-
-    let stats = link.stats().unwrap();
-    assert_eq!(stats.errors, 0, "{:?}", stats.errors_by_kind);
+    let run = run_the_vault_exit_trigger();
+    let route = errors_since(&script_errors(&run.link), &run.errors_before_the_trigger);
+    print_error_table("errors after the trigger", &route);
+    assert!(route.is_empty(), "{route:?}");
 }
 
+/// The start-up runs without a script error: attaching the persistent references and the new game's
+/// quests, and loading the cell, up to the moment before the trigger. It runs to a defined point (the
+/// start-up queue idle), never for a time: the number of errors depends on how far the start-up scripts
+/// get. Prints the table of its errors on every run. Run with `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+/// real_install_the_start_up_runs_without_script_errors -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_start_up_runs_without_script_errors() {
+    let run = run_the_vault_exit_trigger();
+    print_error_table("start-up errors", &run.errors_before_the_trigger);
+    assert!(
+        run.errors_before_the_trigger.is_empty(),
+        "{} script and function pairs raised errors before the trigger",
+        run.errors_before_the_trigger.len()
+    );
+}
 /// The 5 x 5 exterior cells with the most scripted trigger volumes of the install (centred on
 /// Commonwealth (5, -3), by a count over the database): the player walks from volume to volume,
 /// entering and leaving one each few frames. Prints the cost.
