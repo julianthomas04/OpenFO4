@@ -438,8 +438,8 @@ impl Loadout {
     }
 
     fn want_furniture(&mut self, keywords: &[String]) {
-        if self.slot == Slot::Furniture {
-            tracing::warn!("animation: asked to use furniture while already using one; ignored");
+        if self.slot == Slot::Furniture || self.furniture_wanted.is_some() {
+            tracing::warn!("animation: asked to use furniture while another entry is pending or active; ignored");
             return;
         }
         self.furniture_wanted = Some(keywords.to_vec());
@@ -656,5 +656,14 @@ mod tests {
         loadout.swap_failed(&SwapTarget::Unarmed, &mut Vec::new());
         assert_eq!(loadout.slot, Slot::Furniture);
         assert_eq!(loadout.furniture_phase(), FurniturePhase::Failed);
+    }
+
+    #[test]
+    fn a_second_pending_entry_does_not_replace_the_first() {
+        let mut loadout = Loadout::unarmed();
+        loadout.want_furniture(&["first".to_owned()]);
+        loadout.want_furniture(&["second".to_owned()]);
+        assert_eq!(loadout.furniture_wanted, Some(vec!["first".to_owned()]));
+        assert_eq!(loadout.furniture_phase(), FurniturePhase::Starting);
     }
 }
