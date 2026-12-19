@@ -188,14 +188,8 @@ impl SoundInstances {
     /// resumes them from where they were. The wanted state is asserted every frame because kira
     /// reads pause and resume from separate single-slot commands, which can swallow each other.
     pub fn update(&mut self, listener: Option<Vec3>, menu_open: bool) {
-        if listener.is_some() && listener != self.listener {
-            self.listener = listener;
-            for instance in self.running.values_mut() {
-                if instance.levels.source.is_some() {
-                    instance.levels.listener = listener;
-                    instance.apply_gain();
-                }
-            }
+        if let Some(listener) = listener {
+            self.set_listener(listener);
         }
         self.menu_open = menu_open;
         for instance in self.running.values_mut() {
@@ -210,6 +204,20 @@ impl SoundInstances {
     pub fn refuse(&mut self, script: &str, descriptor: &str, error: &InstanceError) -> u64 {
         self.failures.report(script, descriptor, error);
         NO_INSTANCE
+    }
+
+    /// Moves the listener to `listener` (game units) and re-levels the positioned instances.
+    pub fn set_listener(&mut self, listener: Vec3) {
+        if self.listener == Some(listener) {
+            return;
+        }
+        self.listener = Some(listener);
+        for instance in self.running.values_mut() {
+            if instance.levels.source.is_some() {
+                instance.levels.listener = Some(listener);
+                instance.apply_gain();
+            }
+        }
     }
 
     /// Starts the sound of the descriptor with the editor id `descriptor` for `script`: every

@@ -517,6 +517,19 @@ mod positioned {
     use super::*;
 
     #[test]
+    fn a_listener_set_between_syncs_lets_a_positioned_sound_start_before_the_next_one() {
+        let mut rig = Rig::looping();
+        let log = SharedBuffer::default();
+        let _guard = log.capture("openfo4=error");
+        assert_eq!(rig.play_at(Vec3::new(10.0, 0.0, 0.0)), NO_INSTANCE);
+
+        rig.audio.set_listener(Vec3::ZERO);
+
+        assert_ne!(rig.play_at(Vec3::new(10.0, 0.0, 0.0)), NO_INSTANCE);
+        assert!(rig.peak_over(SHORT) > 0.0);
+    }
+
+    #[test]
     fn a_frame_without_a_listener_keeps_the_last_known_one() {
         let mut rig = Rig::looping();
         let listener = Vec3::ZERO;

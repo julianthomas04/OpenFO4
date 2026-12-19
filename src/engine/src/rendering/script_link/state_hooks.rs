@@ -55,6 +55,9 @@ impl State {
         let lost = self.animated_objects.take_lost();
         let markers = self.animated_objects.take_markers();
         self.scripts.follow_frame(&mut self.sim, lost, markers);
+        if let Some(audio) = &mut self.audio {
+            audio.set_listener(crate::bethesda_space::position_from_engine(self.camera.eye));
+        }
         let streamer = &self.streamer;
         let position = |key: &str| {
             streamer

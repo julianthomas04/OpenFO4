@@ -298,6 +298,12 @@ impl<B: AudioBackend> AudioSystem<B> {
         Ok(())
     }
 
+    /// Tells the script sounds where the listener is now (game units), between two syncs, so a
+    /// sound that a script starts before the next one has a listener to be heard from.
+    pub fn set_listener(&mut self, listener: Vec3) {
+        self.script_sounds.set_listener(listener);
+    }
+
     /// Lets script sounds loop where the installer found the loop points of their files.
     pub fn set_sound_loops(&mut self, loops: SoundFileLoops) {
         self.script_sounds.set_loops(loops);
