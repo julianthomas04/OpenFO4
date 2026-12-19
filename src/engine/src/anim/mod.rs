@@ -22,6 +22,8 @@ mod real_install_first_person_view;
 #[cfg(test)]
 mod real_install_footsteps;
 #[cfg(test)]
+mod real_install_furniture_activate;
+#[cfg(test)]
 mod real_install_movement_type;
 #[cfg(test)]
 mod real_install_self_animation;

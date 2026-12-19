@@ -16,7 +16,7 @@ use super::behavior::{
 };
 use super::character_assets::FIRST_PERSON_ASSETS_DIR;
 use super::clip::Clip;
-use super::clip_library::ClipLibrary;
+use super::clip_library::{ClipLibrary, ClipLibraryError};
 use super::pose::local_to_model;
 use super::skeleton::Skeleton;
 use super::subgraphs::{
@@ -126,12 +126,15 @@ impl Install {
             .names()
             .resolve(authored, &subgraph.anim_paths)
             .unwrap_or_else(|| panic!("{weapon}: {authored} resolves to no clip"));
-        Arc::clone(
-            ClipLibrary::open(&self.assets, FIRST_PERSON_ASSETS_DIR)
-                .expect("first-person clip index")
-                .clip(name)
-                .unwrap_or_else(|error| panic!("{weapon}: {name}: {error}")),
-        )
+        self.clip(name)
+            .unwrap_or_else(|error| panic!("{weapon}: {name}: {error}"))
+    }
+
+    /// The converted first-person clip called `name` in the clip index.
+    pub(super) fn clip(&self, name: &str) -> Result<Arc<Clip>, ClipLibraryError> {
+        let mut library = ClipLibrary::open(&self.assets, FIRST_PERSON_ASSETS_DIR)
+            .expect("first-person clip index");
+        library.clip(name).map(Arc::clone)
     }
 
     /// The unit's converted behavior, character and project files, as the game loads them.
