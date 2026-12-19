@@ -40,8 +40,7 @@ impl Step {
 /// next frame starts.
 #[derive(Default)]
 pub(super) struct ExposureTrace {
-    frame: u64,
-    next_frame: u64,
+    frames_started: u64,
     frame_started: Option<Instant>,
     step: Cell<Option<Step>>,
     slot_frames: [u64; SLOTS],
@@ -56,7 +55,12 @@ impl ExposureTrace {
 
     /// The state of the current frame was copied into `slot`.
     pub(super) fn encoded(&mut self, slot: usize) {
-        self.slot_frames[slot] = self.frame;
+        self.slot_frames[slot] = self.frame();
+    }
+
+    /// The index of the current frame, the one the last `start_frame` began.
+    fn frame(&self) -> u64 {
+        self.frames_started.saturating_sub(1)
     }
 
     /// The copy in `slot` arrived.
@@ -69,8 +73,7 @@ impl ExposureTrace {
     /// `None` for a frame that wrote no parameters and until the first arrival.
     pub(super) fn start_frame(&mut self, now: Instant) -> Option<String> {
         let line = self.finished_line(now);
-        self.frame = self.next_frame;
-        self.next_frame += 1;
+        self.frames_started += 1;
         self.frame_started = Some(now);
         line
     }
@@ -80,7 +83,7 @@ impl ExposureTrace {
         let (metered_frame, readout) = self.latest?;
         let frame_ms = (now - self.frame_started?).as_secs_f32() * 1000.0;
         Some(format_line(
-            self.frame,
+            self.frame(),
             frame_ms,
             metered_frame,
             &readout,
@@ -173,6 +176,18 @@ mod tests {
              measured_lum=0.039100 adapted_lum=0.039000 exposure=2.3000 \
              dt_ms=16.667 at_once=false"
         );
+    }
+
+    #[test]
+    fn a_zero_time_step_is_printed_as_zero() {
+        let start = Instant::now();
+        let mut trace = ExposureTrace::default();
+        run_frame(&mut trace, start, 0, &params(0.0));
+        trace.arrived(0, readout(0.5, 0.25, 2.0));
+
+        let line = trace.start_frame(start + Duration::from_millis(5)).unwrap();
+
+        assert!(line.contains(" dt_ms=0.000 "), "{line}");
     }
 
     #[test]

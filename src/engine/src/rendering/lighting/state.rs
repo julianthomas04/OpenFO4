@@ -219,9 +219,15 @@ impl Default for ExposureSettings {
     }
 }
 
-/// The time step in seconds that `ExposureSettings::gpu_params` turned into `darkening`.
+/// The least share of itself the adapted luminance keeps over a step of `dt` seconds.
+fn darkening_for(dt: f32) -> f32 {
+    (-DARKENING_LOG_RATE * dt).exp()
+}
+
+/// The time step in seconds that `darkening_for` turned into `darkening`.
 pub fn darkening_dt(darkening: f32) -> f32 {
-    -darkening.ln() / DARKENING_LOG_RATE
+    // `0.0 - x` and not `-x`: a darkening of 1 is a step of +0.0, not of -0.0.
+    0.0 - darkening.ln() / DARKENING_LOG_RATE
 }
 
 impl ExposureSettings {
@@ -229,7 +235,7 @@ impl ExposureSettings {
         AutoExposureParams {
             adaptation: 1.0
                 - (-self.hdr.eye_adapt_speed / 100.0 * dt * ADAPTATION_REFERENCE_FPS).exp(),
-            darkening: (-DARKENING_LOG_RATE * dt).exp(),
+            darkening: darkening_for(dt),
             target_luminance: AUTO_EXPOSURE_KEY * self.hdr.middle_gray,
             min: self.hdr.auto_exposure_min,
             max: self.hdr.auto_exposure_max,
@@ -1365,6 +1371,26 @@ mod tests {
         let once = exposure(0.0, true, 3.0).gpu_params(1.0 / 30.0).darkening;
         let half = exposure(0.0, true, 3.0).gpu_params(1.0 / 60.0).darkening;
         assert!((half * half - once).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_time_step_is_recovered_from_the_darkening_it_made() {
+        // The darkening is rounded to half an epsilon of itself, which moves -ln by as much; the
+        // second epsilon covers the rounding of the logarithm and the division.
+        let tolerance = 2.0 * f32::EPSILON / DARKENING_LOG_RATE;
+        for dt in [0.0, 0.001, 0.016_667, 0.1, 1.0] {
+            let recovered = darkening_dt(exposure(0.0, true, 3.0).gpu_params(dt).darkening);
+            assert!(
+                (recovered - dt).abs() < tolerance,
+                "{dt} became {recovered}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_time_step_is_recovered_as_positive_zero() {
+        let recovered = darkening_dt(exposure(0.0, true, 3.0).gpu_params(0.0).darkening);
+        assert!(recovered.is_sign_positive(), "{recovered}");
     }
 
     #[test]
