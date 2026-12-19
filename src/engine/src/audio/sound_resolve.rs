@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::events::DescriptorId;
 pub use super::file_probe::{SoundFileInfo, SoundFiles};
-use super::sound_mix::{LayerMix, MixError, SourcePlacement, is_looping};
+use super::sound_mix::{FileChannels, LayerMix, MixError, SourcePlacement, is_looping};
 use crate::assets::db::sound_catalog::{
     COMPOUND_DESCRIPTOR, STANDARD_DESCRIPTOR_TYPE, SoundCatalog, SoundDescriptor, SoundOutputModel,
 };
@@ -41,6 +41,8 @@ pub enum SoundError {
         descriptor: String,
         descriptor_type: u32,
     },
+    #[error("sound file {0} was not probed; its channel count is unknown")]
+    UnprobedFile(String),
     #[error("sound {0} loops; it was asked to play once")]
     Looping(String),
     #[error("sound {0} lists no sound file")]
@@ -57,6 +59,32 @@ pub enum SoundError {
         descriptor: String,
         source: MixError,
     },
+}
+
+/// Every file of the catalog's descriptors as the probe reports a mono file, except the missing.
+#[cfg(test)]
+pub fn mono_files_of(sounds: &SoundCatalog, missing: &[&str]) -> SoundFiles {
+    let mut absent = HashSet::new();
+    let mut present = HashMap::new();
+    for key in sounds
+        .descriptors
+        .values()
+        .flat_map(|descriptor| descriptor_file_keys(descriptor).unwrap())
+    {
+        if missing.contains(&key.as_str()) {
+            absent.insert(key);
+        } else {
+            present.insert(
+                key,
+                SoundFileInfo {
+                    channels: 1,
+                    sample_rate: 48_000,
+                    frames: 4_800,
+                },
+            );
+        }
+    }
+    SoundFiles::new(absent, present)
 }
 
 fn lookup<'a, T>(
@@ -127,7 +155,8 @@ pub fn resolve_loop(
     let Some(file_key) = pick_file(descriptor, files, rng)? else {
         return Ok(None);
     };
-    let mix = LayerMix::steady(descriptor, model, &sounds.categories)
+    let channels = file_channels(descriptor, files, &file_key)?;
+    let mix = LayerMix::steady(descriptor, model, &sounds.categories, channels)
         .map_err(|source| mix_error(descriptor, source))?;
     Ok(Some(LayerPlay {
         descriptor: DescriptorId::of(descriptor),
@@ -162,8 +191,16 @@ pub fn one_shot_layer_placed(
     let Some(file_key) = pick_file(descriptor, files, rng)? else {
         return Ok(None);
     };
-    let mix = LayerMix::draw_placed(descriptor, model, &sounds.categories, placement, rng)
-        .map_err(|source| mix_error(descriptor, source))?;
+    let channels = file_channels(descriptor, files, &file_key)?;
+    let mix = LayerMix::draw_placed(
+        descriptor,
+        model,
+        &sounds.categories,
+        channels,
+        placement,
+        rng,
+    )
+    .map_err(|source| mix_error(descriptor, source))?;
     Ok(Some(LayerPlay {
         descriptor: DescriptorId::of(descriptor),
         file_key,
@@ -336,6 +373,17 @@ fn pick_file(
     Ok(Some(playable.swap_remove(rng.below(playable.len()))))
 }
 
+fn file_channels(
+    descriptor: &SoundDescriptor,
+    files: &SoundFiles,
+    file_key: &str,
+) -> Result<FileChannels, SoundError> {
+    let info = files
+        .info(file_key)
+        .ok_or_else(|| SoundError::UnprobedFile(file_key.to_string()))?;
+    FileChannels::of(info.channels).map_err(|source| mix_error(descriptor, source))
+}
+
 fn mix_error(descriptor: &SoundDescriptor, source: MixError) -> SoundError {
     SoundError::Mix {
         descriptor: descriptor.form_key.clone(),
@@ -359,10 +407,7 @@ mod tests {
     const GAIN_TOLERANCE: f32 = 1e-4;
 
     fn missing_files(keys: &[&str]) -> SoundFiles {
-        SoundFiles::new(
-            keys.iter().map(ToString::to_string).collect(),
-            HashMap::new(),
-        )
+        mono_files_of(&sounds(), keys)
     }
 
     fn sounds() -> SoundCatalog {
@@ -374,12 +419,7 @@ mod tests {
     }
 
     fn one_shot(sounds: &SoundCatalog, key: &str) -> Result<Option<LayerPlay>, SoundError> {
-        resolve_one_shot(
-            sounds,
-            key,
-            &SoundFiles::default(),
-            &mut SplitMix64::new(SEED),
-        )
+        resolve_one_shot(sounds, key, &missing_files(&[]), &mut SplitMix64::new(SEED))
     }
 
     fn looped(
@@ -423,7 +463,7 @@ mod tests {
         let play = resolve_one_shot_placed(
             &with_positional_model(),
             "stone_sound",
-            &SoundFiles::default(),
+            &missing_files(&[]),
             SourcePlacement::AtListener,
             &mut SplitMix64::new(SEED),
         )
@@ -450,7 +490,7 @@ mod tests {
             let play = resolve_one_shot(
                 &sounds,
                 "dirt_1p",
-                &missing_files(&[&first]),
+                &missing_files(&[first.as_str()]),
                 &mut SplitMix64::new(seed),
             )
             .unwrap()
@@ -460,7 +500,7 @@ mod tests {
         let none = resolve_one_shot(
             &sounds,
             "dirt_1p",
-            &missing_files(&[&first, &second]),
+            &missing_files(&[first.as_str(), second.as_str()]),
             &mut SplitMix64::new(SEED),
         );
         assert_eq!(none, Ok(None));
@@ -490,7 +530,7 @@ mod tests {
                 resolve_loop(
                     &sounds,
                     "stone_sound",
-                    &SoundFiles::default(),
+                    &missing_files(&[]),
                     &mut SplitMix64::new(seed),
                 )
                 .unwrap()
@@ -525,7 +565,7 @@ mod tests {
 
     #[test]
     fn a_loop_without_a_frequency_shift_plays_at_the_pitch_of_its_file() {
-        let play = looped(&sounds(), "stone_sound", &SoundFiles::default())
+        let play = looped(&sounds(), "stone_sound", &missing_files(&[]))
             .unwrap()
             .unwrap();
 
@@ -537,7 +577,7 @@ mod tests {
         let mut sounds = sounds();
         modify(&mut sounds, "stone_sound", |d| d.freq_shift_pct = -100);
 
-        let error = looped(&sounds, "stone_sound", &SoundFiles::default()).unwrap_err();
+        let error = looped(&sounds, "stone_sound", &missing_files(&[])).unwrap_err();
 
         assert!(
             matches!(&error, SoundError::Mix { descriptor, source: MixError::InvalidPlaybackRate { .. } } if descriptor == "stone_sound"),
@@ -555,7 +595,7 @@ mod tests {
     #[test]
     fn a_loop_does_not_require_the_looping_flags() {
         assert!(
-            looped(&sounds(), "stone_sound", &SoundFiles::default())
+            looped(&sounds(), "stone_sound", &missing_files(&[]))
                 .unwrap()
                 .is_some()
         );
@@ -571,7 +611,7 @@ mod tests {
 
         assert_eq!(one_shot(&sounds, "dirt_sound"), Err(expected.clone()));
         assert_eq!(
-            looped(&sounds, "dirt_sound", &SoundFiles::default()),
+            looped(&sounds, "dirt_sound", &missing_files(&[])),
             Err(expected)
         );
     }
@@ -585,7 +625,7 @@ mod tests {
 
         assert_eq!(one_shot(&sounds(), "nope"), Err(expected.clone()));
         assert_eq!(
-            looped(&sounds(), "nope", &SoundFiles::default()),
+            looped(&sounds(), "nope", &missing_files(&[])),
             Err(expected)
         );
     }
@@ -598,11 +638,11 @@ mod tests {
         modify(&mut no_files, "stone_sound", |d| d.sound_files.clear());
 
         assert_eq!(
-            looped(&no_model, "stone_sound", &SoundFiles::default()),
+            looped(&no_model, "stone_sound", &missing_files(&[])),
             Err(SoundError::NoOutputModel("stone_sound".to_string()))
         );
         assert_eq!(
-            looped(&no_files, "stone_sound", &SoundFiles::default()),
+            looped(&no_files, "stone_sound", &missing_files(&[])),
             Err(SoundError::NoSoundFiles("stone_sound".to_string()))
         );
     }
@@ -612,7 +652,7 @@ mod tests {
         let mut sounds = sounds();
         sounds.categories.clear();
 
-        let error = looped(&sounds, "stone_sound", &SoundFiles::default()).unwrap_err();
+        let error = looped(&sounds, "stone_sound", &missing_files(&[])).unwrap_err();
 
         assert!(
             matches!(&error, SoundError::Mix { descriptor, source: MixError::UnknownCategory(_) } if descriptor == "stone_sound"),
@@ -638,7 +678,7 @@ mod tests {
 
     #[test]
     fn a_compound_plays_every_child_whose_conditions_hold_in_record_order() {
-        let played = layers(&sounds(), "dirt_sound", &SoundFiles::default()).unwrap();
+        let played = layers(&sounds(), "dirt_sound", &missing_files(&[])).unwrap();
 
         let files = file_keys(&played);
         assert_eq!(files.len(), 2, "{files:?}");
@@ -648,7 +688,7 @@ mod tests {
 
     #[test]
     fn a_standard_descriptor_plays_itself() {
-        let played = layers(&sounds(), "stone_sound", &SoundFiles::default()).unwrap();
+        let played = layers(&sounds(), "stone_sound", &missing_files(&[])).unwrap();
 
         assert_eq!(file_keys(&played), [STONE_FILE]);
     }
@@ -661,7 +701,7 @@ mod tests {
         });
 
         assert_eq!(
-            layers(&sounds, "dirt_sound", &SoundFiles::default()),
+            layers(&sounds, "dirt_sound", &missing_files(&[])),
             Ok(vec![])
         );
     }
@@ -674,7 +714,7 @@ mod tests {
             compound("outer", &["dirt_sound", "stone_sound"]),
         );
 
-        let played = layers(&sounds, "outer", &SoundFiles::default()).unwrap();
+        let played = layers(&sounds, "outer", &missing_files(&[])).unwrap();
 
         assert_eq!(played.len(), 3);
         assert_eq!(played[2].file_key, STONE_FILE);
@@ -693,7 +733,7 @@ mod tests {
                 .insert(parent.to_string(), compound(parent, children));
         }
 
-        let played = layers(&sounds, "outer", &SoundFiles::default()).unwrap();
+        let played = layers(&sounds, "outer", &missing_files(&[])).unwrap();
 
         let files = file_keys(&played);
         assert_eq!(files.len(), 4, "{files:?}");
@@ -719,7 +759,7 @@ mod tests {
         });
 
         assert_eq!(
-            layers(&sounds, "dirt_sound", &SoundFiles::default()),
+            layers(&sounds, "dirt_sound", &missing_files(&[])),
             Err(LayersError::Cycle("dirt_sound".to_string()))
         );
     }
@@ -732,7 +772,7 @@ mod tests {
         });
 
         assert_eq!(
-            layers(&sounds, "stone_sound", &SoundFiles::default()),
+            layers(&sounds, "stone_sound", &missing_files(&[])),
             Err(LayersError::Condition(ConditionError::UnsupportedFunction(
                 47
             )))
@@ -747,7 +787,7 @@ mod tests {
         });
 
         assert_eq!(
-            layers(&sounds, "dirt_sound", &SoundFiles::default()),
+            layers(&sounds, "dirt_sound", &missing_files(&[])),
             Err(LayersError::Sound(SoundError::UnknownRecord {
                 kind: "sound descriptor",
                 key: "gone".to_string()

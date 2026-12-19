@@ -7,7 +7,7 @@ use crate::assets::db::conditions::{Comparand, CompareOp};
 use crate::assets::db::footsteps::FootstepCatalog;
 use crate::assets::db::sound_catalog::{COMPOUND_DESCRIPTOR, STANDARD_DESCRIPTOR_TYPE};
 use crate::audio::file_probe::ProbeError;
-use crate::audio::sound_resolve::SoundError;
+use crate::audio::sound_resolve::{SoundError, mono_files_of};
 use crate::audio::test_support::footsteps::{
     DIRT, DIRT_FIRST_PERSON_FILES, DIRT_QUIET_FILE, GRASS, ORPHAN, SILENT_RUNNING_FILE, SNEAK_FILE,
     SPRINT_FILE, STONE, STONE_FILE, THIRD_PERSON_FILE, UNKNOWN, all_files, catalog,
@@ -51,7 +51,7 @@ fn resolved(
         &world(),
         event,
         material,
-        &SoundFiles::default(),
+        &mono_files_of(&catalog.sounds, &[]),
         &mut SplitMix64::new(SEED),
     )
 }
@@ -279,7 +279,7 @@ mod compound_layers {
             situation,
             run_right(),
             Some(DIRT),
-            &SoundFiles::default(),
+            &mono_files_of(&catalog().sounds, &[]),
             &mut SplitMix64::new(SEED),
         )
         .unwrap()
@@ -417,7 +417,7 @@ mod layer_values {
                     &world(),
                     run_right(),
                     Some(STONE),
-                    &SoundFiles::default(),
+                    &mono_files_of(&catalog.sounds, &[]),
                     &mut rng,
                 )
                 .unwrap()
