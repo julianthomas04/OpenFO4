@@ -115,8 +115,8 @@ The NuGet cache is only saved on `main` and the Rust caches on `main` and `devel
 ```powershell
 pwsh ci.ps1                      # everything, fail-fast
 pwsh ci.ps1 -Coverage            # tests with coverage, reports in coverage/
-pwsh ci.ps1 -SkipDotnet          # Rust only
-pwsh ci.ps1 -SkipRust            # C# only
+pwsh ci.ps1 -SkipDotnet          # Rust only (also skips the licensing check)
+pwsh ci.ps1 -SkipRust            # C# only (also skips the licensing check)
 pwsh ci.ps1 -SkipDeps            # without cargo-deny / cargo-machete
 pwsh ci.ps1 -SkipNaga            # naga-cli not required (the WGSL validation tests skip unless OPENFO4_NAGA is preset)
 pwsh ci.ps1 -SkipGuard           # without the repo guard and its tests
