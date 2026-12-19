@@ -4929,6 +4929,61 @@ mod quest_events {
             );
         }
 
+        /// The quest starts and is reset before a frame long enough for the reset to stop waiting:
+        /// in that frame `OnQuestInit` asks for the animation, and the reset ends its stack. The
+        /// animation still plays, as the call was made; only its wait goes.
+        #[test]
+        fn a_stack_that_a_reset_ends_in_the_frame_it_asked_for_an_animation_plays_it_without_a_wait()
+         {
+            let (waiter, attachments) = animation_waiter();
+            let mut link = custom(vec![waiter], attachments, quest(QUEST));
+            start_quest(&mut link);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_reset(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+
+            let (actions, log) = super::super::animation_wait::log_while(|| {
+                let actions = link.tick(2.0 * crate::rendering::script_link::RESET_PATIENCE);
+                for action in &actions {
+                    if let EngineAction::PlayAnimationAndWait { token, .. } = action {
+                        link.animation_wait_started(
+                            *token,
+                            WaitStart::NotPlayed("test".to_owned()),
+                        );
+                    }
+                }
+                actions
+            });
+
+            assert!(link.resets.is_empty(), "the reset ran in that frame");
+            let plain = EngineAction::PlayAnimation {
+                reference: "W".to_owned(),
+                clip: "Stage2".to_owned(),
+            };
+            assert_eq!(
+                actions.iter().filter(|action| **action == plain).count(),
+                1,
+                "{actions:?}"
+            );
+            let asked = actions
+                .iter()
+                .filter(|action| matches!(action, EngineAction::PlayAnimationAndWait { .. }))
+                .count();
+            assert!(
+                asked <= 1,
+                "only the attached-again script waits: {actions:?}"
+            );
+            assert!(
+                log.lines().iter().any(|line| line.contains(
+                    "PlayAnimationAndWait(\"Stage2\") by AnimWaiter.OnQuestInit on W: the script stack ended in the frame it asked, the animation plays without a wait"
+                )),
+                "{:?}",
+                log.lines()
+            );
+            assert_eq!(log.lines_at(tracing::Level::WARN), Vec::<String>::new());
+        }
+
         #[test]
         fn a_reset_does_not_wait_for_ever_for_a_stack_that_waits() {
             let mut link = custom(vec![waiter()], quest_scripts_on("Waiter"), quest(QUEST));

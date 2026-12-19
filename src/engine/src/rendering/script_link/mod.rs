@@ -825,8 +825,9 @@ impl ScriptLink {
         let mut actions = Vec::new();
         let late_changes = self.world.propagate_waiting();
         self.enable_changes(late_changes, &mut actions);
-        actions.extend(self.apply(effects));
-        self.abandon_waits(vm.take_ended_latents());
+        let ended = vm.take_ended_latents();
+        actions.extend(self.apply(without_waits_of_ended_stacks(effects, &ended)));
+        self.abandon_waits(ended);
         actions
     }
 
@@ -1405,6 +1406,34 @@ fn trace(text: &str, severity: i32) {
         1 => tracing::warn!(target: LOG_TARGET, "trace: {text}"),
         _ => tracing::info!(target: LOG_TARGET, "trace: {text}"),
     }
+}
+
+/// Turns the animation requests of the script stacks that ended in the frame they asked in into
+/// plain ones: the native call was made, so the animation plays, but nothing waits for it.
+fn without_waits_of_ended_stacks(
+    effects: Vec<ScriptEffect>,
+    ended: &[LatentToken],
+) -> Vec<ScriptEffect> {
+    effects
+        .into_iter()
+        .map(|effect| match effect {
+            ScriptEffect::PlayAnimationAndWait {
+                target,
+                name,
+                token,
+                caller,
+                ..
+            } if ended.contains(&token) => {
+                tracing::info!(
+                    target: LOG_TARGET,
+                    "PlayAnimationAndWait({name:?}) by {caller} on {}: the script stack ended in the frame it asked, the animation plays without a wait",
+                    target.key
+                );
+                ScriptEffect::PlayAnimation { target, name }
+            }
+            other => other,
+        })
+        .collect()
 }
 
 fn identity(key: &str) -> HostIdentity {
