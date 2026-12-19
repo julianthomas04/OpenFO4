@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import zipfile
@@ -71,37 +72,130 @@ def ledgers(repo):
     return components
 
 
-def package_components(repo):
-    cargo = subprocess.check_output(['cargo', 'tree', '--locked', '--target', 'x86_64-pc-windows-msvc',
-                                     '--edges', 'normal,build', '--prefix', 'none', '--format', '{p}'],
-                                    cwd=repo / 'src/engine', text=True)
-    import re
-    cargo_ids = {f'cargo:{name}/{version}' for name, version in re.findall(r'^([^\s]+) v([^\s]+)', cargo, re.M)}
-    nuget_ids = set()
-    for project, program in (('src/installer', 'installer'), ('tools/bink2-decoder', 'Bink2Decoder')):
+def cargo_dependency_ids(repo):
+    tree = subprocess.check_output(['cargo', 'tree', '--locked', '--target', 'x86_64-pc-windows-msvc',
+                                    '--edges', 'normal,build', '--prefix', 'none', '--format', '{p}'],
+                                   cwd=repo / 'src/engine', text=True)
+    return {f'cargo:{name}/{version}' for name, version in re.findall(r'^([^\s]+) v([^\s]+)', tree, re.M)}
+
+
+RELEASE_PROJECTS = (('src/installer', 'installer'), ('tools/bink2-decoder', 'Bink2Decoder'))
+
+
+def deps_packages(path):
+    data = load(path)
+    return {'nuget:' + name.lower(): package for name, package in data['targets'][data['runtimeTarget']['name']].items()
+            if data['libraries'][name]['type'] == 'package'}
+
+
+def nuget_dependency_ids(repo):
+    ids = set()
+    for project, program in RELEASE_PROJECTS:
         path = repo / project / f'bin/Release/net8.0/win-x64/{program}.deps.json'
         if not path.is_file():
             raise ReleaseError(f'Build the Release win-x64 project before packaging its dependencies: {project}')
-        data = load(path)
-        for name, package in data['targets'][data['runtimeTarget']['name']].items():
-            if data['libraries'][name]['type'] == 'package' and any(package.get(kind) for kind in ('runtime', 'native', 'resources', 'runtimeTargets')):
-                nuget_ids.add('nuget:' + name.lower())
-    components = []
-    for component in ledgers(repo):
-        ident = component['id']
-        if ident.startswith('cargo:'):
-            included = ident in cargo_ids
-        elif ident.startswith('nuget:'):
-            included = ident.lower() in nuget_ids
-        else:
-            included = component.get('role') == 'runtime'
-        if included:
-            components.append(dict(component, role='runtime'))
+        ids |= {ident for ident, package in deps_packages(path).items()
+                if any(package.get(kind) for kind in ('runtime', 'native', 'resources', 'runtimeTargets'))}
+    return ids
+
+
+def lock_package_ids(path):
+    data = load(path)
+    if data.get('version') != 1:
+        raise ReleaseError(f'Unsupported NuGet lock file: {path}')
+    ids = set()
+    for packages in data['dependencies'].values():
+        for name, package in packages.items():
+            if package['type'] == 'Project':
+                continue
+            if 'resolved' not in package:
+                raise ReleaseError(f'Unresolved package {name} in {path}')
+            ids.add(f'nuget:{name}/{package["resolved"]}'.lower())
+    return ids
+
+
+def nuget_lock_ids(repo):
+    ids = set()
+    for project, _ in RELEASE_PROJECTS:
+        path = repo / project / 'packages.release.lock.json'
+        if not path.is_file():
+            raise ReleaseError(f'Missing release lock file: {path}')
+        ids |= lock_package_ids(path)
+    return ids
+
+
+def unreviewed_dependencies(dependency_ids, components):
     known = {component['id'].lower() for component in components}
-    missing = {name for name in cargo_ids | nuget_ids if name.lower() not in known
-               and not name.startswith(('cargo:openfo4/', 'nuget:microsoft.netcore.app.'))}
+    return {name for name in dependency_ids if name.lower() not in known
+            and not name.startswith(('cargo:openfo4/', 'nuget:microsoft.netcore.app.'))}
+
+
+def require_reviewed(dependency_ids, components):
+    missing = unreviewed_dependencies(dependency_ids, components)
     if missing:
         raise ReleaseError('Add license/source inventory for dependencies: ' + ', '.join(sorted(missing)))
+
+
+def is_shipped(component, cargo_ids, nuget_ids):
+    ident = component['id']
+    if ident.startswith('cargo:'):
+        return ident in cargo_ids
+    if ident.startswith('nuget:'):
+        return ident.lower() in nuget_ids
+    return component.get('role') == 'runtime'
+
+
+def pinned_inputs(component):
+    for kind in ('licenseFiles', 'sourceInputs'):
+        for entry in component.get(kind, []):
+            if 'fromSource' in entry:
+                continue
+            yield entry
+            yield from entry.get('additionalSources', [])
+
+
+def input_problem(repo, entry):
+    if 'path' not in entry or 'sha256' not in entry:
+        return 'entry lacks path/sha256'
+    try:
+        path = resolve_input(repo, entry['path'])
+    except ReleaseError as error:
+        return str(error)
+    if path.is_file():
+        return None if digest(path) == entry['sha256'] else f'hash mismatch: {path}'
+    if path.resolve().is_relative_to((repo / 'build/cache').resolve()):
+        return None
+    return f'missing: {path}'
+
+
+def input_problems(repo, components):
+    return [f'{component["id"]}: {problem}' for component in components for entry in pinned_inputs(component)
+            if (problem := input_problem(repo, entry))]
+
+
+def inventory_problems(repo, cargo_ids, nuget_ids):
+    components = [component for component in ledgers(repo) if component['id'].startswith(('cargo:', 'nuget:'))
+                  and is_shipped(component, cargo_ids, nuget_ids)]
+    return ([f'Missing inventory: {name}' for name in sorted(unreviewed_dependencies(cargo_ids | nuget_ids, components))]
+            + input_problems(repo, components))
+
+
+def check(repo):
+    cargo_ids = cargo_dependency_ids(repo)
+    nuget_ids = nuget_lock_ids(repo)
+    problems = inventory_problems(repo, cargo_ids, nuget_ids)
+    if problems:
+        raise ReleaseError('\n'.join(problems))
+    print(f'{len(cargo_ids)} Cargo packages in the Windows runtime tree and {len(nuget_ids)} NuGet packages in the release lock files, '
+          'all inventoried with matching inputs.')
+
+
+def package_components(repo):
+    cargo_ids = cargo_dependency_ids(repo)
+    nuget_ids = nuget_dependency_ids(repo)
+    components = [dict(component, role='runtime') for component in ledgers(repo)
+                  if is_shipped(component, cargo_ids, nuget_ids)]
+    require_reviewed(cargo_ids | nuget_ids, components)
     return enrich_sources(repo, components)
 
 
@@ -216,7 +310,7 @@ def finalize(repo, sources, installer, output, version):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('prepare', 'stage', 'finalize'))
+    parser.add_argument('command', choices=('check', 'prepare', 'stage', 'finalize'))
     parser.add_argument('--repo', type=Path, required=True)
     parser.add_argument('--payload', type=Path)
     parser.add_argument('--sources', type=Path)
@@ -225,7 +319,9 @@ def main():
     parser.add_argument('--version')
     args = parser.parse_args()
     repo = args.repo.resolve()
-    if args.command == 'prepare':
+    if args.command == 'check':
+        check(repo)
+    elif args.command == 'prepare':
         if git(repo, 'status', '--porcelain', '--untracked-files=no'):
             raise ReleaseError('Build releases from a clean tracked checkout so the source archive matches the build.')
         prepare(repo)

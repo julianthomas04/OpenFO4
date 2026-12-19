@@ -14,6 +14,9 @@
     Skip the Python (installer collision worker) tests.
 .PARAMETER SkipGuard
     Skip the repo guard (no game-derived material in the tree) and its tests.
+.PARAMETER SkipLicensing
+    Skip the release licensing inventory check (every shipped Cargo dependency and every NuGet package in the release lock files has a reviewed entry whose license and source inputs match).
+    The check needs both cargo and dotnet, so -SkipRust and -SkipDotnet skip it as well.
 .PARAMETER SkipDeps
     Skip cargo-deny and cargo-machete.
 .PARAMETER SkipNaga
@@ -31,6 +34,7 @@ param(
     [switch]$SkipPython,
     [switch]$SkipGuard,
     [switch]$SkipDeps,
+    [switch]$SkipLicensing,
     [switch]$SkipNaga,
     [switch]$Coverage,
     [switch]$IncludeIgnored
@@ -68,6 +72,12 @@ function Assert-Tool {
     if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
         throw "Required tool '$Name' not found. Install with: $InstallHint"
     }
+}
+
+function Restore-ReleaseGraphs {
+    param([string]$Group)
+    Invoke-Step "${Group}: restore installer release graph" { dotnet restore src/installer/installer.csproj --locked-mode -r win-x64 -p:OpenFO4Package=true }
+    Invoke-Step "${Group}: restore decoder release graph" { dotnet restore tools/bink2-decoder/Bink2Decoder.csproj --locked-mode -r win-x64 -p:SelfContained=true -p:PublishSingleFile=true }
 }
 
 function Use-LockedNaga {
@@ -135,6 +145,16 @@ if (-not $SkipPython) {
     if (-not $SkipGuard) {
         Invoke-Step 'python: unittest (repo guard)' { python -m unittest discover -s tests/repo_guard -v }
     }
+    Invoke-Step 'python: unittest (licensing inventory check)' { python -m unittest discover -s tests/licensing -v }
+}
+
+if (-not ($SkipLicensing -or $SkipRust -or $SkipDotnet)) {
+    Assert-Tool 'python' 'https://www.python.org/downloads/'
+    Assert-Tool 'cargo' 'https://rustup.rs'
+    Assert-Tool 'dotnet' 'https://dotnet.microsoft.com/download'
+
+    Restore-ReleaseGraphs 'licensing'
+    Invoke-Step 'licensing: shipped Cargo and NuGet dependencies have reviewed license and source inventory' { python tools/licensing/release.py check --repo . }
 }
 
 if (-not $SkipDotnet) {
@@ -147,8 +167,7 @@ if (-not $SkipDotnet) {
     Invoke-Step 'dotnet: restore tools' { dotnet tool restore }
     Invoke-Step 'dotnet: restore' { dotnet restore OpenFO4.sln --locked-mode }
     Invoke-Step 'dotnet: restore decoder' { dotnet restore tools/bink2-decoder/Bink2Decoder.csproj --locked-mode }
-    Invoke-Step 'dotnet: restore installer release graph' { dotnet restore src/installer/installer.csproj --locked-mode -r win-x64 -p:OpenFO4Package=true }
-    Invoke-Step 'dotnet: restore decoder release graph' { dotnet restore tools/bink2-decoder/Bink2Decoder.csproj --locked-mode -r win-x64 -p:SelfContained=true -p:PublishSingleFile=true }
+    Restore-ReleaseGraphs 'dotnet'
     Invoke-Step 'dotnet: format --verify-no-changes' { dotnet format OpenFO4.sln --no-restore --verify-no-changes }
     Invoke-Step 'dotnet: build (Release, warnings are errors)' {
         dotnet build OpenFO4.sln -c Release --no-restore -warnaserror

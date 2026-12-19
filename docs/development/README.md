@@ -104,7 +104,8 @@ Warnings are errors in CI. Fix locally before pushing.
 | `rust-test` | windows | `cargo test --locked` |
 | `rust-coverage` | windows | pushes only: all tests under `cargo llvm-cov`; coverage summary and `lcov.info` artifact |
 | `rust-deps` | windows | `cargo deny check` (advisories, licences, sources; `src/engine/deny.toml`) and `cargo machete` (unused dependencies) |
-| `python` | windows | `unittest` of the installer collision worker (`tests/installer_python`) and of the repo guard (`tests/repo_guard`) |
+| `python` | windows | `unittest` of the installer collision worker (`tests/installer_python`), of the repo guard (`tests/repo_guard`) and of the licensing inventory check (`tests/licensing`) |
+| `licensing` | windows | `python tools/licensing/release.py check --repo .` after a locked win-x64 NuGet restore: every Cargo and NuGet package locked for the Windows build has a reviewed inventory entry (`tools/licensing/reviewed-packages.json`) whose licence and source hashes match |
 | `dotnet` | windows | restore, `dotnet format --verify-no-changes`, Release build with `-warnaserror`, naga-cli install, tests with coverage; ReportGenerator summary and Cobertura artifact |
 
 The NuGet cache is only saved on `main` and the Rust caches on `main` and `development`; other branches and pull requests restore them without adding their own copies. The Rust test cache is saved even when tests fail. The naga-cli binary (about 5 MB, built by `cargo install --locked` at the `naga` version in `Cargo.lock`) is the exception: it is saved on every ref under a key of that version, right after the build and a `--version` smoke check, so a failing test step keeps it but a broken binary is never cached, because a miss costs a several-minute build. The Rust builds use `debug = "line-tables-only"` (via `CARGO_PROFILE_DEV_DEBUG`) to shorten Windows linking and shrink the cache; local builds keep full debug info.
@@ -114,11 +115,12 @@ The NuGet cache is only saved on `main` and the Rust caches on `main` and `devel
 ```powershell
 pwsh ci.ps1                      # everything, fail-fast
 pwsh ci.ps1 -Coverage            # tests with coverage, reports in coverage/
-pwsh ci.ps1 -SkipDotnet          # Rust only
-pwsh ci.ps1 -SkipRust            # C# only
+pwsh ci.ps1 -SkipDotnet          # Rust only (also skips the licensing check)
+pwsh ci.ps1 -SkipRust            # C# only (also skips the licensing check)
 pwsh ci.ps1 -SkipDeps            # without cargo-deny / cargo-machete
 pwsh ci.ps1 -SkipNaga            # naga-cli not required (the WGSL validation tests skip unless OPENFO4_NAGA is preset)
 pwsh ci.ps1 -SkipGuard           # without the repo guard and its tests
+pwsh ci.ps1 -SkipLicensing       # without the licensing inventory check
 pwsh ci.ps1 -IncludeIgnored      # also the GPU and real-install tests
 ```
 
@@ -143,6 +145,10 @@ Exceptions live in `tools/repo_guard/allowlist.toml`: each `[[allow]]` entry lis
 ### cargo-deny
 
 Licences must be on the allow list in `deny.toml` (permissive licences only). Advisories in `[advisories] ignore` each carry a reason; remove the entry once the dependency is upgraded. Prefer `cargo update -p <crate>` over an ignore when a fix exists.
+
+### Licensing inventory
+
+`python tools/licensing/release.py check --repo .` verifies that every Cargo and NuGet package locked for the Windows build has a reviewed entry in `tools/licensing/reviewed-packages.json` and that the referenced license and source files exist with the recorded hashes. Entries are keyed by package and version, so a version bump needs a new entry just like a new package. CI runs it on every pull request, so a dependency bump that adds or changes a package version fails there and not at release time. To fix a failure, add the reviewed entry for each listed id.
 
 ## Coverage
 

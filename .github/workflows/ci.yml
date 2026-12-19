@@ -159,6 +159,33 @@ jobs:
         run: python -m unittest discover -s tests/installer_python -v
       - name: unittest (repo guard)
         run: python -m unittest discover -s tests/repo_guard -v
+      - name: unittest (licensing inventory check)
+        run: python -m unittest discover -s tests/licensing -v
+
+  licensing:
+    name: licensing
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Restore NuGet cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/packages*.lock.json', 'Directory.Build.props', 'global.json', '.config/dotnet-tools.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Restore installer release graph
+        run: dotnet restore src/installer/installer.csproj --locked-mode -r win-x64 -p:OpenFO4Package=true
+      - name: Restore decoder release graph
+        run: dotnet restore tools/bink2-decoder/Bink2Decoder.csproj --locked-mode -r win-x64 -p:SelfContained=true -p:PublishSingleFile=true
+      - name: shipped Cargo and NuGet dependencies have reviewed license and source inventory
+        run: python tools/licensing/release.py check --repo .
 
   dotnet:
     name: dotnet
