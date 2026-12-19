@@ -203,7 +203,7 @@ mod tests {
         for (editor_id, bad) in [
             (GAME_MONTH, 13.0),
             (GAME_HOUR, 25.0),
-            (TIME_SCALE, 0.0),
+            (TIME_SCALE, -1.0),
             (GAME_DAY, 0.0),
         ] {
             let mut globals = vanilla();

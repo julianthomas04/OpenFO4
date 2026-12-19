@@ -24,6 +24,9 @@ days passed and the time scale. It starts from the game's `GameHour`,
 The time scale is game minutes per real minute. The clock advances by world
 time, so it stands still in menus, while loading and while the Pip-Boy is open.
 The step of one frame is capped, so a hitch cannot skip a stretch of the day.
+A time scale of 0 holds the clock while the world keeps running in real time, as
+the console's `set timescale to 0` does in the original; negative and non-finite
+scales are refused.
 At midnight the date and the days passed roll over; months have their real
 lengths and there are no leap years.
 

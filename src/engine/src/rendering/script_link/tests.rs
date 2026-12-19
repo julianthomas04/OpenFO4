@@ -2815,6 +2815,7 @@ fn real_install_the_initially_disabled_trigger_is_not_entered_while_disabled() {
     let mut link = installed.link();
     load(&mut link, &cell);
     run_until_idle(&mut link);
+    hold_the_clock_as_the_intro_does(&mut link);
     let volume = volumes_of(&cell, reference)
         .next()
         .unwrap_or_else(|| panic!("{reference} has no trigger volume"));
@@ -2949,6 +2950,19 @@ fn print_error_table(title: &str, errors: &ScriptErrors) {
     }
 }
 
+/// MQ102's stage 0 fragment waits three seconds and then sets the `TimeScale` global to 0, holding the clock
+/// through the intro; the player reaches the exit trigger long after that. Plays the world until it did, so
+/// the trigger fires in the order of the game.
+fn hold_the_clock_as_the_intro_does(link: &mut Linked) {
+    for _ in 0..200 {
+        if link.sim.world_clock().time_scale() == 0.0 {
+            return;
+        }
+        link.tick_with_budget(0.25, &mut InstructionBudget::new(1_000_000));
+    }
+    panic!("the stage 0 fragment never held the clock");
+}
+
 /// The trigger `051877` runs `vaultExitCommonWealthSCRIPT`: the script takes the player's controls
 /// through an `InputEnableLayer`, forces the weather, fades in, waits, and only then sets stage 10.
 fn run_the_vault_exit_trigger() -> VaultExitRun {
@@ -2970,6 +2984,7 @@ fn run_the_vault_exit_trigger() -> VaultExitRun {
         .expect("SetStage(0) on MQ102");
     load(&mut link, &cell);
     run_until_idle(&mut link);
+    hold_the_clock_as_the_intro_does(&mut link);
     let volume = volumes_of(&cell, VAULT_EXIT_TRIGGER)
         .next()
         .unwrap_or_else(|| panic!("{VAULT_EXIT_TRIGGER} has no trigger volume"));
@@ -3053,6 +3068,11 @@ fn real_install_the_vault_exit_trigger_has_its_outcomes() {
         "the layer was not released"
     );
     assert!(link.sim.quest_is_stage_done(&quest, 10).unwrap());
+    assert_eq!(
+        link.sim.world_clock().time_scale(),
+        20.0,
+        "the trigger script did not restore the time scale the intro held at 0"
+    );
     assert!(
         !link.link.world.is_enabled(RESPEC_TRIGGER),
         "the stage 10 fragment did not run to its end: it disables {RESPEC_TRIGGER}"
