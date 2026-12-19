@@ -3,7 +3,7 @@
 //! the clip. Run with
 //! `OPENFO4_INSTALL_DIR=<install> cargo test --lib real_install_furniture -- --ignored --nocapture`.
 
-use super::clip::Clip;
+use super::clip::{Clip, Cycle};
 use super::player::{AnimPlayer, FiredMarker};
 use super::real_install_self_animation::Install;
 
@@ -18,7 +18,7 @@ const START_SECONDS: f32 = 0.0;
 struct FurnitureClip {
     name: &'static str,
     length_seconds: f32,
-    /// The annotations the furniture reacts to, in the order of their times in the data.
+    /// Every annotation of the clip with its time in the data.
     annotations: &'static [(&'static str, f32)],
 }
 
@@ -26,7 +26,16 @@ const PIPBOY_PICKUP: FurnitureClip = FurnitureClip {
     name: "Furniture/Pipboy/Activate",
     length_seconds: 19.33,
     annotations: &[
+        ("CullBone.PipboyBone", 0.0),
+        ("SoundPlay.NPCHumanPipboyClampOn", 0.0),
+        ("pipboyClamp", 0.0),
+        ("bAdjust1stPersonFOV_True", 0.0),
+        ("PathTweenerEnd", 1.333),
+        ("UncullBone.PipboyBone", 1.667),
         ("Off", 1.667),
+        ("BootUp", 12.8),
+        ("PipboyDustWipe", 13.967),
+        ("idleChairSittingNoPerspectiveSwitch", 18.3),
         ("idleChairGetUp", 18.333),
         ("pipboyIdleRoot", 18.367),
     ],
@@ -35,7 +44,21 @@ const PIPBOY_PICKUP: FurnitureClip = FurnitureClip {
 const VAULT_CONSOLE: FurnitureClip = FurnitureClip {
     name: "Furniture/VaultConsole/Activate",
     length_seconds: 11.0,
-    annotations: &[("On", 2.633), ("Off", 7.033), ("Play01", 8.900)],
+    annotations: &[
+        ("pipboyVaultConsole", 0.0),
+        ("pipboyLightOff", 0.0),
+        ("AnimObjLoad.AnimObjectPipboyPlug", 0.0),
+        ("SoundPlay.NPCHumanPipboyDataCordVaultDoorA", 0.033),
+        ("PathTweenerEnd", 0.567),
+        ("pipboyLightOff", 1.233),
+        ("AnimObjDraw.AnimObjectPipboyPlug", 1.4),
+        ("On", 2.633),
+        ("SoundPlay.NPCHumanPipboyDataCordVaultDoorB", 4.833),
+        ("Off", 7.033),
+        ("Soundplay.NPCHumanGearDoorPanelActivate", 7.667),
+        ("pipboyLightOn", 7.833),
+        ("Play01", 8.900),
+    ],
 };
 
 /// One annotation as the player fired it: the frame that fired it ended at `frame_end`.
@@ -45,17 +68,11 @@ struct Firing {
     frame_end: f32,
 }
 
-struct Playback {
-    firings: Vec<Firing>,
-    /// The player's time just before the frame in which a play ended or a looped clip wrapped.
-    wrapped_after: Option<f32>,
-}
-
-fn play_through(clip: &Clip) -> Playback {
+/// The firings of the first pass over the clip; the pass ends at the frame that wraps it.
+fn play_through(clip: &Clip) -> Vec<Firing> {
     let mut player = AnimPlayer::new(0, START_SECONDS, NORMAL_SPEED);
     let frame_limit = (clip.duration() / FRAME_SECONDS).ceil() as usize + 2;
     let mut firings = Vec::new();
-    let mut wrapped_after = None;
     let mut fired: Vec<FiredMarker> = Vec::new();
     for _ in 0..frame_limit {
         let before = player.time();
@@ -67,14 +84,10 @@ fn play_through(clip: &Clip) -> Playback {
             frame_end: player.time(),
         }));
         if player.is_finished() || player.time() < before {
-            wrapped_after = Some(before);
             break;
         }
     }
-    Playback {
-        firings,
-        wrapped_after,
-    }
+    firings
 }
 
 fn assert_plays_as_the_data_says(furniture: &FurnitureClip) {
@@ -90,50 +103,37 @@ fn assert_plays_as_the_data_says(furniture: &FurnitureClip) {
         furniture.length_seconds
     );
 
-    let playback = play_through(&clip);
-    let observed: Vec<_> = playback
-        .firings
+    let firings = play_through(&clip);
+    let observed: Vec<_> = firings
         .iter()
         .map(|firing| (firing.text.as_str(), firing.time, firing.frame_end))
         .collect();
-    eprintln!(
-        "{}: {:?} length {} s, all annotations {:?}, end frame starts at {:?}",
-        furniture.name,
-        clip.cycle(),
-        clip.duration(),
-        observed,
-        playback.wrapped_after
-    );
 
-    let named: Vec<&Firing> = playback
-        .firings
-        .iter()
-        .filter(|firing| {
-            furniture
-                .annotations
-                .iter()
-                .any(|(text, _)| *text == firing.text)
-        })
-        .collect();
     assert_eq!(
-        named.len(),
+        firings.len(),
         furniture.annotations.len(),
-        "{}: each named annotation fires exactly once: {observed:?}",
+        "{}: every annotation fires exactly once: {observed:?}",
         furniture.name
     );
-    for (firing, (text, data_time)) in named.iter().zip(furniture.annotations) {
+    assert!(
+        firings.windows(2).all(|pair| pair[0].time <= pair[1].time),
+        "{}: the annotations fire in time order: {observed:?}",
+        furniture.name
+    );
+    for (text, data_time) in furniture.annotations {
+        let matching: Vec<&Firing> = firings
+            .iter()
+            .filter(|firing| {
+                firing.text == *text && (firing.time - data_time).abs() <= DATA_PRECISION_SECONDS
+            })
+            .collect();
         assert_eq!(
-            firing.text, *text,
-            "{}: order: {observed:?}",
+            matching.len(),
+            1,
+            "{}: {text} fires once at {data_time} s: {observed:?}",
             furniture.name
         );
-        assert!(
-            (firing.time - data_time).abs() <= DATA_PRECISION_SECONDS,
-            "{}: {text} sits at {} s, data {data_time} s",
-            furniture.name,
-            firing.time
-        );
-        let late = firing.frame_end - data_time;
+        let late = matching[0].frame_end - data_time;
         assert!(
             (-DATA_PRECISION_SECONDS..=FRAME_SECONDS + DATA_PRECISION_SECONDS).contains(&late),
             "{}: {text} fires in the frame ending {late} s after its time {data_time} s",
@@ -141,18 +141,14 @@ fn assert_plays_as_the_data_says(furniture: &FurnitureClip) {
         );
     }
 
-    let end_frame_starts = playback
-        .wrapped_after
-        .unwrap_or_else(|| panic!("{}: the play never ended or wrapped", furniture.name));
-    let to_end = clip.duration() - end_frame_starts;
-    assert!(
-        (0.0..=FRAME_SECONDS).contains(&to_end),
-        "{}: the play ends in the frame starting {to_end} s before the clip length {} s",
-        furniture.name,
-        clip.duration()
+    assert_eq!(
+        clip.cycle(),
+        Cycle::Loop,
+        "{}: the data says `cycle: loop`, so playing once must come from the behaviour graph's \
+         `singlePlay` generator, never from the clip",
+        furniture.name
     );
 }
-
 #[test]
 #[ignore = "needs the converted first-person clips in the install"]
 fn the_pipboy_pickup_clip_fires_its_annotations_at_the_times_in_the_data() {
