@@ -50,8 +50,9 @@ The first component is clamped to `[0, mip count - 1]` of the bound texture,
 the second is left unclamped. A zero derivative is floored to a finite value
 (about -49.8) where hardware gives negative infinity. WGSL's uniformity
 analysis rejects derivatives in non-uniform control flow unless the diagnostic
-is switched off, which `WgslPrelude` does; their values there are then
-indeterminate, where D3D computes them across the quad. The emulation is not
-faithful to the hardware's derivative precision and LOD rounding, to
-anisotropic filtering, to the sampler's minimum and maximum LOD and bias, and
-to the mip count of the game's own texture.
+is switched off, which the engine's module composition (`MODULE_PRELUDE` in
+`composition.rs`) does for every module with translated parts; their values
+there are then indeterminate, where D3D computes them across the quad. The
+emulation is not faithful to the hardware's derivative precision and LOD
+rounding, to anisotropic filtering, to the sampler's minimum and maximum LOD
+and bias, and to the mip count of the game's own texture.
