@@ -6688,3 +6688,13 @@ fn the_frame_replaces_the_furniture_the_scripts_know_with_the_one_the_sim_report
     );
     assert!(!link.world.is_furniture_in_use(&identity(SEAT)));
 }
+
+#[test]
+fn the_sit_state_of_an_actor_is_reported_on_the_first_ask_only() {
+    let link = link_with(base_types());
+
+    assert!(link.world.first_sit_state_ask("0B0001:Test.esm"));
+    assert!(!link.world.first_sit_state_ask("0B0001:Test.esm"));
+    assert!(link.world.first_sit_state_ask("0B0002:Test.esm"));
+    assert!(!link.world.first_sit_state_ask("0B0002:Test.esm"));
+}

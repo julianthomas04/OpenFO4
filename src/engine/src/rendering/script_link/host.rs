@@ -97,11 +97,15 @@ impl ScriptWorld {
         self.player_furniture = furniture;
     }
 
-    fn warn_sit_state_not_modelled(&self, key: &str) {
+    /// Whether this is the first time the sit state of the actor `key` is asked for.
+    pub(super) fn first_sit_state_ask(&self, key: &str) -> bool {
         let mut asked = self.sit_state_asked.borrow_mut();
-        if !asked.contains(key) {
+        !asked.contains(key) && asked.insert(key.to_owned())
+    }
+
+    fn warn_sit_state_not_modelled(&self, key: &str) {
+        if self.first_sit_state_ask(key) {
             tracing::warn!("actor furniture state not modelled: {key} answers not sitting");
-            asked.insert(key.to_owned());
         }
     }
 
