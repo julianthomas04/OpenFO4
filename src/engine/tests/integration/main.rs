@@ -4,6 +4,7 @@
 
 mod common;
 
+mod audio_probe_real_install;
 mod db_accessors;
 mod footstep_audio_real_install;
 mod footstep_catalog_real_install;
