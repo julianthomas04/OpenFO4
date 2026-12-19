@@ -43,6 +43,7 @@ impl AimWorld {
             baked_colliders,
             containers,
             items,
+            ..
         } = interior_cell(&cell_form_key);
         let mut sim = SimWorld::new(
             PlayerMovement::default(),

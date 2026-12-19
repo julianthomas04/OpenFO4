@@ -134,6 +134,7 @@ pub(crate) use physics_prebake::{PrebakeProgress, prebake_install};
 mod placeholders;
 mod ref_model;
 mod row_poses;
+mod script_placement_pose;
 mod script_visibility;
 mod weapons;
 mod world_edits;
@@ -1449,10 +1450,11 @@ pub struct WorldStreamer {
     /// Shared mirror of `epoch` the worker pool reads (the workers only ever
     /// compare, never write).
     epoch_arc: Arc<AtomicU64>,
-    /// Read-only DB path, kept so a worldspace switch can resolve the new
-    /// start cell and spawn its persistent prefetch without the streamer
-    /// holding a live `Connection` (which is not `Sync`).
+    /// Read-only DB path for worldspace switches and persistent prefetch.
     db_path: String,
+    /// The connection script `MoveTo` calls read authored poses through; a `Mutex` because a
+    /// `Connection` is not `Sync`.
+    script_pose_db: Mutex<DbClient>,
     /// The pool's shared lookups/caches, retained so a switch can launch the
     /// new worldspace's persistent-prefetch thread exactly as `new` does.
     worker_shared: Arc<WorkerShared>,
@@ -1638,6 +1640,7 @@ impl WorldStreamer {
             epoch: 0,
             epoch_arc,
             db_path: db_path.to_string(),
+            script_pose_db: Mutex::new(db),
             worker_shared: shared,
         })
     }
@@ -7604,8 +7607,8 @@ pub(crate) mod real_install {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        CellLoadResult, CellRequest, PlacedContainer, PlacedItem, WorkerResponse, WorldStreamer,
-        process_request,
+        AnimatedRefr, CellLoadResult, CellRequest, PlacedContainer, PlacedItem, WorkerResponse,
+        WorldStreamer, process_request,
     };
     use crate::assets::db::DbClient;
     use crate::assets::db::test_support::installed_database_path;
@@ -7633,6 +7636,7 @@ pub(crate) mod real_install {
         pub(crate) baked_colliders: BakedCellColliders,
         pub(crate) containers: Vec<PlacedContainer>,
         pub(crate) items: Vec<PlacedItem>,
+        pub(crate) animated_refs: Vec<AnimatedRefr>,
     }
 
     /// The interior cell `cell_form_key` as the streaming worker builds it.
@@ -7656,6 +7660,7 @@ pub(crate) mod real_install {
                 .expect("the interior's collision is baked"),
             containers: result.containers,
             items: result.items,
+            animated_refs: result.animated_refs,
         }
     }
 

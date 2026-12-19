@@ -33,6 +33,7 @@ pub mod navigation_meshes;
 pub mod npc_factions;
 pub mod perks;
 pub mod placed_objects;
+pub(crate) mod placed_pose;
 pub mod placed_primitives;
 pub mod quest_world;
 pub mod quests;
