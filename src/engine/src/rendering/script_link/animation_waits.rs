@@ -60,6 +60,17 @@ impl AnimationWaits {
         }
     }
 
+    /// An engine action replaced the current clip, not a queued action later in this frame.
+    pub(super) fn replaced_started(&mut self, key: &str) {
+        while let Some(index) = self
+            .waiting
+            .iter()
+            .position(|wait| wait.key == key && wait.remaining.is_some())
+        {
+            self.end(index, "another clip replaced it");
+        }
+    }
+
     /// The clip of `key` passed the marker `name`: the scripts waiting for it resume with true.
     pub(super) fn marker(&mut self, key: &str, name: &str) {
         let (reached, waiting): (Vec<Wait>, Vec<Wait>) = std::mem::take(&mut self.waiting)

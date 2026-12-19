@@ -148,6 +148,9 @@ impl State {
             EngineAction::SetDisabledControls(disabled) => self.disabled_controls = disabled,
             EngineAction::FadeScreen(request) => self.screen_fade.request(request),
             EngineAction::ForceWeather { weather, hold } => self.force_weather(&weather, hold),
+            EngineAction::SetOpen { reference, open } => {
+                self.apply_script_door_target(&reference, open);
+            }
         }
     }
 

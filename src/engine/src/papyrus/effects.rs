@@ -84,6 +84,10 @@ pub enum ScriptEffect {
         weather: HostIdentity,
         hold: bool,
     },
+    SetOpen {
+        target: HostIdentity,
+        open: bool,
+    },
 }
 
 /// The colour a scripted screen fade goes to.

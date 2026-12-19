@@ -26,6 +26,7 @@ mod panel;
 mod quest_events;
 mod quest_scripts;
 mod quests;
+mod script_doors;
 mod state_hooks;
 mod variables;
 
@@ -117,6 +118,10 @@ pub(crate) enum EngineAction {
     ForceWeather {
         weather: String,
         hold: bool,
+    },
+    SetOpen {
+        reference: String,
+        open: bool,
     },
 }
 
@@ -1248,6 +1253,12 @@ impl ScriptLink {
                     actions.push(EngineAction::ForceWeather {
                         weather: weather.key,
                         hold,
+                    });
+                }
+                ScriptEffect::SetOpen { target, open } => {
+                    actions.push(EngineAction::SetOpen {
+                        reference: target.key,
+                        open,
                     });
                 }
                 ScriptEffect::Activate {
