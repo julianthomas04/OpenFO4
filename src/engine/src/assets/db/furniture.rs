@@ -1,4 +1,3 @@
-use anyhow::Context;
 use serde::Deserialize;
 
 pub struct Furniture {
@@ -106,17 +105,11 @@ impl Furniture {
 
 impl Furniture {
     /// The entry markers of this row. A row without a `markers` value has none; a value that is
-    /// not the installer's marker list is an error naming the row.
-    pub fn parsed_markers(&self) -> anyhow::Result<Vec<FurnitureMarker>> {
-        let Some(json) = self.markers.as_deref() else {
-            return Ok(Vec::new());
-        };
-        serde_json::from_str(json).with_context(|| {
-            format!(
-                "furniture {}: markers are not a list of offsets and headings",
-                self.form_key.as_deref().unwrap_or("without a form key")
-            )
-        })
+    /// not the installer's marker list is an error.
+    pub fn parsed_markers(&self) -> Result<Vec<FurnitureMarker>, serde_json::Error> {
+        self.markers
+            .as_deref()
+            .map_or_else(|| Ok(Vec::new()), serde_json::from_str)
     }
 }
 
@@ -191,14 +184,13 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_marker_list_is_an_error_naming_the_row() {
+    fn a_malformed_marker_list_is_an_error() {
         for json in [
             "not json",
             r#"[{"RotationZ":0}]"#,
             r#"[{"Offset":{"X":0,"Y":0},"RotationZ":0}]"#,
         ] {
-            let error = row(Some(json)).parsed_markers().unwrap_err();
-            assert!(format!("{error:#}").contains("0A0001:Test.esm"), "{json}");
+            assert!(row(Some(json)).parsed_markers().is_err(), "{json}");
         }
     }
 }

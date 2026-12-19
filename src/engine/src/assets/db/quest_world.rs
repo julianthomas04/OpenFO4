@@ -340,7 +340,9 @@ pub(super) fn load_form_keywords(
     for (form_key, keyword) in rows {
         by_form.entry(form_key).or_default().push(keyword);
     }
-    by_form.values_mut().for_each(|keywords| keywords.sort());
+    for keywords in by_form.values_mut() {
+        keywords.sort();
+    }
     Ok(Some(by_form))
 }
 
