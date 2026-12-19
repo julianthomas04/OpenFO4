@@ -111,7 +111,7 @@ namespace InstallerTests.UiLayout
         }
 
         /// <summary>The document extractor version and the SHA-256 of the translate and font configuration documents written for the entries below.</summary>
-        private static readonly (int ExtractorVersion, string Sha256) Golden = (8, "34ab77fb9fc0369b4966a5535719ef4a6e5d683731e7eea37c3e6855468eb351");
+        private static readonly (int ExtractorVersion, string Sha256) Golden = (9, "22fd41d686de07d3daeb004c78e8774debe1f1574098a8ef87c9f6830e8ef484");
 
         [Fact]
         public void Convert_ChangedTableOrConfigurationOutput_RaisesTheExtractorVersion()

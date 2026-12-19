@@ -263,6 +263,14 @@ namespace InstallerTests
 
         public AbcCode PushString(int index) => Op(0x2C, index);
 
+        /// <summary>Constructs a <c>Vector.&lt;Pkg.Data&gt;</c> of <paramref name="length"/> elements, as a vector literal starts.</summary>
+        public AbcCode NewVector(AbcBuilder abc, sbyte length) =>
+            GetLex(abc.Name("Vector")).GetLex(abc.Name("Data", "Pkg")).Op(0x53, 1).PushByte(length).Op(0x42, 1);
+
+        /// <summary>Sets element <paramref name="index"/> of the vector on top of the stack, keeping the vector there, as a vector literal does.</summary>
+        public AbcCode VectorElement(AbcBuilder abc, sbyte index, Func<AbcCode, AbcCode> element) =>
+            element(Op(0x2A).PushByte(index)).SetProperty(abc.RuntimeName());
+
         public AbcCode PushTrue() => Op(0x26);
 
         public AbcCode PushNull() => Op(0x20);
@@ -324,6 +332,16 @@ namespace InstallerTests
         public AbcCode Here(int handle)
         {
             int relative = _code.Count - (handle + 3);
+            _code[handle] = (byte)relative;
+            _code[handle + 1] = (byte)(relative >> 8);
+            _code[handle + 2] = (byte)(relative >> 16);
+            return this;
+        }
+
+        /// <summary>Points the branch <paramref name="handle"/> at the earlier offset <paramref name="target"/>.</summary>
+        public AbcCode HereAt(int handle, int target)
+        {
+            int relative = target - (handle + 3);
             _code[handle] = (byte)relative;
             _code[handle + 1] = (byte)(relative >> 8);
             _code[handle + 2] = (byte)(relative >> 16);

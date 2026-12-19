@@ -169,21 +169,51 @@ namespace InstallerTests
             Assert.Equal(["takeButton", "Pkg.Beta"], map.ReferenceLists["Pkg.Widget.Fill#SetHints(0)"]);
         }
 
-        /// <summary>Sets element <paramref name="index"/> of the vector on top of the stack, keeping the vector there, as a vector literal does.</summary>
-        private static AbcCode VectorElement(AbcBuilder a, AbcCode c, sbyte index, Func<AbcCode, AbcCode> element) =>
-            element(c.Op(0x2A).PushByte(index)).SetProperty(a.RuntimeName());
+        [Fact]
+        public void ReferenceLists_StaticMemberOfAClassReadOnBothBranchesAsCallArgument_IsItsName()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                c.FindPropStrict(a.Name("SetHints")).GetLocal(1);
+                int otherwise = c.IfFalse();
+                c.GetLex(a.Name("Beta", "Pkg")).GetProperty(a.Name("X"));
+                int join = c.Jump();
+                c.Here(otherwise).GetLex(a.Name("Beta", "Pkg")).GetProperty(a.Name("X"));
+                c.Here(join).CallPropVoid(a.Name("SetHints"), 1);
+                return c.FindPropStrict(a.Name("SetHints")).GetLex(a.Name("exitButton")).CallPropVoid(a.Name("SetHints"), 1);
+            }, parameters: 1));
 
-        private static AbcCode NewVector(AbcBuilder a, AbcCode c, sbyte length) =>
-            c.GetLex(a.Name("Vector")).GetLex(a.Name("Data", "Pkg")).Op(0x53, 1).PushByte(length).Op(0x42, 1);
+            Assert.Equal(["Pkg.Beta.X", "exitButton"], map.ReferenceLists.GetValueOrDefault("Pkg.Widget.Fill#SetHints(0)"));
+        }
+
+        private const int PackageInternalNamespace = 0x17;
+
+        [Fact]
+        public void ReferenceLists_LookupThatALoopTurnsFromAClassIntoNoClass_GivesNoStaticMemberName()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                c.FindPropStrict(a.Name("SetHints")).GetLex(a.Name("Beta", "Pkg"));
+                int head = c.Offset;
+                c.Label().GetLocal(1);
+                int exit = c.IfFalse();
+                c.Pop().GetLex(a.Name("Beta", "Pkg", PackageInternalNamespace)).JumpTo(head);
+                c.Here(exit).GetProperty(a.Name("X")).CallPropVoid(a.Name("SetHints"), 1);
+                return c.FindPropStrict(a.Name("SetHints")).GetLex(a.Name("exitButton")).CallPropVoid(a.Name("SetHints"), 1);
+            }, parameters: 1));
+
+            Assert.DoesNotContain("Pkg.Widget.Fill#SetHints(0)", map.ReferenceLists.Keys);
+            Assert.DoesNotContain(map.ReferenceLists.Values, names => names.Contains("Pkg.Beta.X"));
+        }
 
         [Fact]
         public void ReferenceLists_VectorLiteralOfNamesAsCallArgument_IsItsNamesInOrder()
         {
             var map = Extract(WidgetMethod("Fill", (a, c) =>
             {
-                NewVector(a, c.FindPropStrict(a.Name("SetHints")), 2);
-                VectorElement(a, c, 0, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
-                VectorElement(a, c, 1, code => code.GetLex(a.Name("exitButton")));
+                c.FindPropStrict(a.Name("SetHints")).NewVector(a, 2);
+                c.VectorElement(a, 0, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                c.VectorElement(a, 1, code => code.GetLex(a.Name("exitButton")));
                 return c.CallPropVoid(a.Name("SetHints"), 1);
             }));
 
@@ -195,9 +225,9 @@ namespace InstallerTests
         {
             var map = Extract(WidgetMethod("Fill", (a, c) =>
             {
-                NewVector(a, c.FindPropStrict(a.Name("SetHints")), 2);
-                VectorElement(a, c, 0, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
-                VectorElement(a, c, 1, code => code.GetLocal(1));
+                c.FindPropStrict(a.Name("SetHints")).NewVector(a, 2);
+                c.VectorElement(a, 0, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                c.VectorElement(a, 1, code => code.GetLocal(1));
                 return c.CallPropVoid(a.Name("SetHints"), 1);
             }, parameters: 1));
 
@@ -209,9 +239,9 @@ namespace InstallerTests
         {
             var map = Extract(WidgetMethod("Fill", (a, c) =>
             {
-                NewVector(a, c.FindPropStrict(a.Name("SetHints")), 2);
-                VectorElement(a, c, 1, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
-                VectorElement(a, c, 0, code => code.GetLex(a.Name("exitButton")));
+                c.FindPropStrict(a.Name("SetHints")).NewVector(a, 2);
+                c.VectorElement(a, 1, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                c.VectorElement(a, 0, code => code.GetLex(a.Name("exitButton")));
                 return c.CallPropVoid(a.Name("SetHints"), 1);
             }));
 
@@ -852,6 +882,123 @@ namespace InstallerTests
             }, parameters: 2));
 
             Assert.Equal([3], map.Literals["Pkg.Widget.Both#($1?$2:$1)+"].Values);
+        }
+
+        [Fact]
+        public void Literals_BranchCompiledOr_DescribesBothOperands()
+        {
+            var map = Extract(WidgetMethod("Or", (a, c) =>
+            {
+                c.GetLocal0().GetLocal(1).PushByte(0);
+                int one = c.Branch(0x17);
+                c.GetLocal(2);
+                int zero = c.IfFalse();
+                c.Here(one).PushByte(1);
+                int end = c.Jump();
+                c.Here(zero).PushByte(0);
+                return c.Here(end).PushByte(7).Add().SetProperty(a.Name("x"));
+            }, parameters: 2));
+
+            Assert.Equal([7], map.Literals["Pkg.Widget.Or#(($1>0)?1:($2?1:0))+"].Values);
+            Assert.DoesNotContain("Pkg.Widget.Or#(($1>0)?1:0)+", map.Literals.Keys);
+        }
+
+        [Fact]
+        public void Literals_BranchCompiledAnd_DescribesBothOperands()
+        {
+            var map = Extract(WidgetMethod("And", (a, c) =>
+            {
+                c.GetLocal0().GetLocal(1).PushByte(0);
+                int zero = c.Branch(0x0E);
+                c.GetLocal(2);
+                int alsoZero = c.IfFalse();
+                c.PushByte(1);
+                int end = c.Jump();
+                c.Here(zero).Here(alsoZero).PushByte(0);
+                return c.Here(end).PushByte(7).Add().SetProperty(a.Name("x"));
+            }, parameters: 2));
+
+            Assert.Equal([7], map.Literals["Pkg.Widget.And#(($1>0)?($2?1:0):0)+"].Values);
+            Assert.DoesNotContain("Pkg.Widget.And#(($1>0)?1:0)+", map.Literals.Keys);
+        }
+
+        [Fact]
+        public void Literals_NestedConditional_DescribesEveryConditionOnce()
+        {
+            var map = Extract(WidgetMethod("Nest", (a, c) =>
+            {
+                c.GetLocal0().GetLocal(1);
+                int outerElse = c.IfFalse();
+                c.GetLocal(2);
+                int innerElse = c.IfFalse();
+                c.PushByte(1);
+                int innerEnd = c.Jump();
+                c.Here(innerElse).PushByte(2);
+                c.Here(innerEnd);
+                int outerEnd = c.Jump();
+                c.Here(outerElse).PushByte(3);
+                return c.Here(outerEnd).PushByte(7).Add().SetProperty(a.Name("x"));
+            }, parameters: 2));
+
+            Assert.Equal([7], map.Literals["Pkg.Widget.Nest#($1?($2?1:2):3)+"].Values);
+        }
+
+        [Fact]
+        public void Literals_LoopInAnArm_IsNotDescribed()
+        {
+            var map = Extract(WidgetMethod("Wait", (a, c) =>
+            {
+                c.GetLocal0().GetLocal(1);
+                int elseArm = c.IfFalse();
+                c.Label();
+                int loop = c.Offset;
+                c.GetLocal(2);
+                c.HereAt(c.IfTrue(), loop);
+                c.PushByte(1);
+                int end = c.Jump();
+                c.Here(elseArm).PushByte(0);
+                return c.Here(end).PushByte(7).Add().SetProperty(a.Name("x"));
+            }, parameters: 2));
+
+            Assert.DoesNotContain(map.Literals.Keys, key => key.Contains("?1:0", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Literals_ConditionThatCannotBeDescribed_KeepsItsGapInTheConditional()
+        {
+            var map = Extract(WidgetMethod("Opaque", (a, c) =>
+            {
+                c.GetLex(a.Name("Ext")).GetLocal(1).GetLocal(2).Op(0x23);
+                int elseArm = c.IfFalse();
+                c.PushByte(5);
+                int end = c.Jump();
+                c.Here(elseArm).PushByte(6);
+                return c.Here(end).CallPropVoid(a.Name("call"), 1);
+            }, parameters: 2));
+
+            Assert.Equal("(??5:6)", map.CallSites["Pkg.Widget.Opaque"].Single().Arguments[0].Value.Source);
+        }
+
+        [Fact]
+        public void Literals_ConditionalWhoseBranchesLoopBack_AreUnresolvedNotShortened()
+        {
+            var map = Extract(WidgetMethod("Spin", (a, c) =>
+            {
+                c.GetLocal0();
+                int loop = c.Offset;
+                c.Label().GetLocal(1).PushByte(0);
+                int exit = c.Branch(0x17);
+                c.GetLocal(2);
+                int zero = c.IfFalse();
+                c.PushByte(1);
+                int end = c.Jump();
+                c.Here(zero).JumpTo(loop);
+                c.Here(exit).PushByte(0);
+                return c.Here(end).PushByte(7).Add().SetProperty(a.Name("x"));
+            }, parameters: 2));
+
+            Assert.DoesNotContain(map.Literals.Keys, key => key.Contains("?1:0", StringComparison.Ordinal));
+            Assert.Contains("Pkg.Widget.Spin#?+", map.Unresolved.Keys);
         }
 
         [Fact]

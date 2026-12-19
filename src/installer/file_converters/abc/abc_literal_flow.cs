@@ -42,9 +42,10 @@ namespace AssetConverter.Abc
     /// <param name="OwnCalls">The calls of the method's own object or scope, in bytecode order.</param>
     /// <param name="StaticUses">The static members passed as call arguments; their values are known only once the movie's constants are.</param>
     /// <param name="Arguments">Every call argument, as names where it is a lookup or a literal list of lookups, in no particular order.</param>
+    /// <param name="CallSites">Every call instruction that takes arguments, with the branch conditions guarding it, in bytecode order.</param>
     internal sealed record AbcMethodLiterals(
         IReadOnlyList<AbcLiteralUse> Uses, IReadOnlyList<AbcMemberAssignment> Assignments, IReadOnlyList<int> Closures, IReadOnlyList<AbcOwnCall> OwnCalls,
-        IReadOnlyList<AbcStaticUse> StaticUses, IReadOnlyList<AbcCallArgumentNames> Arguments);
+        IReadOnlyList<AbcStaticUse> StaticUses, IReadOnlyList<AbcCallArgumentNames> Arguments, IReadOnlyList<AbcCallSite> CallSites);
 
     /// <summary>
     /// Follows every constant of a method body through the operand stack to the instruction that consumes it, over all control-flow paths
@@ -64,7 +65,21 @@ namespace AssetConverter.Abc
         /// <summary>The description of a constructed vector (<c>new Vector.&lt;T&gt;(n)</c>): the applied type is described by its base alone.</summary>
         private const string VectorLiteral = "new Vector()()";
         private const int MaxDescriptionLength = 1000;
+        /// <summary>
+        /// The most blocks a method may have, far above the largest method of the game's interface movies (measured 18 Dec 2026). A method beyond it is rejected by name, not analysed.
+        /// </summary>
+        public const int MaxBlocksPerMethod = 10000;
+
+        /// <summary>
+        /// The most branches that may nest around one call, far above the deepest nesting of the game's interface movies (measured 18 Dec 2026).
+        /// </summary>
+        public const int MaxBranchNesting = 200;
         private const int MaxVisitsPerBlock = 64;
+        private const int MaxValueDepth = 6;
+        private const int MaxDecisionBlocks = 32;
+        private const int WidenAfterVisits = 24;
+        private const int MaxArms = 8;
+        private const int MaxArmPath = 16;
 
         public static AbcMethodLiterals Analyze(AbcFile abc, AbcMethodBody body, string where)
         {
@@ -78,8 +93,14 @@ namespace AssetConverter.Abc
             public static readonly FlowValue Other = new(ImmutableSortedSet<int>.Empty, true, Unknown, null, false, null);
 
             public FlowValue(ImmutableSortedSet<int> origins, bool maybeOther, string description, object? literal, bool folded, ImmutableArray<(string Suffix, FlowValue Value)>? parts, string? reference = null,
-                ImmutableSortedSet<(int Origin, string Member)>? statics = null, string? lookup = null, string? referencedClass = null)
+                ImmutableSortedSet<(int Origin, string Member)>? statics = null, string? lookup = null, string? referencedClass = null,
+                AbcSiteValueKind kind = AbcSiteValueKind.Unknown, FlowValue? content = null, ImmutableList<Arm>? arms = null, bool armsLost = false)
             {
+                Content = content;
+                Depth = 1 + new[] { content?.Depth ?? 0, (parts ?? []).Select(p => p.Value.Depth).DefaultIfEmpty(0).Max(), (arms ?? []).Select(a => a.Value.Depth).DefaultIfEmpty(0).Max() }.Max();
+                Arms = arms;
+                ArmsLost = armsLost;
+                Kind = kind;
                 Reference = reference;
                 Lookup = lookup;
                 ReferencedClass = referencedClass;
@@ -117,24 +138,53 @@ namespace AssetConverter.Abc
             /// <summary>The static members (<c>Class.member</c>, by qualified class) the value is on some path, with the instruction that read each.</summary>
             public ImmutableSortedSet<(int Origin, string Member)> Statics { get; }
 
+            /// <summary>Where the value comes from, for the call sites that report a value which is not a single constant.</summary>
+            public AbcSiteValueKind Kind { get; }
+
+            /// <summary>For a read of a register: what the register held, whose description the read keeps (<c>$2</c>) so signatures do not change.</summary>
+            public FlowValue? Content { get; }
+
+            /// <summary>The values the paths that met in this one brought, each with the edges it passed; <c>null</c> when no paths met or <see cref="ArmsLost"/>.</summary>
+            public ImmutableList<Arm>? Arms { get; }
+
+            /// <summary>Set when the paths that met are too many or run in a loop to list.</summary>
+            public bool ArmsLost { get; }
+
+            /// <summary>How deeply values nest in this one (register contents, array elements, merged arms); a loop that nests a value in itself would never settle.</summary>
+            public int Depth { get; }
+
             public bool IsPure => Literal is not null;
 
-            public static FlowValue Described(string description) => new(ImmutableSortedSet<int>.Empty, true, description, null, false, null);
+            /// <summary>The value with what it is lost (its description, constant, parts, contents and arms), keeping the constants and statics that may reach it.</summary>
+            public FlowValue Widened() =>
+                new(Origins, true, Unknown, null, false, null, null, Statics, null, null, AbcSiteValueKind.Unknown, null, null, true);
+
+            public static FlowValue Register(string description, AbcSiteValueKind kind, FlowValue content) =>
+                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, kind: kind, content: content);
+
+            public FlowValue WithArms(ImmutableList<Arm>? arms, bool armsLost) =>
+                new(Origins, MaybeOther, Description, Literal, Folded, Parts, Reference, Statics, Lookup, ReferencedClass, Kind, Content, arms, armsLost);
+
+            public static FlowValue Described(string description, AbcSiteValueKind kind = AbcSiteValueKind.Unknown) =>
+                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, kind: kind);
 
             /// <param name="ofClass">Whether the member is read off a looked-up class, which makes it a plain lookup.</param>
             public static FlowValue StaticMember(string description, int origin, string member, bool ofClass) =>
-                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, null, ImmutableSortedSet.Create((origin, member)), ofClass ? member : null);
+                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, null, ImmutableSortedSet.Create((origin, member)), ofClass ? member : null,
+                    kind: AbcSiteValueKind.Property);
 
             public static FlowValue Referenced(string description, string qualifiedName, bool namesClass) =>
-                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, qualifiedName, lookup: qualifiedName, referencedClass: namesClass ? qualifiedName : null);
+                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, qualifiedName, lookup: qualifiedName, referencedClass: namesClass ? qualifiedName : null,
+                    kind: AbcSiteValueKind.Property);
 
-            public static FlowValue OwnProperty(string name) => new(ImmutableSortedSet<int>.Empty, true, name, null, false, null, lookup: name);
+            public static FlowValue OwnProperty(string name) =>
+                new(ImmutableSortedSet<int>.Empty, true, name, null, false, null, lookup: name, kind: AbcSiteValueKind.Property);
 
             public static FlowValue Constant(int origin, object value, bool folded) =>
-                new(ImmutableSortedSet.Create(origin), false, AbcValues.Describe(value), value, folded, null);
+                new(ImmutableSortedSet.Create(origin), false, AbcValues.Describe(value), value, folded, null, kind: AbcSiteValueKind.Literal);
 
             public static FlowValue Composite(string description, ImmutableArray<(string, FlowValue)> parts) =>
-                new(ImmutableSortedSet<int>.Empty, true, description, null, false, parts);
+                new(ImmutableSortedSet<int>.Empty, true, description, null, false, parts, kind: AbcSiteValueKind.Computed);
 
             public FlowValue Merge(FlowValue other)
             {
@@ -145,20 +195,36 @@ namespace AssetConverter.Abc
                 string description = Description == other.Description ? Description : Unknown;
                 bool samePure = IsPure && other.IsPure && Origins.SetEquals(other.Origins) && Equals(Literal, other.Literal);
                 bool sameParts = Parts is { } mine && other.Parts is { } theirs && mine.SequenceEqual(theirs);
+                AbcSiteValueKind kind = samePure ? AbcSiteValueKind.Literal : Kind == other.Kind && Kind != AbcSiteValueKind.Literal ? Kind : AbcSiteValueKind.Unknown;
                 return new FlowValue(origins, maybeOther, description, samePure ? Literal : null, samePure && Folded, sameParts ? Parts : null,
                     Reference == other.Reference ? Reference : null, Statics.Union(other.Statics), Lookup == other.Lookup ? Lookup : null,
-                    ReferencedClass == other.ReferencedClass ? ReferencedClass : null);
+                    ReferencedClass == other.ReferencedClass ? ReferencedClass : null, kind,
+                    Content is { } mine2 && other.Content is { } theirs2 ? mine2.Merge(theirs2) : null);
             }
 
             public bool Equals(FlowValue? other) =>
-                other is not null && MaybeOther == other.MaybeOther && Description == other.Description && Equals(Literal, other.Literal)
+                other is not null && MaybeOther == other.MaybeOther && Description == other.Description && Equals(Literal, other.Literal) && Kind == other.Kind && ArmsLost == other.ArmsLost && Equals(Content, other.Content) && ArmsEqual(Arms, other.Arms)
                 && Folded == other.Folded && Reference == other.Reference && Lookup == other.Lookup && ReferencedClass == other.ReferencedClass && Origins.SetEquals(other.Origins) && Statics.SetEquals(other.Statics)
                 && (Parts is { } mine ? other.Parts is { } theirs && mine.SequenceEqual(theirs) : other.Parts is null);
+
+            private static bool ArmsEqual(ImmutableList<Arm>? mine, ImmutableList<Arm>? theirs) =>
+                mine is null ? theirs is null : theirs is not null && mine.SequenceEqual(theirs);
 
             public override bool Equals(object? obj) => Equals(obj as FlowValue);
 
             public override int GetHashCode() => HashCode.Combine(Description, Origins.Count, MaybeOther);
         }
+
+        /// <summary>A value one path brought to a merge, with the edges (block to block, -1 for the entry of a handler) it passed on the way.</summary>
+        private sealed record Arm(FlowValue Value, ImmutableList<(int From, int To)> Path)
+        {
+            public bool Equals(Arm? other) => other is not null && Value.Equals(other.Value) && Path.SequenceEqual(other.Path);
+
+            public override int GetHashCode() => HashCode.Combine(Value, Path.Count);
+        }
+
+        /// <summary>What a conditional branch tests, as an expression for descriptions and as a condition for call sites; the branch is taken when the test is <paramref name="TakenWhenTrue"/>.</summary>
+        private sealed record BranchCondition(string Description, AbcCondition Structured, bool TakenWhenTrue);
 
         private sealed class Block(int start, int end)
         {
@@ -187,8 +253,11 @@ namespace AssetConverter.Abc
             private readonly List<AbcStaticUse> _staticUses = [];
             private readonly List<(int Index, string Signature, IReadOnlyList<string>? Names, bool IsList)> _arguments = [];
             private readonly HashSet<int> _straight = [];
-            private readonly Dictionary<int, (string Condition, bool TakenWhenTrue)> _conditions = [];
-            private HashSet<int>[] _dominators = [];
+            private readonly int _localSlots = LocalSlots(abc, body, code);
+            private readonly Dictionary<int, BranchCondition> _conditions = [];
+            private readonly List<(int Index, string Callee, List<FlowValue> Arguments)> _calls = [];
+            private AbcGuardAnalysis? _guards;
+            private AbcDominatorTree _dominators = new([], []);
             private HashSet<int> _inCycle = [];
             private HashSet<int> _inLoop = [];
             private List<Block> _blocks = [];
@@ -198,10 +267,11 @@ namespace AssetConverter.Abc
             public AbcMethodLiterals Run()
             {
                 if (code.Count == 0)
-                    return new AbcMethodLiterals([], [], [], [], [], []);
+                    return new AbcMethodLiterals([], [], [], [], [], [], []);
                 List<Block> blocks = BuildBlocks();
                 MarkUnconditional(blocks);
-                _dominators = Dominators(blocks);
+                _dominators = new AbcDominatorTree(blocks.Select(block => (IReadOnlyList<int>)block.Successors.Distinct().ToList()).ToList(),
+                    Enumerable.Range(0, blocks.Count).Where(k => blocks[k].Initial is not null).ToList());
                 _inCycle = BlocksInCycles(blocks);
                 _inLoop = _inCycle.SelectMany(k => Enumerable.Range(blocks[k].Start, blocks[k].End - blocks[k].Start)).ToHashSet();
                 _blocks = blocks;
@@ -211,7 +281,8 @@ namespace AssetConverter.Abc
                 _recording = true;
                 foreach (Block block in blocks.Where(b => b.Entry is not null))
                     Transfer(block, block.Entry!);
-                return new AbcMethodLiterals(CollectUses(), _assignments, Closures(), _ownCalls, [.. _staticUses.Distinct()], SequencedArguments());
+                _guards = BuildGuardAnalysisOf(where);
+                return new AbcMethodLiterals(CollectUses(), _assignments, Closures(), _ownCalls, [.. _staticUses.Distinct()], SequencedArguments(), CallSites());
             }
 
             private static int[] BlockOfEachInstruction(List<Block> blocks, int instructions)
@@ -253,6 +324,75 @@ namespace AssetConverter.Abc
                 return false;
             }
 
+            private List<AbcCallSite> CallSites() =>
+                _calls.OrderBy(call => code[call.Index].Offset)
+                    .Select(call => new AbcCallSite(code[call.Index].Offset, Displayed(call.Callee), call.Arguments.Select(SiteArgument).ToList(), GuardsAt(call.Index)))
+                    .ToList();
+
+            private AbcSiteArgument SiteArgument(FlowValue argument)
+            {
+                FlowValue value = Resolve(argument);
+                return new AbcSiteArgument(Operand(value), Choices(value));
+            }
+
+            /// <summary>What a register read stands for: the value the register held.</summary>
+            private static FlowValue Resolve(FlowValue value) => value.Content is { } content ? Resolve(content) : value;
+
+            private static AbcSiteValue Operand(FlowValue read)
+            {
+                FlowValue value = Resolve(read);
+                return value.Literal is { } literal
+                    ? new AbcSiteValue(AbcSiteValueKind.Literal, value.Description, literal)
+                    : new AbcSiteValue(value.Kind, Displayed(value.Description), HasGap: value.Description.Contains(Unknown, StringComparison.Ordinal));
+            }
+
+            /// <summary>The values a value that is not one constant may be, each with the guards of the paths that bring it; a stated unknown when the paths are too many to list.</summary>
+            private List<AbcChoice> Choices(FlowValue value)
+            {
+                if (value.Literal is not null)
+                    return [];
+                if (value.ArmsLost)
+                    return [new AbcChoice(new AbcSiteValue(AbcSiteValueKind.Unknown, "?"), body.Exceptions.Count > 0 ? _guards!.GuardsOfPath([]) : [AbcGuard.Unknown("too many paths to list")])];
+                return (value.Arms ?? []).Select(arm => new AbcChoice(Operand(arm.Value), _guards!.GuardsOfPath(arm.Path))).ToList();
+            }
+
+            private static string Displayed(string description) => description.Replace(Unknown, "?", StringComparison.Ordinal);
+
+            private IReadOnlyList<AbcGuard> GuardsAt(int index) => _guards!.GuardsOf(_blockOf[index]);
+
+            private AbcGuardAnalysis BuildGuardAnalysisOf(string method)
+            {
+                try
+                {
+                    return BuildGuardAnalysis();
+                }
+                catch (AbcGuardNestingException nesting)
+                {
+                    throw new AbcFormatException($"{method}: {nesting.Message}");
+                }
+            }
+
+            /// <summary>
+            /// Any instruction in a method with exception handlers may throw and continue in a handler, a flow the guard analysis does not model:
+            /// every guard of such a method is unknown. The values the walker tracks stay sound, as a handler starts with unknown locals.
+            /// </summary>
+            private AbcGuardAnalysis BuildGuardAnalysis() =>
+                body.Exceptions.Count > 0
+                    ? AbcGuardAnalysis.Unanalysed(_blocks.Count, "method has exception handlers")
+                    : new(_blocks.Select(block => (IReadOnlyList<int>)block.Successors.Distinct().ToList()).ToList(), _blocks.Select(Branch).ToList(), _dominators, MaxBranchNesting);
+
+            private int BlockStartingAt(int index) =>
+                index < _blockOf.Length && _blockOf[index] is var block and >= 0 && _blocks[block].Start == index ? block : -1;
+
+            private AbcBranch? Branch(Block block)
+            {
+                if (!_conditions.TryGetValue(block.End - 1, out BranchCondition? condition))
+                    return null;
+                int fallthrough = BlockStartingAt(block.End);
+                int taken = block.Successors.FirstOrDefault(successor => successor != fallthrough, -1);
+                return fallthrough < 0 || taken < 0 ? null : new AbcBranch(condition.Structured, condition.TakenWhenTrue, taken, fallthrough);
+            }
+
             private List<int> Closures() =>
                 code.Where(i => i.Mnemonic == "newfunction").Select(i => i.Operands[0]).ToList();
 
@@ -281,7 +421,9 @@ namespace AssetConverter.Abc
                     successors.Add(IndexOf(instruction.BranchTarget));
                 if (!AbcOpcodes.EndsFlow(instruction.Opcode))
                     successors.Add(index + 1);
-                return successors.Where(s => s < code.Count).ToList();
+                if (successors.Any(s => s >= code.Count))
+                    throw new AbcFormatException($"{where}: reachable control leaves the code without returning at offset {instruction.Offset}.");
+                return successors;
             }
 
             /// <summary>
@@ -339,15 +481,17 @@ namespace AssetConverter.Abc
                         end++;
                     blocks.Add(new Block(start, end));
                 }
+                if (blocks.Count > MaxBlocksPerMethod)
+                    throw new AbcFormatException($"{where}: the method has {blocks.Count} basic blocks, more than the {MaxBlocksPerMethod} the reader analyses.");
                 var blockByStart = blocks.Select((b, k) => (b.Start, k)).ToDictionary(p => p.Start, p => p.k);
                 foreach (Block block in blocks)
                     block.Successors.AddRange(Successors(block.End - 1).Select(t => blockByStart[t]));
                 for (int k = 0; k < blocks.Count; k++)
                     foreach (int successor in blocks[k].Successors)
                         blocks[successor].Predecessors.Add(k);
-                blocks[blockByStart[0]].Initial = [];
+                blocks[blockByStart[0]].Initial = [.. EntryLocals()];
                 foreach (int entry in handlerEntries)
-                    blocks[blockByStart[entry]].Initial = [FlowValue.Described("catch")];
+                    blocks[blockByStart[entry]].Initial = [.. Enumerable.Repeat(FlowValue.Other, _localSlots), FlowValue.Described("catch")];
                 foreach (Block block in blocks)
                     block.Entry = block.Initial;
                 return blocks;
@@ -360,29 +504,16 @@ namespace AssetConverter.Abc
             /// </summary>
             private void MarkUnconditional(List<Block> blocks)
             {
-                var all = Enumerable.Range(0, blocks.Count).ToHashSet();
-                var successors = blocks.Select(block => block.Successors.Concat(HandlerBlocks(block, blocks)).Distinct().ToList()).ToArray();
-                var postDominators = blocks.Select((block, k) => IsReturn(block) ? new HashSet<int> { k } : new HashSet<int>(all)).ToArray();
-                for (bool changed = true; changed;)
-                {
-                    changed = false;
-                    for (int k = blocks.Count - 1; k >= 0; k--)
-                    {
-                        if (successors[k].Count == 0)
-                            continue;
-                        var next = new HashSet<int>(postDominators[successors[k][0]]);
-                        foreach (int successor in successors[k].Skip(1))
-                            next.IntersectWith(postDominators[successor]);
-                        next.Add(k);
-                        if (!next.SetEquals(postDominators[k]))
-                        {
-                            postDominators[k] = next;
-                            changed = true;
-                        }
-                    }
-                }
+                var successors = blocks.Select(block => block.Successors.Concat(HandlerBlocks(block, blocks)).Distinct().ToList()).ToList();
+                var predecessors = blocks.Select(_ => new List<int>()).ToList();
+                for (int k = 0; k < blocks.Count; k++)
+                    successors[k].ForEach(successor => predecessors[successor].Add(k));
+                var postDominators = new AbcDominatorTree(predecessors, Enumerable.Range(0, blocks.Count).Where(k => IsReturn(blocks[k])).ToList());
                 int entry = blocks.FindIndex(b => b.Start == 0);
-                foreach (int k in postDominators[entry])
+                var postDominatingEntry = new List<int>();
+                for (int k = entry; postDominators.IsReachable(entry) && k != -1; k = postDominators.ImmediateDominator(k))
+                    postDominatingEntry.Add(k);
+                foreach (int k in postDominators.IsReachable(entry) ? postDominatingEntry : Enumerable.Range(0, blocks.Count))
                     for (int index = blocks[k].Start; index < blocks[k].End; index++)
                         _straight.Add(index);
             }
@@ -396,54 +527,11 @@ namespace AssetConverter.Abc
 
             private bool IsReturn(Block block) => block.Successors.Count == 0 && code[block.End - 1].Opcode != AbcOpcodes.Throw;
 
-            /// <summary>The blocks that dominate each block: every path from a root (the entry or a handler) to it passes through them.</summary>
-            private static HashSet<int>[] Dominators(List<Block> blocks)
-            {
-                var all = Enumerable.Range(0, blocks.Count).ToHashSet();
-                var dominators = blocks.Select((block, k) => block.Initial is not null ? new HashSet<int> { k } : new HashSet<int>(all)).ToArray();
-                for (bool changed = true; changed;)
-                {
-                    changed = false;
-                    for (int k = 0; k < blocks.Count; k++)
-                    {
-                        if (blocks[k].Initial is not null || blocks[k].Predecessors.Count == 0)
-                            continue;
-                        var next = new HashSet<int>(dominators[blocks[k].Predecessors[0]]);
-                        foreach (int predecessor in blocks[k].Predecessors.Skip(1))
-                            next.IntersectWith(dominators[predecessor]);
-                        next.Add(k);
-                        if (!next.SetEquals(dominators[k]))
-                        {
-                            dominators[k] = next;
-                            changed = true;
-                        }
-                    }
-                }
-                return dominators;
-            }
-
             /// <summary>The blocks control can come back to: a value merged there may differ on every turn of the loop.</summary>
-            private static HashSet<int> BlocksInCycles(List<Block> blocks)
-            {
-                var inCycle = new HashSet<int>();
-                for (int k = 0; k < blocks.Count; k++)
-                {
-                    var seen = new HashSet<int>();
-                    var pending = new Stack<int>(blocks[k].Successors);
-                    while (pending.Count > 0)
-                    {
-                        int next = pending.Pop();
-                        if (next == k)
-                        {
-                            inCycle.Add(k);
-                            break;
-                        }
-                        if (seen.Add(next))
-                            blocks[next].Successors.ForEach(pending.Push);
-                    }
-                }
-                return inCycle;
-            }
+            private static HashSet<int> BlocksInCycles(List<Block> blocks) =>
+                AbcStronglyConnectedComponents.Of(blocks.Select(block => (IReadOnlyList<int>)block.Successors).ToList())
+                    .Where(component => component.Count > 1 || blocks[component[0]].Successors.Contains(component[0]))
+                    .SelectMany(component => component).ToHashSet();
 
             /// <summary>
             /// Propagates stacks to a fixed point. A block's entry is recomputed from the exits of all its predecessors each time one
@@ -451,10 +539,12 @@ namespace AssetConverter.Abc
             /// </summary>
             private void Solve(List<Block> blocks)
             {
-                var work = new Queue<int>(blocks.Select((b, k) => (b, k)).Where(p => p.b.Entry is not null).Select(p => p.k));
-                while (work.Count > 0)
+                int[] rank = ReversePostOrderRanks(blocks);
+                var work = new SortedSet<(int Rank, int Block)>(blocks.Select((b, k) => (b, k)).Where(p => p.b.Entry is not null).Select(p => (rank[p.k], p.k)));
+                while (work.Count > 0 || RefreshStaleJoins(blocks, rank, work))
                 {
-                    int current = work.Dequeue();
+                    int current = work.Min.Block;
+                    work.Remove(work.Min);
                     Block block = blocks[current];
                     if (++block.Visits > MaxVisitsPerBlock)
                         throw new AbcFormatException($"{where}: the operand stack does not settle at offset {code[block.Start].Offset}.");
@@ -466,13 +556,67 @@ namespace AssetConverter.Abc
                     {
                         Block next = blocks[successor];
                         ImmutableList<FlowValue> entry = Join(blocks, successor);
+                        if (next.Entry is not null && next.Visits > WidenAfterVisits)
+                            entry = [.. entry.Select((value, slot) => slot < next.Entry.Count && value.Equals(next.Entry[slot]) ? value : value.Widened())];
                         if (next.Entry is null || !entry.SequenceEqual(next.Entry))
                         {
                             next.Entry = entry;
-                            work.Enqueue(successor);
+                            work.Add((rank[successor], successor));
                         }
                     }
                 }
+            }
+
+            /// <summary>
+            /// A merge describes its value by the conditions on the way to it, which a block rewrites each time its own entry changes without its exit
+            /// having to change: once the stacks settle, every merge outside a loop is described again from the final conditions.
+            /// </summary>
+            private bool RefreshStaleJoins(List<Block> blocks, int[] rank, SortedSet<(int Rank, int Block)> work)
+            {
+                for (int k = 0; k < blocks.Count; k++)
+                {
+                    if (blocks[k].Entry is null || blocks[k].Predecessors.Count == 0 || _inCycle.Contains(k))
+                        continue;
+                    ImmutableList<FlowValue> entry = Join(blocks, k);
+                    if (entry.SequenceEqual(blocks[k].Entry!))
+                        continue;
+                    blocks[k].Entry = entry;
+                    work.Add((rank[k], k));
+                }
+                return work.Count > 0;
+            }
+
+            /// <summary>The position of each block in a reverse post-order from the roots: a block is solved after the blocks that lead to it (loops aside), and waiting copies of one block are one entry.</summary>
+            private static int[] ReversePostOrderRanks(List<Block> blocks)
+            {
+                var finished = new List<int>();
+                var seen = new bool[blocks.Count];
+                var pending = new Stack<(int Block, int Next)>();
+                foreach (int root in Enumerable.Range(0, blocks.Count).Where(k => blocks[k].Initial is not null && !seen[k]))
+                {
+                    seen[root] = true;
+                    pending.Push((root, 0));
+                    while (pending.Count > 0)
+                    {
+                        (int block, int next) = pending.Pop();
+                        if (next >= blocks[block].Successors.Count)
+                        {
+                            finished.Add(block);
+                            continue;
+                        }
+                        pending.Push((block, next + 1));
+                        int child = blocks[block].Successors[next];
+                        if (!seen[child])
+                        {
+                            seen[child] = true;
+                            pending.Push((child, 0));
+                        }
+                    }
+                }
+                var rank = new int[blocks.Count];
+                for (int i = 0; i < finished.Count; i++)
+                    rank[finished[^(i + 1)]] = i;
+                return rank;
             }
 
             /// <summary>The entry stack of a block: the stacks of every path into it that has been reached so far, merged slot by slot.</summary>
@@ -492,45 +636,102 @@ namespace AssetConverter.Abc
                     FlowValue merged = arriving[0].Stack[slot];
                     foreach ((_, ImmutableList<FlowValue> stack) in arriving.Skip(1))
                         merged = merged.Merge(stack[slot]);
-                    return merged.Description == Unknown && ConditionalDescription(blocks, at, arriving, slot) is var described && described != Unknown
-                        ? Redescribed(merged, described)
+                    FlowValue described = merged.Description == Unknown && ConditionalDescription(blocks, at, arriving, slot) is var text && text != Unknown
+                        ? Redescribed(merged, text)
                         : merged;
+                    return WithArms(described, at, arriving.Select(a => (a.Predecessor, a.Stack[slot])).ToList());
                 }).ToImmutableList();
             }
 
+            /// <summary>The paths that met in a value: each value that arrived with the edges it passed; none when the same value arrived on every path.</summary>
+            private static FlowValue WithArms(FlowValue merged, int at, List<(int? Predecessor, FlowValue Value)> arriving)
+            {
+                if (arriving.All(a => a.Value.Equals(arriving[0].Value)))
+                    return merged;
+                var arms = ImmutableList.CreateBuilder<Arm>();
+                foreach ((int? predecessor, FlowValue value) in arriving)
+                {
+                    (int, int) edge = (predecessor ?? -1, at);
+                    if (value.ArmsLost)
+                        return merged.WithArms(null, true);
+                    foreach (Arm arm in value.Arms ?? [new Arm(value, [])])
+                        arms.Add(arm with { Path = arm.Path.Add(edge) });
+                }
+                bool lost = arms.Count > MaxArms || arms.Any(arm => arm.Path.Count > MaxArmPath || arm.Path.Distinct().Count() != arm.Path.Count);
+                return lost ? merged.WithArms(null, true) : merged.WithArms(arms.ToImmutable(), false);
+            }
+
             private static FlowValue Redescribed(FlowValue value, string description) =>
-                new(value.Origins, value.MaybeOther, description, value.Literal, value.Folded, value.Parts);
+                new(value.Origins, value.MaybeOther, description, value.Literal, value.Folded, value.Parts, kind: AbcSiteValueKind.Computed);
 
             /// <summary>
-            /// The description of a value two paths give when they split at one conditional branch (a conditional expression, a short-circuit
-            /// <c>&amp;&amp;</c> or <c>||</c>): <c>(condition?valueWhenTrue:valueWhenFalse)</c>. Any other merge of differently described values,
-            /// and every merge inside a loop, cannot be described.
+            /// The description of a value two paths give when they split at a conditional branch (a conditional expression, a short-circuit
+            /// <c>&amp;&amp;</c> or <c>||</c>): the decisions from that branch down to the merge, as <c>(condition?valueWhenTrue:valueWhenFalse)</c>,
+            /// nested for every further branch on the way and left out where both outcomes are the same. A path that never reaches the
+            /// merge or leaves the region of the branch, a loop on the way, a merge in a loop, a register the text names that a block of the region
+            /// writes (the text would read it at another moment) or an arm that cannot be described makes the value undescribable; a condition that cannot be described stays in the text as a gap.
             /// </summary>
             private string ConditionalDescription(List<Block> blocks, int at, List<(int? Predecessor, ImmutableList<FlowValue> Stack)> arriving, int slot)
             {
-                if (_inCycle.Contains(at) || arriving.Count != 2 || arriving.Any(a => a.Predecessor is null || a.Stack[slot].Description.Contains(Unknown, StringComparison.Ordinal)))
+                int split = _dominators.ImmediateDominator(at);
+                if (split < 0 || _inCycle.Contains(at) || _inCycle.Contains(split) || arriving.Count != 2 || arriving.Any(a => a.Predecessor is null || a.Stack[slot].Description.Contains(Unknown, StringComparison.Ordinal)))
                     return Unknown;
-                int? split = _dominators[at].Where(d => d != at).Select(d => (int?)d).MaxBy(d => _dominators[d!.Value].Count);
-                if (split is not { } branch || !_conditions.TryGetValue(blocks[branch].End - 1, out var condition))
-                    return Unknown;
-                int fallthrough = blocks.FindIndex(b => b.Start == blocks[branch].End);
-                int taken = blocks[branch].Successors.FirstOrDefault(s => s != fallthrough, -1);
-                if (fallthrough < 0 || taken < 0)
+                var valueFrom = arriving.ToDictionary(a => a.Predecessor!.Value, a => a.Stack[slot].Description);
+                if (blocks[at].Predecessors.Distinct().Any(predecessor => !valueFrom.ContainsKey(predecessor)))
                     return Unknown;
 
-                bool? Taken(int predecessor) =>
-                    predecessor == branch ? (at == taken) != (at == fallthrough) ? at == taken : null
-                    : _dominators[predecessor].Contains(taken) != _dominators[predecessor].Contains(fallthrough) ? _dominators[predecessor].Contains(taken) : null;
+                var described = new Dictionary<int, string?>();
+                var inProgress = new HashSet<int>();
 
-                bool? firstTaken = Taken(arriving[0].Predecessor!.Value), secondTaken = Taken(arriving[1].Predecessor!.Value);
-                if (firstTaken is null || secondTaken is null || firstTaken == secondTaken)
-                    return Unknown;
-                string takenValue = arriving[firstTaken.Value ? 0 : 1].Stack[slot].Description;
-                string otherValue = arriving[firstTaken.Value ? 1 : 0].Stack[slot].Description;
-                return condition.TakenWhenTrue
-                    ? $"({condition.Condition}?{takenValue}:{otherValue})"
-                    : $"({condition.Condition}?{otherValue}:{takenValue})";
+                string? Edge(int from, int to) => to == at ? valueFrom[from] : Block(to);
+
+                string? Block(int node)
+                {
+                    if (described.TryGetValue(node, out string? known))
+                        return known;
+                    if (described.Count >= MaxDecisionBlocks || !inProgress.Add(node))
+                        return null;
+                    string? text = Decision(node);
+                    inProgress.Remove(node);
+                    return described[node] = text;
+                }
+
+                string? Decision(int node)
+                {
+                    List<int> successors = blocks[node].Successors.Distinct().ToList();
+                    if (successors.Count == 1)
+                        return Edge(node, successors[0]);
+                    int fallthrough = successors.FirstOrDefault(s => blocks[s].Start == blocks[node].End, -1);
+                    if (successors.Count != 2 || fallthrough < 0 || !_conditions.TryGetValue(blocks[node].End - 1, out BranchCondition? condition))
+                        return null;
+                    string? whenFallsThrough = Edge(node, fallthrough);
+                    string? whenTaken = Edge(node, successors.First(s => s != fallthrough));
+                    if (whenFallsThrough is null || whenTaken is null)
+                        return null;
+                    if (whenFallsThrough == whenTaken)
+                        return whenTaken;
+                    return condition.TakenWhenTrue
+                        ? $"({condition.Description}?{whenTaken}:{whenFallsThrough})"
+                        : $"({condition.Description}?{whenFallsThrough}:{whenTaken})";
+                }
+
+                string? description = Block(split);
+                return description is null || WritesRegisterNamedIn(description, described.Keys) ? Unknown : description;
             }
+
+            /// <summary>Whether a block writes a register the description names: the description would then read the register at another moment than the one it describes.</summary>
+            private bool WritesRegisterNamedIn(string description, IEnumerable<int> blocksOfRegion) =>
+                blocksOfRegion.SelectMany(RegistersWrittenIn).Distinct()
+                    .Any(register => System.Text.RegularExpressions.Regex.IsMatch(description, $@"\${register}(?!\d)"));
+
+            private IEnumerable<int> RegistersWrittenIn(int block) =>
+                Enumerable.Range(_blocks[block].Start, _blocks[block].End - _blocks[block].Start).SelectMany(index => code[index].Mnemonic switch
+                {
+                    "setlocal0" or "setlocal1" or "setlocal2" or "setlocal3" => [code[index].Mnemonic[^1] - '0'],
+                    "setlocal" or "inclocal" or "declocal" or "inclocal_i" or "declocal_i" or "kill" => [code[index].Operands[0]],
+                    "hasnext2" => [code[index].Operands[0], code[index].Operands[1]],
+                    _ => Array.Empty<int>(),
+                });
 
             private ImmutableList<FlowValue> Transfer(Block block, ImmutableList<FlowValue> entry)
             {
@@ -542,8 +743,8 @@ namespace AssetConverter.Abc
 
             private List<FlowValue> Pop(List<FlowValue> stack, int count, AbcInstruction instruction)
             {
-                if (count > stack.Count)
-                    throw new AbcFormatException($"{where}: {instruction.Mnemonic} at offset {instruction.Offset} takes {count} values from a stack of {stack.Count}.");
+                if (count > stack.Count - _localSlots)
+                    throw new AbcFormatException($"{where}: {instruction.Mnemonic} at offset {instruction.Offset} takes {count} values from a stack of {stack.Count - _localSlots}.");
                 var popped = stack.GetRange(stack.Count - count, count);
                 stack.RemoveRange(stack.Count - count, count);
                 return popped;
@@ -598,6 +799,41 @@ namespace AssetConverter.Abc
             private static string Prefix(FlowValue receiver) =>
                 receiver.Description is This or Scope ? "" : receiver.Description + ".";
 
+            private FlowValue ReadRegister(List<FlowValue> stack, int register) =>
+                register == 0
+                    ? FlowValue.Register(This, AbcSiteValueKind.This, stack[0])
+                    : FlowValue.Register($"${register}", register <= ParameterCount(abc, body, where) ? AbcSiteValueKind.Parameter : AbcSiteValueKind.Local, stack[register]);
+
+            private void WriteRegister(List<FlowValue> stack, int register, FlowValue value)
+            {
+                Use(value, $"${register}=");
+                stack[register] = value.Depth > MaxValueDepth ? value.Widened() : value;
+            }
+
+            private IEnumerable<FlowValue> EntryLocals() =>
+                Enumerable.Range(0, _localSlots).Select(register => register == 0 ? FlowValue.Described(This, AbcSiteValueKind.This)
+                    : register <= ParameterCount(abc, body, where) ? FlowValue.Described($"${register}", AbcSiteValueKind.Parameter)
+                    : FlowValue.Other);
+
+            private static int ParameterCount(AbcFile abc, AbcMethodBody body, string where) =>
+                body.Method >= 0 && body.Method < abc.Methods.Count
+                    ? abc.Methods[body.Method].ParameterCount
+                    : throw new AbcFormatException($"{where}: the body names method {body.Method}, but the file has {abc.Methods.Count}.");
+
+            /// <summary>The registers the method has: those it declares, its parameters and every one its instructions name.</summary>
+            private static int LocalSlots(AbcFile abc, AbcMethodBody body, IReadOnlyList<AbcInstruction> code)
+            {
+                int named = code.Select(instruction => instruction.Mnemonic switch
+                {
+                    "getlocal0" or "getlocal1" or "getlocal2" or "getlocal3" or "setlocal0" or "setlocal1" or "setlocal2" or "setlocal3" => instruction.Mnemonic[^1] - '0',
+                    "getlocal" or "setlocal" or "kill" or "inclocal" or "declocal" or "inclocal_i" or "declocal_i" => instruction.Operands[0],
+                    "hasnext2" => Math.Max(instruction.Operands[0], instruction.Operands[1]),
+                    _ => 0,
+                }).DefaultIfEmpty(0).Max();
+                int declared = body.Method >= 0 && body.Method < abc.Methods.Count ? abc.Methods[body.Method].ParameterCount + 1 : 1;
+                return Math.Max(Math.Max(body.LocalCount, declared), named + 1);
+            }
+
             private string SlotName(int slot)
             {
                 AbcTrait? trait = body.Traits.FirstOrDefault(t => t.SlotId == slot);
@@ -626,7 +862,7 @@ namespace AssetConverter.Abc
                         return;
                     case "pushdouble":
                         double number = PoolValue(abc.Doubles, operands[0], "double");
-                        stack.Add(double.IsFinite(number) ? Literal(offset, number, false) : FlowValue.Described(AbcValues.Describe(number)));
+                        stack.Add(double.IsFinite(number) ? Literal(offset, number, false) : FlowValue.Described(AbcValues.Describe(number), AbcSiteValueKind.Constant));
                         return;
                     case "pushstring":
                         stack.Add(Literal(offset, abc.String(operands[0]), false));
@@ -638,31 +874,39 @@ namespace AssetConverter.Abc
                         stack.Add(Literal(offset, false, false));
                         return;
                     case "pushnull":
-                        stack.Add(FlowValue.Described("null"));
+                        stack.Add(FlowValue.Described("null", AbcSiteValueKind.Constant));
                         return;
                     case "pushundefined":
-                        stack.Add(FlowValue.Described("undefined"));
+                        stack.Add(FlowValue.Described("undefined", AbcSiteValueKind.Constant));
                         return;
                     case "pushnan":
-                        stack.Add(FlowValue.Described("NaN"));
+                        stack.Add(FlowValue.Described("NaN", AbcSiteValueKind.Constant));
                         return;
                     case "pushnamespace":
-                        stack.Add(FlowValue.Described("namespace"));
+                        stack.Add(FlowValue.Described("namespace", AbcSiteValueKind.Constant));
                         return;
-                    case "getlocal0":
-                        stack.Add(FlowValue.Described(This));
-                        return;
-                    case "getlocal1" or "getlocal2" or "getlocal3":
-                        stack.Add(FlowValue.Described($"${mnemonic[^1]}"));
+                    case "getlocal0" or "getlocal1" or "getlocal2" or "getlocal3":
+                        stack.Add(ReadRegister(stack, mnemonic[^1] - '0'));
                         return;
                     case "getlocal":
-                        stack.Add(FlowValue.Described($"${operands[0]}"));
+                        stack.Add(ReadRegister(stack, operands[0]));
                         return;
                     case "setlocal0" or "setlocal1" or "setlocal2" or "setlocal3":
-                        Use(Pop(stack, 1, instruction)[0], $"${mnemonic[^1]}=");
+                        WriteRegister(stack, mnemonic[^1] - '0', Pop(stack, 1, instruction)[0]);
                         return;
                     case "setlocal":
-                        Use(Pop(stack, 1, instruction)[0], $"${operands[0]}=");
+                        WriteRegister(stack, operands[0], Pop(stack, 1, instruction)[0]);
+                        return;
+                    case "inclocal" or "declocal" or "inclocal_i" or "declocal_i":
+                        stack[operands[0]] = FlowValue.Described($"(${operands[0]}{(mnemonic.StartsWith("inc", StringComparison.Ordinal) ? "+" : "-")}1)", AbcSiteValueKind.Computed);
+                        return;
+                    case "kill":
+                        stack[operands[0]] = FlowValue.Other;
+                        return;
+                    case "hasnext2":
+                        stack[operands[0]] = FlowValue.Other;
+                        stack[operands[1]] = FlowValue.Other;
+                        stack.Add(FlowValue.Other);
                         return;
                     case "dup":
                         {
@@ -692,7 +936,7 @@ namespace AssetConverter.Abc
                         return;
                     case "getlex":
                         stack.Add(GlobalValues.Contains(abc.LocalName(operands[0])) && QualifiedReference(operands[0]) == abc.LocalName(operands[0])
-                            ? FlowValue.Described(abc.LocalName(operands[0]))
+                            ? FlowValue.Described(abc.LocalName(operands[0]), AbcSiteValueKind.Constant)
                             : FlowValue.Referenced(abc.LocalName(operands[0]), QualifiedReference(operands[0]), NamesClass(operands[0])));
                         return;
                     case "getproperty":
@@ -703,10 +947,10 @@ namespace AssetConverter.Abc
                             runtime.ForEach(v => Use(v, $"{values[0].Description}[]"));
                             string member = Name(operands[0], runtime);
                             string description = name.HasRuntimeName ? values[0].Description + member : Prefix(values[0]) + member;
-                            stack.Add(name.HasRuntimeName ? FlowValue.Described(description)
+                            stack.Add(name.HasRuntimeName ? FlowValue.Described(description, AbcSiteValueKind.Property)
                                 : values[0].Reference is { } owner ? FlowValue.StaticMember(description, instruction.Offset, $"{owner}.{member}", values[0].ReferencedClass is not null)
                                 : values[0].Description is This or Scope ? FlowValue.OwnProperty(member)
-                                : FlowValue.Described(description));
+                                : FlowValue.Described(description, AbcSiteValueKind.Property));
                             return;
                         }
                     case "getsuper":
@@ -714,7 +958,7 @@ namespace AssetConverter.Abc
                             AbcMultiname name = abc.Multiname(operands[0]);
                             var values = Pop(stack, 1 + name.RuntimeOperands, instruction);
                             values.Skip(1).ToList().ForEach(v => Use(v, "super[]"));
-                            stack.Add(FlowValue.Described("super." + Name(operands[0], values.Skip(1).ToList())));
+                            stack.Add(FlowValue.Described("super." + Name(operands[0], values.Skip(1).ToList()), AbcSiteValueKind.Property));
                             return;
                         }
                     case "setproperty" or "initproperty" or "setsuper":
@@ -745,7 +989,7 @@ namespace AssetConverter.Abc
                     case "getslot":
                         {
                             FlowValue receiver = Pop(stack, 1, instruction)[0];
-                            stack.Add(FlowValue.Described(Prefix(receiver) + SlotName(operands[0])));
+                            stack.Add(FlowValue.Described(Prefix(receiver) + SlotName(operands[0]), AbcSiteValueKind.Property));
                             return;
                         }
                     case "setslot":
@@ -755,7 +999,7 @@ namespace AssetConverter.Abc
                             return;
                         }
                     case "getglobalslot":
-                        stack.Add(FlowValue.Described($"global.slot{operands[0]}"));
+                        stack.Add(FlowValue.Described($"global.slot{operands[0]}", AbcSiteValueKind.Property));
                         return;
                     case "setglobalslot":
                         Use(Pop(stack, 1, instruction)[0], $"global.slot{operands[0]}=");
@@ -776,6 +1020,7 @@ namespace AssetConverter.Abc
                             var arguments = values.Skip(1 + name.RuntimeOperands).ToList();
                             for (int a = 0; a < arguments.Count; a++)
                                 UseArgument(arguments[a], $"{callee}({a})", index);
+                            RecordCall(index, callee, arguments);
                             if (!mnemonic.StartsWith("callsuper", StringComparison.Ordinal) && mnemonic != "constructprop" && !name.HasRuntimeName
                                 && receiver.Description is This or Scope)
                                 RecordOwnCall(member, arguments, index);
@@ -790,6 +1035,7 @@ namespace AssetConverter.Abc
                             Use(values[1], $"<call receiver>");
                             for (int a = 2; a < values.Count; a++)
                                 UseArgument(values[a], $"{callee}({a - 2})", index);
+                            RecordCall(index, callee, values.Skip(2).ToList());
                             stack.Add(Called(callee));
                             return;
                         }
@@ -799,6 +1045,8 @@ namespace AssetConverter.Abc
                             string callee = (mnemonic == "construct" ? "new " : "") + values[0].Description;
                             for (int a = 1; a < values.Count; a++)
                                 UseArgument(values[a], $"{callee}({a - 1})", mnemonic == "construct" ? index : null);
+                            if (mnemonic == "construct")
+                                RecordCall(index, callee, values.Skip(1).ToList());
                             FlowValue constructed = Called(callee);
                             stack.Add(constructed.Description == VectorLiteral ? FlowValue.Composite(VectorLiteral, []) : constructed);
                             return;
@@ -808,6 +1056,7 @@ namespace AssetConverter.Abc
                             var values = Pop(stack, 1 + operands[0], instruction);
                             for (int a = 1; a < values.Count; a++)
                                 UseArgument(values[a], $"super({a - 1})", index);
+                            RecordCall(index, "super", values.Skip(1).ToList());
                             return;
                         }
                     case "callmethod" or "callstatic":
@@ -816,6 +1065,7 @@ namespace AssetConverter.Abc
                             string callee = $"{mnemonic}{operands[0]}";
                             for (int a = 1; a < values.Count; a++)
                                 UseArgument(values[a], $"{callee}({a - 1})", index);
+                            RecordCall(index, callee, values.Skip(1).ToList());
                             stack.Add(Called(callee));
                             return;
                         }
@@ -845,7 +1095,7 @@ namespace AssetConverter.Abc
                             return;
                         }
                     case "newfunction":
-                        stack.Add(FlowValue.Described("function"));
+                        stack.Add(FlowValue.Described("function", AbcSiteValueKind.Constant));
                         return;
                     case "newclass":
                         Use(Pop(stack, 1, instruction)[0], "<newclass>");
@@ -864,7 +1114,7 @@ namespace AssetConverter.Abc
                         {
                             FlowValue tested = Pop(stack, 1, instruction)[0];
                             Use(tested, "if");
-                            _conditions[index] = (tested.Description, mnemonic == "iftrue");
+                            _conditions[index] = new BranchCondition(tested.Description, new AbcCondition(AbcCondition.Truthy, Operand(tested), null), mnemonic == "iftrue");
                             return;
                         }
                     case "lookupswitch":
@@ -879,7 +1129,8 @@ namespace AssetConverter.Abc
                 {
                     var pair = Pop(stack, 2, instruction);
                     UseOperands(pair, comparison);
-                    _conditions[index] = ($"({pair[0].Description}{comparison}{pair[1].Description})", !BranchesWhenFalse.Contains(mnemonic));
+                    _conditions[index] = new BranchCondition($"({pair[0].Description}{comparison}{pair[1].Description})",
+                        new AbcCondition(comparison, Operand(pair[0]), Operand(pair[1])), !BranchesWhenFalse.Contains(mnemonic));
                     return;
                 }
                 if (BinaryOperators.TryGetValue(mnemonic, out string? symbol))
@@ -891,14 +1142,14 @@ namespace AssetConverter.Abc
                         return;
                     }
                     UseOperands(pair, symbol);
-                    stack.Add(FlowValue.Described($"({pair[0].Description}{symbol}{pair[1].Description})"));
+                    stack.Add(FlowValue.Described($"({pair[0].Description}{symbol}{pair[1].Description})", AbcSiteValueKind.Computed));
                     return;
                 }
                 if (KeywordOperators.TryGetValue(mnemonic, out string? keyword))
                 {
                     var pair = Pop(stack, 2, instruction);
                     UseOperands(pair, keyword);
-                    stack.Add(FlowValue.Described($"({pair[0].Description}{keyword}{pair[1].Description})"));
+                    stack.Add(FlowValue.Described($"({pair[0].Description}{keyword}{pair[1].Description})", AbcSiteValueKind.Computed));
                     return;
                 }
                 if (UnaryOperators.TryGetValue(mnemonic, out string? format))
@@ -910,14 +1161,14 @@ namespace AssetConverter.Abc
                         return;
                     }
                     Use(operand, $"<{mnemonic}>");
-                    stack.Add(FlowValue.Described(string.Format(System.Globalization.CultureInfo.InvariantCulture, format, operand.Description)));
+                    stack.Add(FlowValue.Described(string.Format(System.Globalization.CultureInfo.InvariantCulture, format, operand.Description), AbcSiteValueKind.Computed));
                     return;
                 }
                 if (mnemonic == "istype")
                 {
                     FlowValue operand = Pop(stack, 1, instruction)[0];
                     Use(operand, "<istype>");
-                    stack.Add(FlowValue.Described($"({operand.Description} is {abc.LocalName(operands[0])})"));
+                    stack.Add(FlowValue.Described($"({operand.Description} is {abc.LocalName(operands[0])})", AbcSiteValueKind.Computed));
                     return;
                 }
                 if (mnemonic.StartsWith("convert_", StringComparison.Ordinal) || mnemonic.StartsWith("coerce", StringComparison.Ordinal) || mnemonic == "astype")
@@ -941,13 +1192,13 @@ namespace AssetConverter.Abc
                 if (operand.Literal is null && operand.Origins.All(o => AbcValues.Convert(mnemonic, type, _originValues[o]) is { } c && Unchanged(c, _originValues[o])))
                     return operand;
                 Use(operand, $"<{mnemonic}>");
-                return FlowValue.Described($"{type ?? ConversionNames.GetValueOrDefault(mnemonic, mnemonic)}({operand.Description})");
+                return FlowValue.Described($"{type ?? ConversionNames.GetValueOrDefault(mnemonic, mnemonic)}({operand.Description})", AbcSiteValueKind.Computed);
             }
 
             private static bool Unchanged(object converted, object value) => converted.GetType() == value.GetType() && Equals(converted, value);
 
             /// <summary>The result of a call, described by its callee alone so the key does not carry the argument values.</summary>
-            private static FlowValue Called(string callee) => FlowValue.Described(callee + "()");
+            private static FlowValue Called(string callee) => FlowValue.Described(callee + "()", AbcSiteValueKind.CallResult);
 
             private void UseOperands(List<FlowValue> pair, string symbol)
             {
@@ -974,7 +1225,7 @@ namespace AssetConverter.Abc
                     return;
                 FlowValue filled = index.Literal is int next && next == parts.Length && element.Lookup is not null
                     ? FlowValue.Composite(VectorLiteral, parts.Add(($"[{next}]", element)))
-                    : FlowValue.Described(VectorLiteral);
+                    : FlowValue.Described(VectorLiteral, AbcSiteValueKind.Computed);
                 for (int i = 0; i < stack.Count; i++)
                     if (ReferenceEquals(stack[i], vector))
                         stack[i] = filled;
@@ -1010,6 +1261,12 @@ namespace AssetConverter.Abc
                     ? abc.QualifiedName(multiname)
                     : abc.LocalName(multiname);
 
+            private void RecordCall(int index, string callee, List<FlowValue> arguments)
+            {
+                if (_recording && arguments.Count > 0)
+                    _calls.Add((index, callee, arguments));
+            }
+
             private void RecordOwnCall(string method, List<FlowValue> arguments, int index)
             {
                 if (!_recording)
@@ -1022,10 +1279,9 @@ namespace AssetConverter.Abc
             {
                 (int pops, int pushes) = instruction.Mnemonic switch
                 {
-                    "nop" or "bkpt" or "label" or "kill" or "dxns" or "debug" or "debugline" or "debugfile" or "bkptline" or "timestamp"
-                        or "jump" or "returnvoid" or "popscope" or "inclocal" or "declocal" or "inclocal_i" or "declocal_i" => (0, 0),
+                    "nop" or "bkpt" or "label" or "dxns" or "debug" or "debugline" or "debugfile" or "bkptline" or "timestamp"
+                        or "jump" or "returnvoid" or "popscope" => (0, 0),
                     "dxnslate" => (1, 0),
-                    "hasnext2" => (0, 1),
                     "nextname" or "nextvalue" or "hasnext" => (2, 1),
                     "getdescendants" => (1 + abc.Multiname(instruction.Operands[0]).RuntimeOperands, 1),
                     "li8" or "li16" or "li32" or "lf32" or "lf64" or "sxi1" or "sxi8" or "sxi16" or "esc_xelem" or "esc_xattr" or "checkfilter" => (1, 1),
