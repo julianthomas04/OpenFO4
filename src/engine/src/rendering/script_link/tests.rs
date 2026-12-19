@@ -2992,6 +2992,17 @@ fn run_the_vault_exit_trigger() -> VaultExitRun {
     let middle = (mins + maxs) / 2.0;
     let player = player_standing_at(glam::Vec3::new(middle.x, mins.y, middle.z));
     assert!(!link.sim.quest_is_stage_done(&quest, 10).unwrap());
+    assert!(
+        link.vm
+            .as_ref()
+            .unwrap()
+            .handles_event(&super::identity(RESPEC_TRIGGER), "OnTriggerEnter"),
+        "{RESPEC_TRIGGER} has no vaultExitElevatorSCRIPT instance, so it is not a known reference"
+    );
+    assert!(
+        link.link.world.is_enabled(RESPEC_TRIGGER),
+        "{RESPEC_TRIGGER} is disabled before the trigger, so its being disabled afterwards proves nothing"
+    );
 
     let errors_before_the_trigger = script_errors(&link);
     link.detect_triggers(&player);
@@ -3003,6 +3014,10 @@ fn run_the_vault_exit_trigger() -> VaultExitRun {
         }
     }
     actions.extend(run_until_idle(&mut link));
+    assert!(
+        link.sim.quest_is_stage_done(&quest, 10).unwrap(),
+        "the trigger did not take the quest to stage 10: nothing of the route ran"
+    );
     VaultExitRun {
         link,
         quest,
@@ -3040,15 +3055,6 @@ fn real_install_the_vault_exit_trigger_has_its_outcomes() {
         actions,
         ..
     } = run_the_vault_exit_trigger();
-
-    let elevator = super::identity(RESPEC_TRIGGER);
-    assert!(
-        link.vm
-            .as_ref()
-            .unwrap()
-            .handles_event(&elevator, "OnTriggerEnter"),
-        "{RESPEC_TRIGGER} has no vaultExitElevatorSCRIPT instance"
-    );
 
     let told: Vec<ControlSet> = actions
         .iter()
@@ -5366,6 +5372,7 @@ mod quest_read_ahead {
             &mut link.sim,
         );
         assert!(!pending, "the new game did not begin");
+        let executed_before = link.stats().unwrap().instructions_executed;
 
         let steps = (NEW_GAME_SCRIPT_SECONDS / NEW_GAME_FRAME_SECONDS) as u32;
         for step in 0..steps {
@@ -5386,6 +5393,12 @@ mod quest_read_ahead {
         }
 
         let stats = link.stats().unwrap();
+        assert!(
+            stats.instances > 0 && stats.instructions_executed > executed_before,
+            "no quest script ran after the new game began ({} instances, {} instructions), so the absence of a fade proves nothing",
+            stats.instances,
+            stats.instructions_executed - executed_before
+        );
         println!(
             "{} actions in {NEW_GAME_SCRIPT_SECONDS} s of script time, {} errors",
             actions.len(),
