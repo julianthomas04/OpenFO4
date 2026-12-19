@@ -227,7 +227,7 @@ namespace AssetConverter.ShaderTranslation.Wgsl
             var res = SourceOfType(ins, OperandType.Resource);
             var (info, tex) = TextureOf(res);
             if (_program.Stage != ShaderStage.Pixel)
-                throw new WgslUnsupportedException($"{_name}: lod needs screen-space derivatives and is only supported in pixel shaders.");
+                throw Unsupported("lod outside pixel shaders (it needs screen-space derivatives)");
             if (info.Dimension != ResourceDimension.Texture2D)
                 throw Unsupported($"lod on {info.Dimension}");
             Line("// Stand-in L2: lod emulated from the screen-space derivatives of the coordinate in texels.");

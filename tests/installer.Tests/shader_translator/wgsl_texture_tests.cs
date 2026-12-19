@@ -292,7 +292,7 @@ namespace InstallerTests.ShaderTranslation
 
             var ex = Assert.Throws<WgslUnsupportedException>(() => Body(LodOf(vertex)));
 
-            Assert.Contains("only supported in pixel shaders", ex.Message);
+            Assert.Contains("lod outside pixel shaders", ex.Message);
         }
     }
 }
