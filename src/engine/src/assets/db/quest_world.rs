@@ -300,7 +300,9 @@ fn load_names(conn: &Connection) -> anyhow::Result<HashMap<String, String>> {
         .collect())
 }
 
-fn load_form_keywords(conn: &Connection) -> anyhow::Result<Option<HashMap<String, Vec<String>>>> {
+pub(super) fn load_form_keywords(
+    conn: &Connection,
+) -> anyhow::Result<Option<HashMap<String, Vec<String>>>> {
     let present: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'form_keywords')",
         [],

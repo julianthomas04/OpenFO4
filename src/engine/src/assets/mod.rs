@@ -1,6 +1,7 @@
 pub mod container_catalog;
 pub mod db;
 pub mod first_person_outfit;
+pub mod furniture_catalog;
 pub mod handle;
 pub mod ini;
 pub mod layout;
