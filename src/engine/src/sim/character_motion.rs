@@ -11,6 +11,7 @@ use rapier3d::parry::query::details::ShapeCastOptions;
 use rapier3d::prelude::*;
 
 use super::mirror::static_scene_query_filter;
+use super::mover_scene::MoverScene;
 use super::physics::PhysicsContext;
 
 /// Gravity while rising, 9.8 m/s² at 1 unit ≈ 14.3 cm.
@@ -241,21 +242,16 @@ pub(super) struct Movement {
     pub npc_body_hits: Vec<ColliderHandle>,
 }
 
-/// A static point the capsule rests on.
-struct StaticFooting {
-    height: f32,
+/// A point the capsule rests on.
+pub(super) struct StaticFooting {
+    pub(super) height: f32,
     /// How far the capsule moves down before it touches the point.
-    gap: f32,
+    pub(super) gap: f32,
     /// Whether the point touches the rounded bottom no steeper than the controller climbs, so the
     /// capsule stands on it rather than grazing it at the side.
-    walkable: bool,
-}
-
-/// Queries over the static scene the character controller collides with.
-fn static_scene(physics: &PhysicsContext, sees_npc_bodies: bool) -> QueryPipeline<'_> {
-    physics
-        .world
-        .query_pipeline_with_filter(static_scene_query_filter(sees_npc_bodies))
+    pub(super) walkable: bool,
+    /// The collider the point belongs to.
+    pub(super) collider: ColliderHandle,
 }
 
 impl CharacterMotion {
@@ -330,7 +326,7 @@ impl CharacterMotion {
     /// grounded, at the soles while airborne. A fall, a spawn over the void or a support that
     /// vanished underfoot so cannot leave it above the character, and a grounded tick on nothing
     /// walkable has already lowered it to the soles.
-    fn step_reference(&self, grounded: bool, footing_height: f32, soles: f32) -> f32 {
+    pub(super) fn step_reference(&self, grounded: bool, footing_height: f32, soles: f32) -> f32 {
         let highest_footing = if grounded {
             soles
                 + self.limits.offset
@@ -356,6 +352,35 @@ impl CharacterMotion {
         grounded: bool,
         footing_height: f32,
     ) -> Movement {
+        let scene = MoverScene::library(physics, self.sees_npc_bodies);
+        self.move_within_step_limit_on(&scene, start, desired, dt, grounded, footing_height)
+    }
+
+    /// The scene of a character that stands on `support`, if it does: the library carries one
+    /// that stands on nothing kinematic, and nothing but the caller's lift carries the other.
+    /// `no_bodies` is an empty body set the caller holds on its stack.
+    pub(super) fn scene<'a>(
+        &self,
+        physics: &'a PhysicsContext,
+        support: Option<RigidBodyHandle>,
+        no_bodies: &'a RigidBodySet,
+    ) -> MoverScene<'a> {
+        match support {
+            Some(support) => MoverScene::carried(physics, self.sees_npc_bodies, no_bodies, support),
+            None => MoverScene::library(physics, self.sees_npc_bodies),
+        }
+    }
+
+    /// [`Self::move_within_step_limit`] through `scene`.
+    pub(super) fn move_within_step_limit_on(
+        &self,
+        scene: &MoverScene,
+        start: Vec3,
+        desired: Vec3,
+        dt: f32,
+        grounded: bool,
+        footing_height: f32,
+    ) -> Movement {
         let soles = self.soles_below(start).y;
         let reference = self.step_reference(grounded, footing_height, soles);
         let soles_sag = (reference - soles).max(0.0);
@@ -366,13 +391,13 @@ impl CharacterMotion {
             }),
             ..self.controller
         };
-        let movement = self.move_capsule(&controller, physics, start, desired, dt);
+        let movement = self.move_capsule(&controller, scene, start, desired, dt);
         if movement.effective.translation.y <= desired.y {
             return movement;
         }
         let end = start + movement.effective.translation;
         let within_limit = self
-            .static_footing(physics, end, self.soles_below(end).y)
+            .static_footing(scene.physics(), end, self.soles_below(end).y)
             .is_some_and(|footing| footing.height - reference <= self.limits.step_up);
         if within_limit {
             return movement;
@@ -381,31 +406,45 @@ impl CharacterMotion {
             autostep: None,
             ..self.controller
         };
-        self.move_capsule(&without_autostep, physics, start, desired, dt)
+        self.move_capsule(&without_autostep, scene, start, desired, dt)
     }
 
-    /// One collide-and-slide of the capsule from `start` over the static scene.
+    /// The collide-and-slide of `delta` through `scene` without autostep and without the glue
+    /// back onto the ground: how far the capsule goes before something stops it.
+    pub(super) fn sweep(&self, scene: &MoverScene, start: Vec3, delta: Vec3, dt: f32) -> Movement {
+        let free = KinematicCharacterController {
+            autostep: None,
+            snap_to_ground: None,
+            ..self.controller
+        };
+        self.move_capsule(&free, scene, start, delta, dt)
+    }
+
+    /// One collide-and-slide of the capsule from `start` through `scene`. Every move of a
+    /// character goes through here.
     fn move_capsule(
         &self,
         controller: &KinematicCharacterController,
-        physics: &PhysicsContext,
+        scene: &MoverScene,
         start: Vec3,
         desired: Vec3,
         dt: f32,
     ) -> Movement {
         let mut npc_body_hits = Vec::new();
-        let effective = controller.move_shape(
-            dt,
-            &static_scene(physics, self.sees_npc_bodies),
-            &self.capsule,
-            &self.pose(start),
-            desired,
-            |collision| {
-                if physics.is_npc_body_collider(collision.handle) {
-                    npc_body_hits.push(collision.handle);
-                }
-            },
-        );
+        let effective = scene.queries(|queries| {
+            controller.move_shape(
+                dt,
+                queries,
+                &self.capsule,
+                &self.pose(start),
+                desired,
+                |collision| {
+                    if scene.physics().is_npc_body_collider(collision.handle) {
+                        npc_body_hits.push(collision.handle);
+                    }
+                },
+            )
+        });
         Movement {
             effective,
             npc_body_hits,
@@ -422,17 +461,19 @@ impl CharacterMotion {
     /// check keeps cliff faces from grabbing the capsule at ledge lips. Taller drops — real
     /// ledges — still fall naturally.
     pub(super) fn ground_stick_drop(&self, physics: &PhysicsContext, center: Vec3) -> Option<f32> {
-        let (_, hit) = static_scene(physics, false).cast_shape(
-            &self.pose(center),
-            -Vec3::Y,
-            &self.capsule,
-            ShapeCastOptions {
-                target_distance: self.limits.offset,
-                stop_at_penetration: false,
-                max_time_of_impact: self.limits.ground_stick_reach,
-                compute_impact_geometry_on_penetration: true,
-            },
-        )?;
+        let (_, hit) = MoverScene::library(physics, false).queries(|queries| {
+            queries.cast_shape(
+                &self.pose(center),
+                -Vec3::Y,
+                &self.capsule,
+                ShapeCastOptions {
+                    target_distance: self.limits.offset,
+                    stop_at_penetration: false,
+                    max_time_of_impact: self.limits.ground_stick_reach,
+                    compute_impact_geometry_on_penetration: true,
+                },
+            )
+        })?;
         (hit.normal1.y >= self.limits.max_slope_climb.cos()).then_some(hit.time_of_impact)
     }
 
@@ -467,17 +508,47 @@ impl CharacterMotion {
     /// controller gap of the soles. The rounded bottom rests on an edge itself while the
     /// controller's autostep has only partly lifted it onto a step, so this is the top of whatever it
     /// climbed; a capsule held up only at its side rests on nothing.
-    fn static_footing(
+    pub(super) fn static_footing(
         &self,
         physics: &PhysicsContext,
         center: Vec3,
         soles: f32,
     ) -> Option<StaticFooting> {
+        MoverScene::library(physics, false)
+            .queries(|queries| self.footing_in(queries, center, soles, 2.0 * self.limits.offset))
+    }
+
+    /// The point of the body `body` the capsule centred at `center` rests on, when the capsule
+    /// floats no more than the snap length above it: how far a character that stands on a body
+    /// stays on it. The other colliders of the scene are not looked at.
+    pub(super) fn footing_on_body(
+        &self,
+        physics: &PhysicsContext,
+        center: Vec3,
+        soles: f32,
+        body: RigidBodyHandle,
+    ) -> Option<StaticFooting> {
+        let is_on_body = |_: ColliderHandle, collider: &Collider| collider.parent() == Some(body);
+        let mut filter = static_scene_query_filter(false);
+        filter.predicate = Some(&is_on_body);
+        let queries = physics.world.query_pipeline_with_filter(filter);
+        self.footing_in(&queries, center, soles, self.limits.snap_len)
+    }
+
+    /// [`Self::static_footing`] over `queries`, for a capsule that floats up to `reach` above the
+    /// point.
+    fn footing_in(
+        &self,
+        queries: &QueryPipeline,
+        center: Vec3,
+        soles: f32,
+        reach: f32,
+    ) -> Option<StaticFooting> {
         let offset = self.limits.offset;
         // A point touching the rounded bottom below its rim more than this far down lies below the
         // soles less the gap.
-        let deepest_footing = self.capsule.radius + offset;
-        let (_, hit) = static_scene(physics, false).cast_shape(
+        let deepest_footing = (self.capsule.radius + offset).max(reach);
+        let (collider, hit) = queries.cast_shape(
             &self.pose(center),
             -Vec3::Y,
             &self.capsule,
@@ -492,10 +563,12 @@ impl CharacterMotion {
         let contact_above_center = hit.witness2.y;
         let below_the_rim = self.shape.lower_end().y - contact_above_center;
         let height = center.y - hit.time_of_impact + contact_above_center;
-        (below_the_rim > offset && height >= soles - offset).then_some(StaticFooting {
+        let lowest_footing = soles - offset - (reach - 2.0 * offset);
+        (below_the_rim > offset && height >= lowest_footing).then_some(StaticFooting {
             height,
             gap: hit.time_of_impact,
             walkable: below_the_rim >= self.capsule.radius * self.limits.max_slope_climb.cos(),
+            collider,
         })
     }
 

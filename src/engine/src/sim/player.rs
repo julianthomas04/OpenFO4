@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
-use rapier3d::prelude::ColliderHandle;
+use rapier3d::prelude::{ColliderHandle, RigidBodySet};
 
 use super::character_motion::{
     CharacterMotion, CharacterShape, Footing, GRAVITY, MotionLimits, center_above_feet,
@@ -21,6 +21,8 @@ use super::character_motion::{
 use super::character_motion::{GRAVITY_FALL, MAX_FALL_SPEED};
 use super::commands::PlayerInput;
 use super::dynamic_contact::{self, Character};
+use super::kinematic_carry::{KinematicSupport, Lift, find_support, support_carry, swept_lift};
+use super::mover_scene::ZERO_DESIRED;
 use super::physics::PhysicsContext;
 use super::player_movement::{PlayerMovement, Stride};
 use super::world_to_grid;
@@ -153,8 +155,8 @@ const OFFSET: f32 = 0.05;
 pub const CENTER_ABOVE_FEET: f32 = center_above_feet(HEIGHT, OFFSET);
 /// Height of the capsule top above the soles.
 pub(super) const TOP_ABOVE_FEET: f32 = HEIGHT + OFFSET;
-/// How far below the capsule a dynamic body still counts as ground.
-const SNAP_REACH: f32 = OFFSET + 0.05;
+/// How far below the capsule a dynamic or a kinematic body still counts as ground.
+pub(super) const SNAP_REACH: f32 = OFFSET + 0.05;
 /// Highest collision top above the soles the player is lifted onto: original game 2026-11-15,
 /// always lifted at 31.0 game units, never at 32.0; the middle.
 const MAX_STEP_UP: f32 = 3.15;
@@ -232,6 +234,10 @@ pub(crate) struct PlayerState {
     pub horizontal_vel: Vec2,
     /// Vertical velocity, ground contact and what the player stands on.
     pub(super) footing: Footing,
+    /// The kinematic body the player stands on, which lifts it with its own motion. Changed only
+    /// through [`PlayerState::set_support`] and [`PlayerState::clear_support`], which keep the
+    /// physics world's watch on the body in line with it.
+    pub(super) support: Option<KinematicSupport>,
     pub crouching: bool,
     /// The last `step_player` launched a jump.
     pub launched: bool,
@@ -265,6 +271,7 @@ impl PlayerState {
             prev_pos: Vec3::ZERO,
             horizontal_vel: Vec2::ZERO,
             footing: Footing::airborne(),
+            support: None,
             crouching: false,
             launched: false,
             prev_float_above_rest: 0.0,
@@ -347,11 +354,104 @@ impl PlayerState {
 
     /// Where the eye will be after a fixed step of `dt` if the player keeps moving: the last
     /// step's horizontal travel, which a wall already cut short, and the vertical velocity, which
-    /// stays zero on the ground so contact jitter is not echoed. The physics step runs before
-    /// the player step, so what follows the eye in it aims here rather than one step behind.
+    /// stays zero on the ground so contact jitter is not echoed. A player that rides a body
+    /// travelled with it, so its whole last travel counts. The physics step runs before the
+    /// player step, so what follows the eye in it aims here rather than one step behind.
     pub(super) fn eye_after_next_step(&self, dt: f32) -> Vec3 {
         let travelled = self.pos - self.prev_pos;
-        self.eye() + Vec3::new(travelled.x, self.footing.vertical_vel * dt, travelled.z)
+        let rise = if self.support.is_some() {
+            travelled.y
+        } else {
+            self.footing.vertical_vel * dt
+        };
+        self.eye() + Vec3::new(travelled.x, rise, travelled.z)
+    }
+
+    /// Stands the player on `support` from now on.
+    fn set_support(&mut self, physics: &mut PhysicsContext, support: KinematicSupport) {
+        self.support = Some(support);
+        physics.watch_kinematic_body(Some(support.body));
+    }
+
+    /// Takes the player off whatever kinematic body it stood on. Every way the support can end
+    /// goes through here, so the body's motion is not watched for a player that is not on it.
+    fn clear_support(&mut self, physics: &mut PhysicsContext) {
+        self.support = None;
+        physics.watch_kinematic_body(None);
+    }
+
+    /// Carries the player with the body it stands on across the physics step that just ran. A
+    /// support that has left the world is cleared.
+    fn lift_with_support(&mut self, physics: &mut PhysicsContext, dt: f32) -> Lift {
+        let Some(support) = self.support else {
+            return Lift::none();
+        };
+        if !physics.is_kinematic_body(support.body) {
+            self.clear_support(physics);
+            return Lift::none();
+        }
+        let delta = support_carry(physics, support, soles_below(self.pos)).unwrap_or(Vec3::ZERO);
+        let no_bodies = RigidBodySet::new();
+        let lifting = self
+            .motion
+            .scene(physics, Some(support.body), &no_bodies)
+            .without_support();
+        swept_lift(&self.motion, &lifting, self.pos, delta, dt)
+    }
+
+    /// How far `support` pushes the capsule out of it: a deck that rose into the soles between two
+    /// steps leaves the walking step, which does not depenetrate, inside it.
+    fn pushed_out_of(&self, physics: &PhysicsContext, support: KinematicSupport, dt: f32) -> Vec3 {
+        let no_bodies = RigidBodySet::new();
+        let scene = self.motion.scene(physics, Some(support.body), &no_bodies);
+        self.motion
+            .sweep(&scene, self.pos, Vec3::ZERO, dt)
+            .effective
+            .translation
+    }
+
+    /// Settles which kinematic body the player stands on after its step: it stays on its support
+    /// while it floats no more than the snap length above it, takes a body it came within reach
+    /// of, and stands on none otherwise. A lift that was blocked ends the support: the body now
+    /// overlaps the player and no longer carries it.
+    fn track_support(
+        &mut self,
+        physics: &mut PhysicsContext,
+        step_reference: f32,
+        blocked: bool,
+        dt: f32,
+    ) {
+        let footing = find_support(
+            &self.motion,
+            physics,
+            self.support,
+            self.pos,
+            step_reference,
+            SNAP_REACH,
+        )
+        .filter(|_| !blocked);
+        let footing = match footing {
+            Some(found) if self.support.map(|held| held.body) != Some(found.support.body) => {
+                self.pos += self.pushed_out_of(physics, found.support, dt);
+                find_support(
+                    &self.motion,
+                    physics,
+                    Some(found.support),
+                    self.pos,
+                    step_reference,
+                    SNAP_REACH,
+                )
+            }
+            held_or_none => held_or_none,
+        };
+        match footing {
+            Some(footing) => {
+                self.pos.y -= footing.drop;
+                self.footing.grounded = true;
+                self.set_support(physics, footing.support);
+            }
+            None => self.clear_support(physics),
+        }
     }
 
     /// Current/max hit points, for the HUD HP bar.
@@ -406,6 +506,7 @@ pub(crate) fn step_player(
     // 1. Pending spawn/teleport: wait for the destination cell's collision,
     // then place the capsule per the request's intent.
     if let Some(PendingSpawn { pos: p, snap }) = state.pending_spawn {
+        state.clear_support(physics);
         state.begin_step();
         if !physics.spawn_ready(world_to_grid(p)) {
             return;
@@ -439,6 +540,7 @@ pub(crate) fn step_player(
         return;
     }
     if !state.spawned {
+        state.clear_support(physics);
         state.begin_step();
         return;
     }
@@ -447,6 +549,7 @@ pub(crate) fn step_player(
     // In interior mode spawn_ready is satisfied by the one resident interior
     // cell, so this never freezes movement as the player crosses grids inside it.
     if !physics.spawn_ready(world_to_grid(state.pos)) {
+        state.clear_support(physics);
         state.begin_step();
         state.horizontal_vel = Vec2::ZERO;
         state.footing.vertical_vel = 0.0;
@@ -477,6 +580,7 @@ pub(crate) fn step_player(
             vertical_vel_at_start = launch_vel;
             state.footing.vertical_vel = launch_vel - GRAVITY * dt;
             state.launched = true;
+            state.clear_support(physics);
             state.jump_windup = None;
             state.footing.ticks_airborne = u32::MAX; // consume the coyote window
         } else {
@@ -535,11 +639,31 @@ pub(crate) fn step_player(
     };
     let start = state.pos;
     let was_grounded = state.footing.grounded;
+    let lift = state.lift_with_support(physics, dt);
+    let walk_start = start + lift.carried;
+    state.footing.height += lift.carried.y;
+    state.note_npc_body_hits(lift.npc_body_hits);
+    let step_reference = state.motion.step_reference(
+        was_grounded,
+        state.footing.height,
+        state.motion.soles_below(walk_start).y,
+    );
     let movement = {
         let _span = tracing::info_span!("sim_char_move").entered();
-        state.motion.move_within_step_limit(
+        let no_bodies = RigidBodySet::new();
+        let scene = state.motion.scene(
             physics,
-            start,
+            state.support.map(|support| support.body),
+            &no_bodies,
+        );
+        let scene = if desired.length() <= ZERO_DESIRED {
+            scene.without_support()
+        } else {
+            scene
+        };
+        state.motion.move_within_step_limit_on(
+            &scene,
+            walk_start,
             desired,
             dt,
             state.footing.grounded,
@@ -551,28 +675,33 @@ pub(crate) fn step_player(
     let horizontal = Vec3::new(movement.translation.x, 0.0, movement.translation.z);
     let allowed = {
         let _span = tracing::info_span!("sim_char_shove").entered();
-        let shove_start = start + Vec3::Y * movement.translation.y.max(0.0);
+        let shove_start = walk_start + Vec3::Y * movement.translation.y.max(0.0);
         dynamic_contact::shove_and_slide(physics, &character, shove_start, horizontal, dt)
     };
 
     state.begin_step();
-    state.pos += movement.translation - horizontal + allowed;
+    state.pos = walk_start + movement.translation - horizontal + allowed;
     state.footing.grounded = movement.grounded;
     let static_grounded = movement.grounded;
 
     // Landing on a dynamic body: static geometry never saw it, so cast down
     // from where the tick began and stop on its walkable surface.
-    let mut support = None;
+    let mut dynamic_support = None;
     if state.footing.vertical_vel <= 0.0 {
-        let reach = (start.y - state.pos.y).max(0.0) + SNAP_REACH;
-        let origin = Vec3::new(state.pos.x, start.y, state.pos.z);
-        support =
+        let reach = (walk_start.y - state.pos.y).max(0.0) + SNAP_REACH;
+        let origin = Vec3::new(state.pos.x, walk_start.y, state.pos.z);
+        dynamic_support =
             dynamic_contact::support_below(physics, &character, origin, reach, MAX_SLOPE_CLIMB);
-        if let Some(support) = &support {
-            state.pos.y = state.pos.y.max(start.y - support.drop);
+        if let Some(support) = &dynamic_support {
+            state.pos.y = state.pos.y.max(walk_start.y - support.drop);
             state.footing.grounded = true;
             dynamic_contact::load_support(physics, &character, support, dt);
         }
+    }
+    if state.footing.vertical_vel <= 0.0 && dynamic_support.is_none() {
+        state.track_support(physics, step_reference, lift.blocked, dt);
+    } else {
+        state.clear_support(physics);
     }
 
     state.footing.settle(
@@ -581,7 +710,7 @@ pub(crate) fn step_player(
         &mut state.pos,
         was_grounded,
         movement.translation.y,
-        support
+        dynamic_support
             .as_ref()
             .map(dynamic_contact::Support::contact_height),
         dt,
@@ -595,7 +724,7 @@ pub(crate) fn step_player(
         allowed_horizontal: allowed,
         static_grounded,
         grounded: state.footing.grounded,
-        support: support.as_ref(),
+        support: dynamic_support.as_ref(),
     });
 
     physics.sync_player_mirror(state.pos, &capsule, false);
