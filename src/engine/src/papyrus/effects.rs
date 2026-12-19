@@ -161,11 +161,16 @@ pub enum ScriptEffect {
         offset: [f32; 3],
         match_rotation: bool,
     },
-    /// The script waits in `PlayAndWait` until the host completes `token`; the sound plays for
-    /// `seconds`, or until it is cut when it loops (`None`).
+    /// The script waits in `PlayAndWait` until the host completes `token`; the instance `id`
+    /// plays for `seconds`, or until it is cut when it loops (`None`).
     SoundWait {
         token: LatentToken,
+        id: i32,
         seconds: Option<f32>,
+    },
+    /// A script stopped the instance `id`: whoever waits for it did not hear it to its end.
+    SoundStopped {
+        id: i32,
     },
 }
 

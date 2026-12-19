@@ -1337,9 +1337,10 @@ impl ScriptLink {
                         token,
                     });
                 }
-                ScriptEffect::SoundWait { token, seconds } => {
-                    self.sound_waits.begin(token, seconds);
+                ScriptEffect::SoundWait { token, id, seconds } => {
+                    self.sound_waits.begin(token, id, seconds);
                 }
+                ScriptEffect::SoundStopped { id } => self.sound_waits.stopped(id),
                 ScriptEffect::SetEnabled { target, enabled } => {
                     let changes = self.world.set_enabled(&target.key, enabled);
                     self.enable_changes(changes, &mut actions);

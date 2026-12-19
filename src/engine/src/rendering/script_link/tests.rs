@@ -7987,6 +7987,16 @@ mod sound_wait {
 
     const WAITER: &str = "W";
     const SOUND: &str = "snd";
+    const STOPPER: &str = "S";
+
+    /// Its activation stops the first instance the user starts.
+    fn sound_stopper() -> ObjectBuilder {
+        script("SoundStopper").parent("ObjectReference").function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .global_call("Sound", "StopInstance", "::nonevar", vec![int(1)]),
+        )
+    }
 
     fn frames(link: &mut Linked, dt: f32, count: usize) -> Vec<EngineAction> {
         (0..count)
@@ -8030,7 +8040,7 @@ mod sound_wait {
 
     /// The user has loaded and is about to be activated.
     fn user(call: &str, host: Host) -> Linked {
-        let mut link = link_with(base_types().add(sound_user(call)));
+        let mut link = link_with(base_types().add(sound_user(call)).add(sound_stopper()));
         match host {
             Host::PlaysForASecond => {}
             Host::PlaysFor(seconds) => {
@@ -8044,14 +8054,23 @@ mod sound_wait {
             }
         }
         let cell = Arc::new(CellScripts {
-            placements: vec![placement(WAITER, true)],
-            scripts: HashMap::from([(
-                WAITER.to_owned(),
-                vec![AttachedScript {
-                    name: "SoundUser".to_owned(),
-                    properties: vec![object_property("TheSound", SOUND, None)],
-                }],
-            )]),
+            placements: vec![placement(WAITER, true), placement(STOPPER, true)],
+            scripts: HashMap::from([
+                (
+                    WAITER.to_owned(),
+                    vec![AttachedScript {
+                        name: "SoundUser".to_owned(),
+                        properties: vec![object_property("TheSound", SOUND, None)],
+                    }],
+                ),
+                (
+                    STOPPER.to_owned(),
+                    vec![AttachedScript {
+                        name: "SoundStopper".to_owned(),
+                        properties: vec![],
+                    }],
+                ),
+            ]),
             ..CellScripts::default()
         });
         load(&mut link, &cell);
@@ -8115,6 +8134,19 @@ mod sound_wait {
 
         link.sounds_cut();
         assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn another_script_stopping_the_instance_ends_the_wait_with_false() {
+        let mut link = user("PlayAndWait", Host::Loops);
+        activate(&mut link);
+        assert_eq!(frames(&mut link, 1.0, 5), []);
+
+        link.activate(STOPPER, Some(&player_form().identity));
+
+        assert_eq!(run(&mut link), []);
+        assert_eq!(run(&mut link), [message("False")]);
+        assert_eq!(link.sounds.stopped, [1]);
     }
 
     #[test]

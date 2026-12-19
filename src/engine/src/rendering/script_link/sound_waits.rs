@@ -12,6 +12,8 @@ pub(super) type SoundSeconds = Option<f32>;
 
 struct Wait {
     token: LatentToken,
+    /// The instance waited for; 0 when nothing plays (no audio device), which no stop reaches.
+    id: i32,
     seconds: SoundSeconds,
 }
 
@@ -24,8 +26,22 @@ pub(super) struct SoundWaits {
 impl SoundWaits {
     /// A script waits for a sound that plays for `seconds`, or until the sounds are cut when it
     /// loops (`None`).
-    pub(super) fn begin(&mut self, token: LatentToken, seconds: SoundSeconds) {
-        self.waiting.push(Wait { token, seconds });
+    pub(super) fn begin(&mut self, token: LatentToken, id: i32, seconds: SoundSeconds) {
+        self.waiting.push(Wait { token, id, seconds });
+    }
+
+    /// A script stopped the instance `id`: whoever waits for it resumes with false, as the sound
+    /// did not play to its end, although a looping one plays out its tail.
+    pub(super) fn stopped(&mut self, id: i32) {
+        if id == 0 {
+            return;
+        }
+        let (stopped, waiting) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|wait| wait.id == id);
+        self.waiting = waiting;
+        self.completed
+            .extend(stopped.into_iter().map(|wait| (wait.token, false)));
     }
 
     /// A frame of `dt` game seconds passes: a sound whose length is over resumes its script with
@@ -62,10 +78,11 @@ mod tests {
     use super::*;
 
     const TOKEN: LatentToken = LatentToken(7);
+    const ID: i32 = 3;
 
     fn waiting(seconds: SoundSeconds) -> SoundWaits {
         let mut waits = SoundWaits::default();
-        waits.begin(TOKEN, seconds);
+        waits.begin(TOKEN, ID, seconds);
         waits
     }
 
@@ -100,6 +117,28 @@ mod tests {
         waits.cut();
 
         assert_eq!(waits.take_completed(), [(TOKEN, false)]);
+    }
+
+    #[test]
+    fn stopping_the_instance_waited_for_ends_the_wait_with_false_and_no_other() {
+        let mut waits = waiting(None);
+        waits.begin(LatentToken(8), ID + 1, None);
+
+        waits.stopped(ID);
+
+        assert_eq!(waits.take_completed(), [(TOKEN, false)]);
+        waits.cut();
+        assert_eq!(waits.take_completed(), [(LatentToken(8), false)]);
+    }
+
+    #[test]
+    fn a_stop_of_instance_zero_ends_no_wait() {
+        let mut waits = SoundWaits::default();
+        waits.begin(TOKEN, 0, Some(5.0));
+
+        waits.stopped(0);
+
+        assert_eq!(waits.take_completed(), []);
     }
 
     #[test]

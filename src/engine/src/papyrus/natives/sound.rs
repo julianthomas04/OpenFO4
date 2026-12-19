@@ -63,6 +63,7 @@ fn play_and_wait(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError
     let token = call.latent_token;
     call.emit(ScriptEffect::SoundWait {
         token,
+        id: started.id,
         seconds: started.seconds,
     });
     Ok(NativeOutcome::Host(token))
@@ -72,6 +73,7 @@ fn play_and_wait(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError
 fn stop_instance(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     let id = call.int(0)?;
     call.sounds.stop(id);
+    call.emit(ScriptEffect::SoundStopped { id });
     Ok(done())
 }
 

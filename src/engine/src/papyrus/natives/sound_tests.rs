@@ -128,6 +128,16 @@ fn stop_and_volume_name_the_id_a_play_answered() {
 }
 
 #[test]
+fn a_stop_tells_the_waits_of_the_instance() {
+    let mut harness =
+        harness_of(func("OnInit").global_call("Sound", "StopInstance", "::nonevar", vec![int(5)]));
+
+    let effects = harness.run();
+
+    assert!(effects.contains(&ScriptEffect::SoundStopped { id: 5 }));
+}
+
+#[test]
 fn stopping_an_id_no_play_answered_is_passed_on_for_the_host_to_ignore() {
     let mut harness = harness_of(func("OnInit").global_call(
         "Sound",
@@ -155,7 +165,7 @@ fn waiting() -> (Harness, LatentToken) {
     let token = effects
         .iter()
         .find_map(|effect| match effect {
-            ScriptEffect::SoundWait { token, seconds } => {
+            ScriptEffect::SoundWait { token, seconds, .. } => {
                 assert_eq!(*seconds, Some(1.0));
                 Some(*token)
             }
