@@ -154,3 +154,21 @@ fn force_active_names_the_weather_of_the_property_and_holds_only_when_asked() {
         assert_eq!(harness.vm.stats().errors, 0);
     }
 }
+
+#[test]
+fn a_time_that_is_not_finite_makes_the_call_do_nothing_whichever_argument_it_is_in_and_every_time()
+{
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for (delay, duration) in [(bad, 1.0), (1.0, bad)] {
+            let body = fade_call(func("OnInit"), (true, true, delay, duration, true));
+            let (harness, effects) = run(fade_call(body, (true, true, 0.5, 1.0, true)));
+
+            assert_eq!(
+                requested(&effects),
+                [request(true, FadeColour::Black, 0.5, 1.0, true)],
+                "delay {delay}, duration {duration}: only the finite call counts"
+            );
+            assert_eq!(harness.vm.stats().errors, 0, "the script goes on");
+        }
+    }
+}
