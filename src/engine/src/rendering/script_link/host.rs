@@ -1,16 +1,17 @@
 //! What the scripts may ask about the world, and the per-reference state scripts change: enable
 //! state, blocked activation, destruction.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{LOG_TARGET, PLAYER_REF, identity, player_form};
 use crate::conditions::PLAYER_BASE;
-use crate::papyrus::{HostForm, HostIdentity, HostView};
+use crate::papyrus::{HostForm, HostIdentity, HostView, SitState};
 use crate::rendering::world_streamer::{
     BaseForm, CellScripts, EnableIndex, EnableOverlay, ScriptPlacement, native_type_of,
 };
-use crate::sim::{EntityId, refr_entity_id};
+use crate::sim::{EntityId, FurniturePhase, PlayerFurniture, refr_entity_id};
 
 /// A placed reference the scripts know of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +68,11 @@ pub(crate) struct ScriptWorld {
     /// Blocked references, with whether the activation text is hidden.
     blocked: HashMap<String, bool>,
     destroyed: HashSet<String>,
+    /// The furniture the player is in, as the sim last reported it.
+    player_furniture: Option<PlayerFurniture>,
+    /// The actors whose sit state was asked for although only the player's is modelled, so each
+    /// is logged once without building a key per call.
+    sit_state_asked: RefCell<HashSet<String>>,
 }
 
 impl ScriptWorld {
@@ -82,6 +88,24 @@ impl ScriptWorld {
             changes_made: 0,
             blocked: HashMap::new(),
             destroyed: HashSet::new(),
+            player_furniture: None,
+            sit_state_asked: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn set_player_furniture(&mut self, furniture: Option<PlayerFurniture>) {
+        self.player_furniture = furniture;
+    }
+
+    /// Whether this is the first time the sit state of the actor `key` is asked for.
+    pub(super) fn first_sit_state_ask(&self, key: &str) -> bool {
+        let mut asked = self.sit_state_asked.borrow_mut();
+        !asked.contains(key) && asked.insert(key.to_owned())
+    }
+
+    fn warn_sit_state_not_modelled(&self, key: &str) {
+        if self.first_sit_state_ask(key) {
+            tracing::warn!("actor furniture state not modelled: {key} answers not sitting");
         }
     }
 
@@ -375,6 +399,31 @@ impl ScriptWorld {
     }
 }
 
+/// What `Actor.GetSitState` answers for the player's furniture phase (`None`: in no furniture).
+///
+/// ASSUMED: 3 while the player is seated in the furniture, 4 while it stands up, 0 otherwise,
+/// the entering phase included. Evidence:
+/// - The public Creation Kit wiki, as relayed by search summaries (the pages themselves were not
+///   read): 0 is not sitting, 3 is sitting, 4 is sitting and wants to stand; "wants to sit" is 1
+///   or 2, the summaries contradict each other.
+/// - A forum post, also by summary: the state reads 4 from the exit key press through the exit
+///   animation.
+/// - MEASURED in the original: the console's `getsitting` read 0 while the player moved onto the
+///   marker (at 1.34 s, already on it) and 2 only during the clip. Console 0 and Papyrus 0 both
+///   mean not sitting, so the measurement decides the entering phase: 0. The console 2 is the
+///   console condition, not the script function, and is not mapped to a value here.
+///
+/// The vault door control panel's script requires `GetSitState() == 0`: 0 lets it go on, any
+/// other value stops it. Only 0 against not-0 matters on that route, so a wrong guess for 3 or
+/// 4 changes nothing there.
+fn sit_state_of(phase: Option<FurniturePhase>) -> SitState {
+    match phase {
+        None | Some(FurniturePhase::Entering) => SitState::NotSitting,
+        Some(FurniturePhase::Seated) => SitState::Sitting,
+        Some(FurniturePhase::Leaving) => SitState::WantsToStand,
+    }
+}
+
 impl HostView for ScriptWorld {
     fn player(&self) -> Option<HostForm> {
         Some(player_form())
@@ -411,6 +460,26 @@ impl HostView for ScriptWorld {
 
     fn is_destroyed(&self, form: &HostIdentity) -> bool {
         ScriptWorld::is_destroyed(self, &form.key)
+    }
+
+    /// Only the player's furniture state is modelled; every other actor answers `NotSitting`,
+    /// logged once per actor.
+    fn sit_state(&self, form: &HostIdentity) -> SitState {
+        if form.key != PLAYER_REF {
+            self.warn_sit_state_not_modelled(&form.key);
+            return SitState::NotSitting;
+        }
+        sit_state_of(
+            self.player_furniture
+                .as_ref()
+                .map(|furniture| furniture.phase),
+        )
+    }
+
+    fn is_furniture_in_use(&self, form: &HostIdentity) -> bool {
+        self.player_furniture
+            .as_ref()
+            .is_some_and(|furniture| furniture.reference == form.key)
     }
 
     /// The player's base is its fixed player record; a placed reference's is the one its data names.

@@ -296,6 +296,8 @@ fn acknowledge(result: QuestResult<()>) -> Result<NativeOutcome, NativeError> {
 #[cfg(test)]
 mod fade_weather_tests;
 #[cfg(test)]
+mod furniture_tests;
+#[cfg(test)]
 mod quest_tests;
 #[cfg(test)]
 mod vault_route_tests;

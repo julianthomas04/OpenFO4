@@ -21,6 +21,7 @@ pub mod dev_equip;
 mod drop_body_log;
 mod dynamic_body;
 mod dynamic_contact;
+pub mod furniture_state;
 pub mod globals;
 pub mod hud;
 pub mod inventory;
@@ -74,6 +75,7 @@ use weather::{WeatherCycle, WeatherStep};
 
 pub use carry::{CarriedInfo, GrabRefusal, ReleaseReason};
 pub use commands::{AddedObjects, KinematicPose, PlayerInput, SimCommand, look_direction};
+pub use furniture_state::{FurniturePhase, PlayerFurniture};
 pub use globals::GlobalStore;
 pub use hud::{
     CompassFeed, CompassMarker, CompassMarkerKind, CrosshairState, HudSnapshot, MeterFill,
@@ -1057,6 +1059,12 @@ impl SimWorld {
             half_cylinder: player::HALF_CYLINDER,
             radius: player::RADIUS,
         })
+    }
+
+    /// The furniture the player is in. Nothing stores it yet: the furniture interaction does
+    /// (a later package), so it answers `None`.
+    pub fn player_furniture(&self) -> Option<PlayerFurniture> {
+        None
     }
 
     /// Spawned onto the ground and not waiting for a teleport's destination collision.

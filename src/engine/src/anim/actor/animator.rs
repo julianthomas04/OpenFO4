@@ -10,8 +10,8 @@ use super::locomotion::LocomotionTracker;
 use super::outputs::{self, ActorEvent, WeaponStance};
 use crate::anim::behavior::format::VariableType;
 use crate::anim::behavior::{
-    ActiveClip, AnimOutput, BehaviorInstance, BehaviorResolver, CompiledBehavior, EventId,
-    NameTable, SwapBlend, SwapError, Value, VariableError, VariableId,
+    ActiveClip, AnimOutput, AnnotationFilter, BehaviorInstance, BehaviorResolver, CompiledBehavior,
+    EventId, NameTable, SwapBlend, SwapError, Value, VariableError, VariableId,
 };
 use crate::anim::skeleton::{Skeleton, Trs};
 use crate::anim::subgraphs::{
@@ -193,6 +193,13 @@ impl ActorAnimator {
         }
         self.active_state_path.clone_from(&output.active_state_path);
         Ok(())
+    }
+
+    /// The raw names the last tick raised: graph events, then annotations.
+    pub fn raised_names(&self, annotations: AnnotationFilter) -> impl Iterator<Item = &str> + '_ {
+        self.buffers
+            .output
+            .raised_names(self.instance.names(), annotations)
     }
 
     /// The local pose of the last tick.

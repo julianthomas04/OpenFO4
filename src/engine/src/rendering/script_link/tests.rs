@@ -5,22 +5,22 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use super::{Activation, EngineAction, ScriptLink, player_form};
+use super::{Activation, EngineAction, ScriptLink, identity, player_form};
 use crate::assets::db::scripts::{AttachedScript, EnableChild, EnableChildren, LinkedRef};
 use crate::papyrus::opcode::Opcode;
 use crate::papyrus::test_pex::{
     FunctionBuilder, ObjectBuilder, boolean, func, id, int, none, script, string,
 };
 use crate::papyrus::test_vm::{FunctionExt, Scripts};
-use crate::papyrus::{Budget, HostIdentity, ScriptEffect, ScriptVm, VmStats};
+use crate::papyrus::{Budget, HostIdentity, HostView, ScriptEffect, ScriptVm, SitState, VmStats};
 use crate::papyrus::{InstructionBudget, PropertyInput};
 use crate::random::test_support::ScriptedRandom;
-use crate::rendering::animated_objects::DoorState;
+use crate::rendering::animated_objects::{DoorState, MarkerReached};
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent, ScriptPlacement,
 };
-use crate::sim::SimWorld;
 use crate::sim::test_world::flat_world;
+use crate::sim::{FurniturePhase, PlayerFurniture, SimWorld};
 
 const SKELETON: &str = "0AB6AF:Fallout4.esm";
 const FURNITURE: &str = "075039:Fallout4.esm";
@@ -5635,6 +5635,94 @@ mod alias_activation {
         assert_eq!(run(&mut link), [message("alias heard marker")]);
     }
 
+    #[test]
+    fn the_frame_hands_the_markers_of_the_clips_to_the_scripts() {
+        let mut link = linked("ClipAlias", AliasKind::Reference);
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+        let marker = |key: &str| MarkerReached {
+            key: key.to_owned(),
+            name: "Stage2".to_owned(),
+        };
+
+        link.link.follow_frame(
+            &mut link.sim,
+            vec![marker("0A0000:Fallout4.esm"), marker(POD)],
+        );
+
+        assert_eq!(run(&mut link), [message("alias heard marker")]);
+    }
+
+    /// Registers for the animation event `FootLeft` of the player and hears it.
+    fn player_watcher() -> ObjectBuilder {
+        script("PlayerWatcher")
+            .parent("ObjectReference")
+            .function(
+                func("OnInit")
+                    .local("::player", "Actor")
+                    .global_call("Game", "GetPlayer", "::player", vec![])
+                    .method(
+                        "RegisterForAnimationEvent",
+                        id("self"),
+                        "::nonevar",
+                        vec![id("::player"), string("FootLeft")],
+                    ),
+            )
+            .function(notify(
+                func("OnAnimationEvent")
+                    .param("akSource", "ObjectReference")
+                    .param("asEventName", "String"),
+                "heard the player step",
+            ))
+    }
+
+    /// A sim whose animated player has run for `ticks` fixed steps.
+    fn running_player(ticks: u32) -> SimWorld {
+        use crate::anim::actor::tests::test_animator;
+        use crate::sim::mouse_look::tests::original_settings;
+        use crate::sim::player_anim::PlayerAnimation;
+        use crate::sim::test_world::{SPAWN_AT, hold, running, spawned_at, tick};
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        sim.install_player_animation(Box::new(PlayerAnimation::new(
+            Box::new(test_animator()),
+            HashMap::new(),
+            original_settings(),
+        )));
+        hold(&mut sim, running(0.0));
+        tick(&mut sim, ticks);
+        sim
+    }
+
+    #[test]
+    fn a_name_the_players_animation_raised_reaches_the_script_registered_for_it_one_frame_later() {
+        const TICKS: u32 = 90;
+        let steps = running_player(TICKS)
+            .drain_player_raised_names()
+            .iter()
+            .filter(|name| *name == "FootLeft")
+            .count();
+        assert_ne!(steps, 0, "the animation raised no FootLeft");
+        let mut link = link_with(base_types().add(player_watcher()));
+        load(&mut link, &cell(&["R"], &[("R", "PlayerWatcher")]));
+        run(&mut link);
+        link.sim = running_player(TICKS);
+
+        assert_eq!(
+            run(&mut link),
+            [],
+            "nothing is delivered before the frame's drain"
+        );
+        link.link.follow_frame(&mut link.sim, Vec::new());
+
+        assert_eq!(
+            run(&mut link),
+            vec![message("heard the player step"); steps],
+            "FootRight and the sound are not registered for"
+        );
+        link.link.follow_frame(&mut link.sim, Vec::new());
+        assert_eq!(run(&mut link), [], "a name is delivered once");
+    }
+
     fn door_collection() -> ObjectBuilder {
         script("DoorCollection")
             .parent("RefCollectionAlias")
@@ -6495,4 +6583,118 @@ mod animation_wait {
 
         assert_eq!(run(&mut link), []);
     }
+}
+
+const SEAT: &str = "0A0001:Test.esm";
+const OTHER_SEAT: &str = "0A0002:Test.esm";
+
+/// Reports the player's `GetSitState` as a HUD line, then "in use" when this reference is the
+/// furniture someone is in.
+fn sit_reporter() -> ObjectBuilder {
+    script("SitReporter").parent("ObjectReference").function(
+        func("OnInit")
+            .local("::player", "Actor")
+            .local("::state", "Int")
+            .local("::text", "String")
+            .local("::used", "Bool")
+            .global_call("Game", "GetPlayer", "::player", vec![])
+            .method("GetSitState", id("::player"), "::state", vec![])
+            .op(Opcode::Cast, [id("::text"), id("::state")])
+            .global_call("Debug", "Notification", "::nonevar", vec![id("::text")])
+            .method(
+                "IsFurnitureInUse",
+                id("self"),
+                "::used",
+                vec![boolean(false)],
+            )
+            .op(Opcode::JmpF, [id("::used"), int(2)])
+            .global_call("Debug", "Notification", "::nonevar", vec![string("in use")]),
+    )
+}
+
+fn furniture(reference: &str, phase: FurniturePhase) -> PlayerFurniture {
+    PlayerFurniture {
+        reference: reference.to_owned(),
+        phase,
+    }
+}
+
+fn reported_with_player_in(furniture: Option<PlayerFurniture>) -> Vec<EngineAction> {
+    let mut link = link_with(base_types().add(sit_reporter()));
+    link.set_player_furniture(furniture);
+    load(&mut link, &cell(&[SEAT], &[(SEAT, "SitReporter")]));
+    run(&mut link)
+}
+
+#[test]
+fn a_script_sees_the_sit_state_and_the_use_of_the_furniture_the_player_is_in() {
+    assert_eq!(reported_with_player_in(None), [message("0")]);
+    for (phase, state) in [
+        (FurniturePhase::Entering, "0"),
+        (FurniturePhase::Seated, "3"),
+        (FurniturePhase::Leaving, "4"),
+    ] {
+        assert_eq!(
+            reported_with_player_in(Some(furniture(SEAT, phase))),
+            [message(state), message("in use")],
+            "{phase:?}"
+        );
+    }
+}
+
+#[test]
+fn furniture_the_player_is_not_in_is_not_in_use() {
+    assert_eq!(
+        reported_with_player_in(Some(furniture(OTHER_SEAT, FurniturePhase::Seated))),
+        [message("3")]
+    );
+}
+
+#[test]
+fn the_world_answers_the_sit_state_of_the_furniture_the_sim_last_reported() {
+    let mut link = link_with(base_types());
+    let player = player_form().identity;
+
+    link.set_player_furniture(Some(furniture(SEAT, FurniturePhase::Seated)));
+    assert_eq!(link.world.sit_state(&player), SitState::Sitting);
+    assert!(link.world.is_furniture_in_use(&identity(SEAT)));
+
+    link.set_player_furniture(None);
+    assert_eq!(link.world.sit_state(&player), SitState::NotSitting);
+    assert!(!link.world.is_furniture_in_use(&identity(SEAT)));
+}
+
+#[test]
+fn another_actor_is_not_sitting_whatever_the_player_does() {
+    let mut link = link_with(base_types());
+    link.set_player_furniture(Some(furniture(SEAT, FurniturePhase::Seated)));
+
+    assert_eq!(
+        link.world.sit_state(&identity("0B0001:Test.esm")),
+        SitState::NotSitting
+    );
+}
+
+#[test]
+fn the_frame_replaces_the_furniture_the_scripts_know_with_the_one_the_sim_reports() {
+    let mut link = link_with(base_types());
+    link.set_player_furniture(Some(furniture(SEAT, FurniturePhase::Seated)));
+
+    link.link.follow_frame(&mut link.sim, Vec::new());
+
+    assert_eq!(
+        link.world.sit_state(&player_form().identity),
+        SitState::NotSitting
+    );
+    assert!(!link.world.is_furniture_in_use(&identity(SEAT)));
+}
+
+#[test]
+fn the_sit_state_of_an_actor_is_reported_on_the_first_ask_only() {
+    let link = link_with(base_types());
+
+    assert!(link.world.first_sit_state_ask("0B0001:Test.esm"));
+    assert!(!link.world.first_sit_state_ask("0B0001:Test.esm"));
+    assert!(link.world.first_sit_state_ask("0B0002:Test.esm"));
+    assert!(!link.world.first_sit_state_ask("0B0002:Test.esm"));
 }

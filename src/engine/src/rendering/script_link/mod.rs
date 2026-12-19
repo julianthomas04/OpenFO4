@@ -43,12 +43,12 @@ use crate::papyrus::{
     ScriptEffect, ScriptSource, ScriptVm, TimeBudget, Value, VmStats,
 };
 use crate::random::RandomSource;
-use crate::rendering::animated_objects::DoorState;
+use crate::rendering::animated_objects::{DoorState, MarkerReached};
 use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerOccupancy};
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead, ScriptCellEvent,
 };
-use crate::sim::{AliasKind, QuestKey, ScriptObject, SimWorld};
+use crate::sim::{AliasKind, PlayerFurniture, QuestKey, ScriptObject, SimWorld};
 
 pub(crate) use budget::update_budget;
 
@@ -578,6 +578,12 @@ impl ScriptLink {
         }
     }
 
+    /// The furniture the player is in, where the sim has it now: what `GetSitState` and
+    /// `IsFurnitureInUse` answer from until the next call.
+    pub(crate) fn set_player_furniture(&mut self, furniture: Option<PlayerFurniture>) {
+        self.world.set_player_furniture(furniture);
+    }
+
     /// How many trigger volumes the drawn cells hold.
     #[cfg(test)]
     pub(crate) fn trigger_volume_count(&self) -> usize {
@@ -707,6 +713,20 @@ impl ScriptLink {
             key: key.to_owned(),
             name,
         });
+    }
+
+    /// What the frame's simulation and clips tell the scripts before they run: the furniture the
+    /// player is in, the markers the clips of references passed, and the names the player's own
+    /// animation raised since the last frame, which reach the scripts registered for them on the
+    /// player through the same path as any other marker.
+    pub(crate) fn follow_frame(&mut self, sim: &mut SimWorld, markers: Vec<MarkerReached>) {
+        self.set_player_furniture(sim.player_furniture());
+        for marker in markers {
+            self.animation_event(&marker.key, marker.name);
+        }
+        for name in sim.drain_player_raised_names() {
+            self.animation_event(PLAYER_REF, name);
+        }
     }
 
     /// Queues `event` for the scripts of an attached reference, behind its attach, and for the

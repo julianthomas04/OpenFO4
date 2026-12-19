@@ -148,7 +148,7 @@ impl QuestWorldRows {
                 .transpose()?,
             names: load_names(conn)?,
             item_keywords: load_item_keywords(conn)?,
-            form_keywords: load_form_keywords(conn)?,
+            form_keywords: load_form_keywords(conn, KeywordScope::EveryForm)?,
         })
     }
 }
@@ -300,7 +300,31 @@ fn load_names(conn: &Connection) -> anyhow::Result<HashMap<String, String>> {
         .collect())
 }
 
-fn load_form_keywords(conn: &Connection) -> anyhow::Result<Option<HashMap<String, Vec<String>>>> {
+/// Which forms `load_form_keywords` reads the keywords of.
+#[derive(Clone, Copy)]
+pub(super) enum KeywordScope {
+    EveryForm,
+    FurnitureOnly,
+}
+
+impl KeywordScope {
+    fn query(self) -> &'static str {
+        match self {
+            Self::EveryForm => "SELECT form_key, keyword_form_key FROM form_keywords",
+            Self::FurnitureOnly => {
+                "SELECT form_key, keyword_form_key FROM form_keywords \
+                 WHERE form_key IN (SELECT form_key FROM furniture)"
+            }
+        }
+    }
+}
+
+/// The keywords of the forms in `scope` by form key, each list sorted; `None` when the table is
+/// absent.
+pub(super) fn load_form_keywords(
+    conn: &Connection,
+    scope: KeywordScope,
+) -> anyhow::Result<Option<HashMap<String, Vec<String>>>> {
     let present: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'form_keywords')",
         [],
@@ -309,14 +333,15 @@ fn load_form_keywords(conn: &Connection) -> anyhow::Result<Option<HashMap<String
     if !present {
         return Ok(None);
     }
-    let rows = collect_rows(
-        conn,
-        "SELECT form_key, keyword_form_key FROM form_keywords ORDER BY form_key, keyword_form_key",
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-    )?;
+    let rows = collect_rows(conn, scope.query(), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
     let mut by_form: HashMap<String, Vec<String>> = HashMap::new();
     for (form_key, keyword) in rows {
         by_form.entry(form_key).or_default().push(keyword);
+    }
+    for keywords in by_form.values_mut() {
+        keywords.sort();
     }
     Ok(Some(by_form))
 }
@@ -465,12 +490,7 @@ fn load_linked_refs(conn: &Connection) -> anyhow::Result<Vec<LinkedRefRow>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::db::test_support::database_with;
-
-    /// A database from an installer that predates the script tables.
-    const WITHOUT_SCRIPT_TABLES: &str =
-        "DROP TABLE script_attachments; DROP TABLE script_fragments;
-         DROP TABLE placed_linked_refs; DROP TABLE form_keywords;";
+    use crate::assets::db::test_support::{WITHOUT_SCRIPT_TABLES, database_with};
 
     fn rows(statements: &str) -> QuestWorldRows {
         database_with(statements)

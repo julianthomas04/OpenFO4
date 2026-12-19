@@ -14,7 +14,10 @@ use super::pipboy::{PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::ready_weapon::{ReadyEdge, ReadyKey};
 use super::{FIXED_DT, MAX_FRAME_SECONDS, MouseLookSettings, SimWorld};
-use crate::anim::actor::{ActorAnimator, ActorCommand, ActorEvent, FootMark, LocomotionSignals};
+use crate::anim::actor::{
+    ActorAnimator, ActorCommand, ActorEvent, AnimatorError, FootMark, LocomotionSignals,
+};
+use crate::anim::behavior::AnnotationFilter;
 use crate::anim::skeleton::Trs;
 use crate::assets::db::weapon_sounds::WeaponEquipSounds;
 use crate::footsteps::{FootTag, FootstepEvent, Gait, SurfaceMaterial};
@@ -122,6 +125,8 @@ pub struct PlayerAnimation {
     /// Commands for the next step.
     commands: Vec<ActorCommand>,
     events: Vec<ActorEvent>,
+    /// The raw names (graph events and clip annotations) the successful steps raised, for scripts.
+    raised_names: Vec<String>,
     /// Follows the Pip-Boy commands this animation was given and the arm's reports.
     presence: PipBoyPresence,
     /// Seconds the current raise has taken.
@@ -153,6 +158,7 @@ impl PlayerAnimation {
             mouse_look,
             commands: Vec::new(),
             events: Vec::new(),
+            raised_names: Vec::new(),
             presence: PipBoyPresence::Down,
             raising_for: 0.0,
             ready_key: ReadyKey::default(),
@@ -304,16 +310,27 @@ impl PlayerAnimation {
         let signals = self.signals(observation);
         let commands = std::mem::take(&mut self.commands);
         let first_new_event = self.events.len();
-        if let Err(error) = self
+        let ticked = self
             .animator
-            .tick(dt, &signals, &commands, &mut self.events)
-        {
-            error_once(&format!("player-animation:{error}"), || {
-                format!("player animation: the step failed: {error}")
-            });
-        }
+            .tick(dt, &signals, &commands, &mut self.events);
+        self.take_tick_result(ticked);
         self.play_equip_sounds(first_new_event, observation);
         self.follow_presence(first_new_event, dt);
+    }
+
+    /// Reports a failed tick; after a successful one, takes in the names it raised. A failed tick
+    /// leaves the animator's output of the tick before, which would raise its names a second time.
+    fn take_tick_result(&mut self, ticked: Result<(), AnimatorError>) {
+        match ticked {
+            Ok(()) => self.raised_names.extend(
+                self.animator
+                    .raised_names(AnnotationFilter::All)
+                    .map(str::to_owned),
+            ),
+            Err(error) => error_once(&format!("player-animation:{error}"), || {
+                format!("player animation: the step failed: {error}")
+            }),
+        }
     }
 
     /// Moves the presence on by the arm's reports since `first_new_event`; a raise that takes too
@@ -595,6 +612,16 @@ impl SimWorld {
         self.player_animation
             .as_mut()
             .map_or_else(Vec::new, |animation| std::mem::take(&mut animation.events))
+    }
+
+    /// The raw names the player's animation raised since the last drain, in order: what scripts
+    /// registered with `RegisterForAnimationEvent` on the player hear.
+    pub fn drain_player_raised_names(&mut self) -> Vec<String> {
+        self.player_animation
+            .as_mut()
+            .map_or_else(Vec::new, |animation| {
+                std::mem::take(&mut animation.raised_names)
+            })
     }
 
     pub(super) fn set_weapon_drawn(&mut self, drawn: bool) {
@@ -1517,6 +1544,53 @@ mod tests {
         hold(&mut sim, running(0.0));
         tick(&mut sim, 120);
         assert_eq!(sim.drain_player_anim_events(), []);
+    }
+
+    /// Runs until the last step raised something, so the animator's output holds names.
+    fn run_until_a_step_raises_names(sim: &mut SimWorld) {
+        hold(sim, running(0.0));
+        for _ in 0..240 {
+            tick(sim, 1);
+            let animation = sim.player_animation.as_ref().unwrap();
+            if animation
+                .animator
+                .raised_names(AnnotationFilter::All)
+                .next()
+                .is_some()
+            {
+                return;
+            }
+        }
+        panic!("the running player's animation raised no name");
+    }
+
+    #[test]
+    fn the_raw_names_of_the_animation_reach_the_drain_once() {
+        let mut sim = animated_player();
+        run_until_a_step_raises_names(&mut sim);
+        let names = sim.drain_player_raised_names();
+        assert_ne!(names, Vec::<String>::new());
+        assert!(
+            names
+                .iter()
+                .all(|name| ["FootLeft", "FootRight", "SoundPlay.Step"].contains(&name.as_str())),
+            "{names:?}"
+        );
+        assert_eq!(sim.drain_player_raised_names(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_failed_tick_raises_no_names_from_the_output_it_left_behind() {
+        let mut sim = animated_player();
+        run_until_a_step_raises_names(&mut sim);
+        sim.drain_player_raised_names();
+        let animation = sim.player_animation.as_mut().unwrap();
+        animation.take_tick_result(Err(AnimatorError::NoSubgraph { situation: "test" }));
+        assert_eq!(sim.drain_player_raised_names(), Vec::<String>::new());
+
+        let animation = sim.player_animation.as_mut().unwrap();
+        animation.take_tick_result(Ok(()));
+        assert_ne!(sim.drain_player_raised_names(), Vec::<String>::new());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::random::test_support::ScriptedRandom;
 
 use super::effects::{
     HostForm, HostIdentity, HostView, QuestHost, QuestHostError, QuestResult, ScriptEffect,
-    VariableReader,
+    SitState, VariableReader,
 };
 use super::name::Name;
 use super::natives::{NativeEntry, NativeTable};
@@ -203,11 +203,17 @@ fn base_types() -> Vec<ObjectBuilder> {
             .function(native("Is3DLoaded").returns("Bool"))
             .function(native("SetDestroyed").param("abDestroyed", "Bool"))
             .function(native("IsDestroyed").returns("Bool"))
+            .function(
+                native("IsFurnitureInUse")
+                    .returns("Bool")
+                    .param("abIgnoreReserved", "Bool"),
+            )
             .function(native("SetOpen").param("abOpen", "Bool"))
             .function(native("GetCurrentLocation").returns("Location")),
         script("Actor")
             .parent("ObjectReference")
-            .function(native("IsInCombat").returns("Bool")),
+            .function(native("IsInCombat").returns("Bool"))
+            .function(native("GetSitState").returns("Int")),
         script("Debug")
             .function(native("Notification").global().param("asText", "String"))
             .function(
@@ -478,6 +484,9 @@ pub struct FakeHost {
     pub disabled: HashSet<String>,
     pub loaded: HashSet<String>,
     pub in_combat: HashSet<String>,
+    /// By actor key; an actor not listed is not sitting.
+    pub sit_states: HashMap<String, SitState>,
+    pub furniture_in_use: HashSet<String>,
     pub destroyed: HashSet<String>,
     /// By (form key, keyword key).
     pub linked: HashMap<(String, Option<String>), HostForm>,
@@ -509,6 +518,17 @@ impl HostView for FakeHost {
 
     fn is_destroyed(&self, form: &HostIdentity) -> bool {
         self.destroyed.contains(&form.key)
+    }
+
+    fn sit_state(&self, form: &HostIdentity) -> SitState {
+        self.sit_states
+            .get(&form.key)
+            .copied()
+            .unwrap_or(SitState::NotSitting)
+    }
+
+    fn is_furniture_in_use(&self, form: &HostIdentity) -> bool {
+        self.furniture_in_use.contains(&form.key)
     }
 
     fn base_object(&self, form: &HostIdentity) -> Option<HostForm> {
