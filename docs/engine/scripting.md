@@ -80,7 +80,7 @@ variables can be answered (`rendering/new_game.rs`).
 | Event | Sent when |
 |---|---|
 | `OnActivate` | The player activates a reference. The scripts of an alias that holds the reference hear it as well. |
-| `OnOpen`, `OnClose` | An activated door or lever finishes its motion. |
+| `OnOpen`, `OnClose` | An activated door or lever, or a door a script opened or closed, finishes its motion. |
 | `OnTriggerEnter`, `OnTriggerLeave` | The player's capsule crosses into or out of a trigger volume of a drawn scripted reference. |
 | `OnAnimationEvent` | A clip of a reference reaches a text key, for scripts that registered for it with `RegisterForAnimationEvent`. |
 | `OnContainerChanged` | The player takes a scripted item. |
@@ -114,6 +114,9 @@ trigger volume; the volumes of model shapes are unaffected.
   reference leaves the world, or after the clip's length plus one second.
 - `Activate` runs the engine's default activation of the target, as the player
   would.
+- `SetOpen` sends a drawn animated door to the open or closed state it
+  names. A door already there or on its way there is left alone; one moving
+  the other way turns round.
 - `SetDisabledControls` carries the player controls scripts have switched off
   (see [Player controls](#player-controls)).
 - `FadeScreen` starts the screen fade (see [Screen fade](#screen-fade)).
