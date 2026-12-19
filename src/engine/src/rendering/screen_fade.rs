@@ -60,7 +60,6 @@ struct Ramp {
 
 #[derive(Debug)]
 pub struct ScreenFade {
-    from_cover_on_clear: bool,
     colour: FadeColour,
     alpha: f32,
     ramp: Option<Ramp>,
@@ -71,14 +70,13 @@ pub struct ScreenFade {
 
 impl Default for ScreenFade {
     fn default() -> Self {
-        Self::new(FADE_IN_FROM_CLEAR_STARTS_COVERED)
+        Self::new()
     }
 }
 
 impl ScreenFade {
-    pub fn new(from_cover_on_clear: bool) -> Self {
+    pub fn new() -> Self {
         Self {
-            from_cover_on_clear,
             colour: FadeColour::Black,
             alpha: 0.0,
             ramp: None,
@@ -91,7 +89,7 @@ impl ScreenFade {
     /// that cover, with its own delay.
     pub fn request(&mut self, request: ScreenFadeRequest) {
         let clear = self.ramp.is_none() && self.alpha == 0.0;
-        if clear && !request.fading_out && self.from_cover_on_clear {
+        if clear && !request.fading_out && FADE_IN_FROM_CLEAR_STARTS_COVERED {
             self.alpha = 1.0;
         }
         if request.fading_out && !request.stay_faded {
@@ -283,6 +281,28 @@ mod tests {
     }
 
     #[test]
+    fn a_fade_in_asked_during_the_delay_of_a_fade_out_does_not_cut_to_cover() {
+        let mut screen = ScreenFade::default();
+        screen.request(fade(true, FadeColour::Black, 5.0, 1.0, true));
+        run(&mut screen, 1.0);
+
+        screen.request(fade(false, FadeColour::Black, 0.0, 1.0, false));
+
+        assert_eq!(alpha(&screen), 0.0);
+    }
+
+    #[test]
+    fn a_new_fade_out_with_a_delay_during_the_hold_keeps_the_cover_through_its_delay() {
+        let mut screen = ScreenFade::default();
+        screen.request(fade(true, FadeColour::Black, 0.0, 0.0, false));
+        screen.advance(0.0);
+
+        screen.request(fade(true, FadeColour::Black, 1.0, 0.0, true));
+        run(&mut screen, 0.5);
+
+        assert_eq!(alpha(&screen), 1.0);
+    }
+    #[test]
     fn a_black_cover_takes_the_hud_down_with_it_and_a_white_one_leaves_it() {
         let mut screen = ScreenFade::default();
         assert_eq!(screen.hud_opacity(), 1.0);
@@ -355,8 +375,8 @@ mod tests {
     }
 
     #[test]
-    fn a_fade_in_on_a_clear_screen_starts_from_full_cover_when_the_switch_says_so() {
-        let mut screen = ScreenFade::new(true);
+    fn a_fade_in_on_a_clear_screen_starts_from_full_cover() {
+        let mut screen = ScreenFade::default();
 
         screen.request(fade(false, FadeColour::Black, 2.0, 0.5, false));
 
@@ -370,18 +390,8 @@ mod tests {
     }
 
     #[test]
-    fn a_fade_in_on_a_clear_screen_does_nothing_visible_when_the_switch_says_so() {
-        let mut screen = ScreenFade::new(false);
-
-        screen.request(fade(false, FadeColour::Black, 2.0, 0.5, false));
-        run(&mut screen, 3.0);
-
-        assert!(!screen.covers_world());
-    }
-
-    #[test]
     fn a_fade_in_during_a_fade_out_goes_back_from_where_the_cover_stands() {
-        let mut screen = ScreenFade::new(true);
+        let mut screen = ScreenFade::default();
         screen.request(fade(true, FadeColour::Black, 0.0, 1.0, true));
         run(&mut screen, 0.5);
 
