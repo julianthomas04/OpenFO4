@@ -15,7 +15,8 @@ use super::player::PlayerState;
 use super::ready_weapon::{ReadyEdge, ReadyKey};
 use super::{FIXED_DT, MAX_FRAME_SECONDS, MouseLookSettings, SimWorld};
 use crate::anim::actor::{
-    ActorAnimator, ActorCommand, ActorEvent, AnimatorError, FootMark, LocomotionSignals,
+    ActorAnimator, ActorCommand, ActorEvent, AnimatorError, FootMark, FurniturePhase,
+    LocomotionSignals,
 };
 use crate::anim::behavior::AnnotationFilter;
 use crate::anim::skeleton::Trs;
@@ -296,6 +297,17 @@ impl PlayerAnimation {
         } else {
             ActorCommand::Sheathe
         });
+    }
+
+    /// Plays the animation of a furniture (its record's keyword form keys) at the next step.
+    pub(super) fn enter_furniture(&mut self, keywords: Vec<String>) {
+        self.commands
+            .push(ActorCommand::EnterFurniture { keywords });
+    }
+
+    /// Gives the animation slot back at the next step.
+    pub(super) fn leave_furniture(&mut self) {
+        self.commands.push(ActorCommand::LeaveFurniture);
     }
 
     /// Takes the view at the end of a drawn frame of `frame_dt` seconds; the frame's step turns
@@ -630,6 +642,34 @@ impl SimWorld {
         } else {
             tracing::debug!("sim: weapon draw state {drawn} ignored: the player is not animated");
         }
+    }
+
+    /// Starts the player's animation of a furniture with these keywords (form keys) at the next
+    /// animation step; [`player_furniture_phase`](Self::player_furniture_phase) follows it.
+    pub fn begin_furniture_animation(&mut self, keywords: &[String]) {
+        if let Some(animation) = &mut self.player_animation {
+            animation.enter_furniture(keywords.to_vec());
+        } else {
+            tracing::warn!("sim: furniture animation ignored: the player is not animated");
+        }
+    }
+
+    /// Ends the player's furniture animation at the next animation step, restoring the graph the
+    /// player had before it.
+    pub fn end_furniture_animation(&mut self) {
+        if let Some(animation) = &mut self.player_animation {
+            animation.leave_furniture();
+        }
+    }
+
+    /// Where the player's furniture animation is as of the last animation step; `Inactive`
+    /// without an animation.
+    pub fn player_furniture_phase(&self) -> FurniturePhase {
+        self.player_animation
+            .as_deref()
+            .map_or(FurniturePhase::Inactive, |animation| {
+                animation.animator.furniture_phase()
+            })
     }
 
     pub(super) fn ready_weapon_key(&mut self, pressed: bool) {
@@ -1591,6 +1631,46 @@ mod tests {
         let animation = sim.player_animation.as_mut().unwrap();
         animation.take_tick_result(Ok(()));
         assert_ne!(sim.drain_player_raised_names(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_furniture_animation_is_followed_by_phase_and_its_names_reach_the_drain_in_order() {
+        let mut sim = animated_player();
+        assert_eq!(sim.player_furniture_phase(), FurniturePhase::Inactive);
+        sim.drain_player_raised_names();
+
+        sim.begin_furniture_animation(&["furniture-keyword".to_owned()]);
+        frames(&mut sim, 3.0);
+
+        assert_eq!(sim.player_furniture_phase(), FurniturePhase::Ended);
+        let names = sim.drain_player_raised_names();
+        let after_the_start: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| *name != "CullBone.PipboyBone")
+            .collect();
+        assert_eq!(
+            after_the_start,
+            [
+                "idleChairSittingNoPerspectiveSwitch",
+                "pipboyIdleRoot",
+                "ReevaluateGraphState",
+                "idleChairGetUp",
+            ]
+        );
+
+        sim.end_furniture_animation();
+        frames(&mut sim, 1.0);
+        assert_eq!(sim.player_furniture_phase(), FurniturePhase::Inactive);
+    }
+
+    #[test]
+    fn without_an_animation_there_is_no_furniture_phase() {
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        sim.begin_furniture_animation(&["furniture-keyword".to_owned()]);
+        sim.end_furniture_animation();
+        tick(&mut sim, 2);
+        assert_eq!(sim.player_furniture_phase(), FurniturePhase::Inactive);
     }
 
     #[test]
