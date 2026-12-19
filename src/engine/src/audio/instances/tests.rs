@@ -64,7 +64,9 @@ impl Rig {
         if let Some(loops) = loops {
             audio.set_sound_loops(loops);
         }
-        Self { root, audio, peak }
+        let mut rig = Self { root, audio, peak };
+        rig.sync();
+        rig
     }
 
     fn looping() -> Self {
@@ -412,7 +414,7 @@ mod failing {
     #[test]
     fn a_full_track_fails_the_next_play_and_keeps_the_others_playing() {
         let mut rig = Rig::looping();
-        let capacity = crate::audio::sfx_output::SFX_SOUND_CAPACITY;
+        let capacity = SCRIPT_SOUND_CAPACITY;
         let ids: Vec<u64> = (0..capacity).map(|_| rig.play()).collect();
         assert!(ids.iter().all(|id| *id != NO_INSTANCE));
 
@@ -933,5 +935,76 @@ mod loop_frames {
     #[test]
     fn neither_the_lead_in_nor_the_tail_is_heard_again() {
         assert_close(loudest_after_lead_in(LOOP_START + 1), MARKED);
+    }
+}
+
+mod tracks_and_worlds {
+    use super::*;
+
+    #[test]
+    fn script_sounds_filling_their_track_leave_the_animation_sounds_their_own() {
+        let mut rig = Rig::one_shot();
+        let ids: Vec<u64> = (0..SCRIPT_SOUND_CAPACITY).map(|_| rig.play()).collect();
+        assert!(ids.iter().all(|id| *id != NO_INSTANCE));
+        rig.sync();
+        rig.peak_over(SHORT);
+
+        rig.audio.play_animation_sound(SOUND).unwrap();
+
+        assert!(rig.peak_over(SHORT) > 0.0);
+    }
+
+    #[test]
+    fn a_full_script_track_logs_one_error_per_script_and_descriptor() {
+        let mut rig = Rig::looping();
+        for _ in 0..SCRIPT_SOUND_CAPACITY {
+            rig.play();
+        }
+        let log = SharedBuffer::default();
+        let _guard = log.capture("openfo4=error");
+
+        let ids: Vec<u64> = (0..3).map(|_| rig.play()).collect();
+
+        assert_eq!(ids, [NO_INSTANCE; 3]);
+        assert_eq!(log.drain().lines().count(), 1);
+    }
+
+    #[test]
+    fn leaving_the_world_stops_every_script_sound() {
+        for phase in [Phase::MainMenu, Phase::SpawnSelect, Phase::Loading] {
+            let mut rig = Rig::looping();
+            rig.play();
+            rig.play();
+            assert!(rig.peak_over(SHORT) > 0.0);
+
+            rig.audio.sync(AudioFrame::from(phase)).unwrap();
+            rig.peak_over(SHORT);
+
+            assert_eq!(rig.live(), 0, "{phase:?}");
+            assert_eq!(rig.peak_over(SHORT), 0.0, "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_sound_started_outside_the_world_gets_no_id_and_no_error() {
+        let mut rig = Rig::looping();
+        rig.audio.sync(AudioFrame::from(Phase::Loading)).unwrap();
+        let log = SharedBuffer::default();
+        let _guard = log.capture("openfo4=warn");
+
+        assert_eq!(rig.play(), NO_INSTANCE);
+
+        assert_eq!(log.drain(), "");
+        assert_eq!(rig.live(), 0);
+    }
+
+    #[test]
+    fn sounds_play_again_when_the_world_is_back() {
+        let mut rig = Rig::looping();
+        rig.audio.sync(AudioFrame::from(Phase::Loading)).unwrap();
+        rig.sync();
+
+        assert_ne!(rig.play(), NO_INSTANCE);
+        assert!(rig.peak_over(SHORT) > 0.0);
     }
 }

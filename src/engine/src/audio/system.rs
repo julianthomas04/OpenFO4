@@ -15,7 +15,7 @@ use super::error::AudioError;
 use super::event_log::JsonlSink;
 use super::events::{AudioEventRecorder, AudioEventSink};
 use super::footsteps::Footsteps;
-use super::instances::SoundInstances;
+use super::instances::{NO_INSTANCE, SCRIPT_SOUND_CAPACITY, SoundInstances};
 use super::item_sounds::{ItemSoundKind, ItemSounds};
 use super::lazy_resolver::LazySoundResolver;
 use super::music::{MusicCommand, MusicDirector};
@@ -23,7 +23,7 @@ use super::music_output::{MusicOutput, Playing, SoundSettings, open_music_file};
 use super::one_shots::{OneShotSoundError, OneShotSounds};
 use super::place::PlaceSnapshot;
 use super::settings::MenuMusicSettings;
-use super::sfx_output::SfxOutput;
+use super::sfx_output::{SFX_SOUND_CAPACITY, SfxOutput};
 use super::wav_tap::{self, WavTapHandle};
 use super::weather::{WeatherAudio, WeatherAudioInput, WeatherPlay, report_disabled};
 use super::weather_output::WeatherOutput;
@@ -75,6 +75,9 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
     manager: AudioManager<B>,
     output: MusicOutput,
     sfx: SfxOutput,
+    /// The sounds scripts start, on a track of their own so that they can never take the room of
+    /// the footsteps and animation sounds.
+    script_output: SfxOutput,
     weather_output: WeatherOutput,
     footsteps: Option<Footsteps>,
     item_sounds: Option<ItemSounds>,
@@ -176,12 +179,14 @@ impl<B: AudioBackend> AudioSystem<B> {
         let mut manager = AudioManager::new(manager_settings)
             .map_err(|error| AudioError::Device(B::describe_setup_error(&error)))?;
         let output = MusicOutput::new(&mut manager, audio_dir.clone())?;
-        let sfx = SfxOutput::new(&mut manager, audio_dir.clone())?;
+        let sfx = SfxOutput::new(&mut manager, audio_dir.clone(), SFX_SOUND_CAPACITY)?;
+        let script_output = SfxOutput::new(&mut manager, audio_dir.clone(), SCRIPT_SOUND_CAPACITY)?;
         let weather_output = WeatherOutput::new(&mut manager, audio_dir.clone())?;
         Ok(Self {
             manager,
             output,
             sfx,
+            script_output,
             weather_output,
             footsteps: None,
             item_sounds: None,
@@ -211,6 +216,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         let events = AudioEventRecorder::new(sink, clock);
         self.output.set_events(events.clone());
         self.sfx.set_events(events.clone());
+        self.script_output.set_events(events.clone());
         self.weather_output.set_events(events.clone());
         self.events = events;
     }
@@ -297,8 +303,15 @@ impl<B: AudioBackend> AudioSystem<B> {
         descriptor: &str,
         source: Option<Vec3>,
     ) -> u64 {
+        if !in_world(self.phase) {
+            tracing::debug!(
+                "script sound {descriptor} of {script} dropped in phase {:?}",
+                self.phase
+            );
+            return NO_INSTANCE;
+        }
         self.script_sounds.play(
-            &mut self.sfx,
+            &mut self.script_output,
             self.sound_resolver.as_mut(),
             script,
             descriptor,
@@ -308,13 +321,14 @@ impl<B: AudioBackend> AudioSystem<B> {
 
     /// Cuts the script sound instance `id`; an unknown or finished id is ignored.
     pub fn stop_script_sound(&mut self, id: u64) {
-        self.script_sounds.stop(&self.sfx, id);
+        self.script_sounds.stop(&self.script_output, id);
     }
 
     /// Sets the volume of the script sound instance id (linear, 0 to 1, on top of its descriptor's
     /// gain); an unknown or finished id is ignored.
     pub fn set_script_sound_volume(&mut self, id: u64, volume: f32) {
-        self.script_sounds.set_volume(&self.sfx, id, volume);
+        self.script_sounds
+            .set_volume(&self.script_output, id, volume);
     }
 
     /// Plays the sound the animation names by the editor id of its descriptor; dropped outside the
@@ -364,6 +378,9 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.events.advance();
         self.phase = frame.phase;
         self.report_backend_errors();
+        if !in_world(frame.phase) {
+            self.script_sounds.stop_all(&self.script_output);
+        }
         self.script_sounds.update(frame.listener, frame.menu_open);
         self.script_sounds.remove_finished();
         self.check_music_streams()?;

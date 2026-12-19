@@ -42,6 +42,10 @@ pub const NO_INSTANCE: u64 = 0;
 /// panel capture shows what the game does; this is the one place to change it.
 pub const STOP_DURATION: Duration = Duration::ZERO;
 
+/// How many sounds the track of the script sounds plays at once. A sound started beyond it fails
+/// like any sound that cannot start; it never takes the place of another.
+pub const SCRIPT_SOUND_CAPACITY: usize = 128;
+
 /// The tracing target of everything the script sounds decide.
 pub const LOG_TARGET: &str = "openfo4::audio::instances";
 
@@ -249,6 +253,13 @@ impl SoundInstances {
         }
     }
 
+    /// Cuts every instance at once and forgets them: the world they sounded in is gone.
+    pub fn stop_all(&mut self, sfx: &SfxOutput) {
+        for (_, mut instance) in self.running.drain() {
+            end(sfx, &mut instance);
+        }
+    }
+
     /// Cuts the instance `id` at once and forgets it, whether it plays or a menu holds it paused
     /// (measured: no tail is heard when the menu closes). An id that is 0, unknown or finished is
     /// ignored.
@@ -257,10 +268,7 @@ impl SoundInstances {
             tracing::debug!(target: LOG_TARGET, "stop of the instance {id} ignored: it is not playing");
             return;
         };
-        cut(&mut instance.layers);
-        for running in &instance.layers {
-            sfx.record_with(|| AudioEvent::of_layer(EventKind::Stop, &running.layer.play));
-        }
+        end(sfx, &mut instance);
     }
 
     /// Sets the volume of the instance `id` to `volume` times the gain its descriptor gives it.
@@ -341,6 +349,18 @@ fn pause_at_once(running: &mut RunningLayer) {
             ..Tween::default()
         });
     }
+}
+
+/// Cuts the layers of the instance and records a stop for each that had not ended by itself.
+fn end(sfx: &SfxOutput, instance: &mut Instance) {
+    for running in instance
+        .layers
+        .iter()
+        .filter(|running| !running.is_stopped())
+    {
+        sfx.record_with(|| AudioEvent::of_layer(EventKind::Stop, &running.layer.play));
+    }
+    cut(&mut instance.layers);
 }
 
 fn cut(layers: &mut [RunningLayer]) {

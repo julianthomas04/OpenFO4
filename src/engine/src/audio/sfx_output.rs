@@ -41,10 +41,11 @@ impl SfxOutput {
     pub fn new<B: AudioBackend>(
         manager: &mut AudioManager<B>,
         audio_dir: PathBuf,
+        sound_capacity: usize,
     ) -> Result<Self, AudioError> {
         Ok(Self {
             track: manager
-                .add_sub_track(TrackBuilder::new().sound_capacity(SFX_SOUND_CAPACITY))
+                .add_sub_track(TrackBuilder::new().sound_capacity(sound_capacity))
                 .map_err(AudioError::SfxTrack)?,
             files: DecodedFiles::new(audio_dir),
             events: AudioEventRecorder::default(),
