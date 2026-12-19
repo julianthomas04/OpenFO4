@@ -236,7 +236,8 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.item_sounds = Some(sounds);
     }
 
-    /// Lets `play_animation_sound` play the sounds animations name.
+    /// Sets the resolver of the sound descriptors that `play_animation_sound` and
+    /// `play_script_sound` play from.
     pub fn set_sound_resolver(&mut self, resolver: LazySoundResolver) {
         self.sound_resolver = Some(resolver);
     }
