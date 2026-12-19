@@ -195,11 +195,11 @@ impl DbClient {
         quest_world::QuestWorldRows::from_connection(&self.conn, self.schema).map(Some)
     }
 
-    /// The keywords of every keyword-carrying record by form key; `None` for a database without
+    /// The sorted keywords of every furniture record by form key; `None` for a database without
     /// the `form_keywords` table.
     #[instrument(skip(self))]
-    pub fn get_form_keywords(&self) -> anyhow::Result<Option<HashMap<String, Vec<String>>>> {
-        quest_world::load_form_keywords(&self.conn)
+    pub fn get_furniture_keywords(&self) -> anyhow::Result<Option<HashMap<String, Vec<String>>>> {
+        quest_world::load_form_keywords(&self.conn, quest_world::KeywordScope::FurnitureOnly)
     }
 
     /// The ambient music tables; errors when the installer has not extracted them.

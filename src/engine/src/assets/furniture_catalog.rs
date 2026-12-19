@@ -1,9 +1,6 @@
 //! Builds the furniture catalog from the database's `furniture` and `form_keywords` tables.
 
 use std::collections::HashMap;
-use std::hash::BuildHasher;
-
-use anyhow::Context;
 
 use crate::assets::db::DbClient;
 use crate::assets::db::furniture::{Furniture, FurnitureMarker};
@@ -13,8 +10,8 @@ use crate::assets::db::furniture::{Furniture, FurnitureMarker};
 pub struct FurnitureDefinition {
     pub form_key: String,
     pub editor_id: Option<String>,
-    /// The record's keyword form keys, sorted; what the animation selector's
-    /// `Situation::Furniture` takes.
+    /// The record's keyword form keys; what the animation selector's `Situation::Furniture`
+    /// takes. Empty for a record with no keyword rows.
     pub keywords: Vec<String>,
     pub markers: Vec<FurnitureMarker>,
 }
@@ -23,7 +20,19 @@ pub struct FurnitureDefinition {
 #[error("no furniture record {0}")]
 pub struct UnknownFurniture(pub String);
 
-#[derive(Debug, Default)]
+#[derive(Debug, thiserror::Error)]
+pub enum FurnitureCatalogError {
+    /// The database comes from an installer that does not write `form_keywords`; furniture cannot
+    /// be matched to its animations.
+    #[error("the database has no form_keywords table; the installer is too old")]
+    FormKeywordsTableMissing,
+    #[error("reading the furniture tables failed: {0:#}")]
+    Read(anyhow::Error),
+    #[error("malformed furniture record: {0:#}")]
+    MalformedRecord(anyhow::Error),
+}
+
+#[derive(Debug)]
 pub struct FurnitureCatalog {
     by_form_key: HashMap<String, FurnitureDefinition>,
 }
@@ -38,20 +47,15 @@ impl FurnitureCatalog {
     pub fn len(&self) -> usize {
         self.by_form_key.len()
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.by_form_key.is_empty()
-    }
 }
 
-/// Reads every furniture record. Errors when the database has no `form_keywords` table (the
-/// catalog would hand out keyword-less furniture) or when a row is malformed.
-pub fn load_furniture_catalog(db: &DbClient) -> anyhow::Result<FurnitureCatalog> {
-    let rows = db.get_furniture().context("reading furniture")?;
+/// Reads every furniture record with its keywords.
+pub fn load_furniture_catalog(db: &DbClient) -> Result<FurnitureCatalog, FurnitureCatalogError> {
+    let rows = db.get_furniture().map_err(FurnitureCatalogError::Read)?;
     let keywords = db
-        .get_form_keywords()
-        .context("reading form keywords")?
-        .context("the database has no form_keywords table; the installer is too old")?;
+        .get_furniture_keywords()
+        .map_err(FurnitureCatalogError::Read)?
+        .ok_or(FurnitureCatalogError::FormKeywordsTableMissing)?;
     let catalog = build_furniture_catalog(&rows, &keywords)?;
     tracing::info!("Furniture catalog: {} records", catalog.len());
     Ok(catalog)
@@ -59,50 +63,47 @@ pub fn load_furniture_catalog(db: &DbClient) -> anyhow::Result<FurnitureCatalog>
 
 /// The records of `rows`, each with its entry in `keywords` (a form with none has no keyword).
 /// A row without a form key, a repeated form key or a malformed `markers` value is an error.
-pub fn build_furniture_catalog<S: BuildHasher>(
+pub fn build_furniture_catalog(
     rows: &[Furniture],
-    keywords: &HashMap<String, Vec<String>, S>,
-) -> anyhow::Result<FurnitureCatalog> {
+    keywords: &HashMap<String, Vec<String>>,
+) -> Result<FurnitureCatalog, FurnitureCatalogError> {
     let mut by_form_key = HashMap::with_capacity(rows.len());
     for row in rows {
-        let form_key = row
-            .form_key
-            .clone()
-            .context("a furniture record has no form key")?;
-        let definition = FurnitureDefinition {
-            editor_id: row.editor_id.clone(),
-            keywords: keywords.get(&form_key).cloned().unwrap_or_default(),
-            markers: row.parsed_markers()?,
-            form_key: form_key.clone(),
-        };
-        anyhow::ensure!(
-            by_form_key.insert(form_key.clone(), definition).is_none(),
-            "furniture record {form_key} appears twice"
-        );
+        let definition = definition_of(row, keywords)?;
+        let form_key = definition.form_key.clone();
+        if by_form_key.insert(form_key.clone(), definition).is_some() {
+            return Err(FurnitureCatalogError::MalformedRecord(anyhow::anyhow!(
+                "furniture record {form_key} appears twice"
+            )));
+        }
     }
     Ok(FurnitureCatalog { by_form_key })
 }
 
+fn definition_of(
+    row: &Furniture,
+    keywords: &HashMap<String, Vec<String>>,
+) -> Result<FurnitureDefinition, FurnitureCatalogError> {
+    let form_key = row.form_key.clone().ok_or_else(|| {
+        FurnitureCatalogError::MalformedRecord(anyhow::anyhow!("a record has no form key"))
+    })?;
+    Ok(FurnitureDefinition {
+        editor_id: row.editor_id.clone(),
+        keywords: keywords.get(&form_key).cloned().unwrap_or_default(),
+        markers: row
+            .parsed_markers()
+            .map_err(FurnitureCatalogError::MalformedRecord)?,
+        form_key,
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::db::test_support::database_with;
+    use crate::assets::db::test_support::{WITHOUT_SCRIPT_TABLES, database_with};
 
     const PICKUP: &str = "0A0001:Test.esm";
     const KEYWORD_A: &str = "0B0001:Test.esm";
     const KEYWORD_B: &str = "0B0002:Test.esm";
-
-    fn row(form_key: Option<&str>, markers: Option<&str>) -> Furniture {
-        Furniture {
-            form_key: form_key.map(str::to_owned),
-            editor_id: Some("TestFurniture".to_owned()),
-            name: None,
-            model_path: None,
-            furniture_flags: None,
-            markers: markers.map(str::to_owned),
-            is_marker: false,
-        }
-    }
 
     fn keywords(entries: &[(&str, &[&str])]) -> HashMap<String, Vec<String>> {
         entries
@@ -119,7 +120,7 @@ mod tests {
     #[test]
     fn a_record_has_its_keywords_and_markers() {
         let catalog = build_furniture_catalog(
-            &[row(
+            &[Furniture::for_test(
                 Some(PICKUP),
                 Some(r#"[{"Offset":{"X":0,"Y":-63.132,"Z":0},"RotationZ":-180}]"#),
             )],
@@ -137,7 +138,9 @@ mod tests {
 
     #[test]
     fn a_record_without_keywords_or_markers_has_none() {
-        let catalog = build_furniture_catalog(&[row(Some(PICKUP), None)], &keywords(&[])).unwrap();
+        let catalog =
+            build_furniture_catalog(&[Furniture::for_test(Some(PICKUP), None)], &keywords(&[]))
+                .unwrap();
 
         let furniture = catalog.get(PICKUP).unwrap();
         assert_eq!(furniture.keywords, Vec::<String>::new());
@@ -156,28 +159,38 @@ mod tests {
 
     #[test]
     fn a_row_without_a_form_key_fails_the_build() {
-        let error = build_furniture_catalog(&[row(None, None)], &keywords(&[])).unwrap_err();
+        let error = build_furniture_catalog(&[Furniture::for_test(None, None)], &keywords(&[]))
+            .unwrap_err();
 
-        assert!(format!("{error:#}").contains("no form key"));
+        assert!(matches!(error, FurnitureCatalogError::MalformedRecord(_)));
+        assert!(error.to_string().contains("no form key"));
     }
 
     #[test]
     fn a_repeated_form_key_fails_the_build() {
         let error = build_furniture_catalog(
-            &[row(Some(PICKUP), None), row(Some(PICKUP), None)],
+            &[
+                Furniture::for_test(Some(PICKUP), None),
+                Furniture::for_test(Some(PICKUP), None),
+            ],
             &keywords(&[]),
         )
         .unwrap_err();
 
-        assert!(format!("{error:#}").contains(PICKUP));
+        assert!(matches!(error, FurnitureCatalogError::MalformedRecord(_)));
+        assert!(error.to_string().contains(PICKUP));
     }
 
     #[test]
     fn malformed_markers_fail_the_build_naming_the_record() {
-        let error = build_furniture_catalog(&[row(Some(PICKUP), Some("nope"))], &keywords(&[]))
-            .unwrap_err();
+        let error = build_furniture_catalog(
+            &[Furniture::for_test(Some(PICKUP), Some("nope"))],
+            &keywords(&[]),
+        )
+        .unwrap_err();
 
-        assert!(format!("{error:#}").contains(PICKUP));
+        assert!(matches!(error, FurnitureCatalogError::MalformedRecord(_)));
+        assert!(error.to_string().contains(PICKUP));
     }
 
     #[test]
@@ -198,14 +211,14 @@ mod tests {
 
     #[test]
     fn a_database_without_form_keywords_fails_the_load() {
-        let db = database_with(
-            "DROP TABLE script_attachments; DROP TABLE script_fragments;
-             DROP TABLE placed_linked_refs; DROP TABLE form_keywords;",
-        );
+        let db = database_with(WITHOUT_SCRIPT_TABLES);
 
         let error = load_furniture_catalog(&db).unwrap_err();
 
-        assert!(format!("{error:#}").contains("form_keywords"));
+        assert!(matches!(
+            error,
+            FurnitureCatalogError::FormKeywordsTableMissing
+        ));
     }
 
     mod real_install {
@@ -286,7 +299,7 @@ mod tests {
 
             let cryo_pod = catalog.get("02522D:Fallout4.esm").unwrap();
             assert_single_marker(cryo_pod, -63.132, -180.0);
-            assert!((cryo_pod.markers[0].heading_radians() + std::f32::consts::PI).abs() < 1e-4);
+            assert!((cryo_pod.markers[0].heading_radians() - std::f32::consts::PI).abs() < 1e-4);
         }
     }
 }

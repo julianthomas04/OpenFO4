@@ -10,6 +10,10 @@ use crate::assets::{AssetRootEnv, resolve_asset_root};
 
 const SCHEMA: &str = include_str!("../../../../installer/file_converters/esm_schema.sql");
 
+/// Statements for a database from an installer that predates the script tables.
+pub(crate) const WITHOUT_SCRIPT_TABLES: &str = "DROP TABLE script_attachments; DROP TABLE script_fragments;
+     DROP TABLE placed_linked_refs; DROP TABLE form_keywords;";
+
 /// The real schema in memory; `statements` run on it before the client reads it, and may drop
 /// columns to stand for a database from an older installer.
 pub(crate) fn database_with(statements: &str) -> DbClient {

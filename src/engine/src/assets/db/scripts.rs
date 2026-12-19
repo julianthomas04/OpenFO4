@@ -378,7 +378,7 @@ pub(super) fn enable_children(conn: &Connection) -> anyhow::Result<EnableChildre
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::db::test_support::{database_with, installed_database};
+    use crate::assets::db::test_support::{WITHOUT_SCRIPT_TABLES, database_with, installed_database};
     use crate::papyrus::PropertyValue;
 
     fn int(name: &str, value: i32) -> PropertyInput {
@@ -702,10 +702,7 @@ mod tests {
 
     #[test]
     fn without_the_script_tables_no_reference_has_scripts_or_links() {
-        let db = database_with(
-            "DROP TABLE script_attachments; DROP TABLE script_fragments;
-             DROP TABLE placed_linked_refs; DROP TABLE form_keywords;",
-        );
+        let db = database_with(WITHOUT_SCRIPT_TABLES);
 
         assert!(!db.scripts_available());
         let owners = [ScriptOwner {
