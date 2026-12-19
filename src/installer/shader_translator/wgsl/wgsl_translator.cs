@@ -283,7 +283,7 @@ namespace AssetConverter.ShaderTranslation.Wgsl
                 _resources[reg] = info with { UsedWithCompare = true };
         }
 
-        private static Kind ElementKind(uint returnTypeToken) => (ResourceReturnType)(returnTypeToken & 0xF) switch
+        internal static Kind ElementKind(uint returnTypeToken) => (ResourceReturnType)(returnTypeToken & 0xF) switch
         {
             ResourceReturnType.SignedInt => Kind.I32,
             ResourceReturnType.UnsignedInt => Kind.U32,
@@ -392,6 +392,8 @@ namespace AssetConverter.ShaderTranslation.Wgsl
             foreach (var (reg, info) in _uavs.OrderBy(k => k.Key))
             {
                 var b = Binding(_map.UnorderedAccess, "u", reg);
+                if (b.DefaultedUavFormat && !b.External)
+                    sb.AppendLn($"// Stand-in L1: {b.UavFormat} is a default for {b.Name}; the game's texel format is not in the DXBC.");
                 if (info.Raw || info.Structured)
                     Declare("u", reg, b, IsAtomicBuffer(OperandType.UnorderedAccessView, reg) ? "array<atomic<u32>>" : "array<u32>", "<storage, read_write>");
                 else
