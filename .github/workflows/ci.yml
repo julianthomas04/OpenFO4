@@ -159,6 +159,20 @@ jobs:
         run: python -m unittest discover -s tests/installer_python -v
       - name: unittest (repo guard)
         run: python -m unittest discover -s tests/repo_guard -v
+      - name: unittest (licensing inventory check)
+        run: python -m unittest discover -s tests/licensing -v
+
+  licensing:
+    name: licensing
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: shipped Cargo dependencies have reviewed license and source inventory
+        run: python tools/licensing/release.py check --repo .
 
   dotnet:
     name: dotnet
