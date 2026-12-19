@@ -204,10 +204,31 @@ class PreparePackageSelectionTests(TempRepo):
                          release.nuget_dependency_ids(self.repo))
 
 
-class PackagePreparationTests(unittest.TestCase):
-    def test_package_preparation_rejects_missing_inventory_with_the_same_message(self):
-        with self.assertRaisesRegex(release.ReleaseError, "Add license/source inventory for dependencies: cargo:a/1.0.0, cargo:b/2.0.0"):
-            release.require_reviewed({"cargo:b/2.0.0", "cargo:a/1.0.0"}, [])
+class PackageComponentsTests(TempRepo):
+    def setUp(self):
+        super().setUp()
+        (self.repo / "tools/licensing/source-curation.json").write_text(
+            '{"sourceFilters": [], "materializedLinks": []}', encoding="utf-8")
+        for name, ids in (("cargo_dependency_ids", {"cargo:a/1.0.0"}), ("nuget_dependency_ids", {"nuget:b/2.0.0"})):
+            patcher = mock.patch.object(release, name, return_value=ids)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def write_ledger(self, *components):
+        path = self.repo / "tools/licensing/reviewed-packages.json"
+        path.write_text(json.dumps({"schema": 1, "components": list(components)}), encoding="utf-8")
+
+    def test_every_shipped_component_is_staged_as_runtime(self):
+        self.write_ledger(component("cargo:a/1.0.0"), component("nuget:B/2.0.0"), component("cargo:unused/1.0.0"),
+                          component("native:tool", role="runtime"), component("native:dev-only"))
+        staged = release.package_components(self.repo)
+        self.assertEqual(["cargo:a/1.0.0", "nuget:B/2.0.0", "native:tool"], [entry["id"] for entry in staged])
+        self.assertEqual({"runtime"}, {entry["role"] for entry in staged})
+
+    def test_an_unreviewed_dependency_stops_preparation(self):
+        self.write_ledger(component("cargo:a/1.0.0"))
+        with self.assertRaisesRegex(release.ReleaseError, "^Add license/source inventory for dependencies: nuget:b/2.0.0$"):
+            release.package_components(self.repo)
 
 
 if __name__ == "__main__":
