@@ -359,9 +359,11 @@ impl AnimatedObjectState {
                 self.copy_graph_pose(&graph)
             }
             Ok(EventReply::Ignored(ref reason)) => {
-                let near = graph.near_event(name).map_or_default(|event| {
-                    format!(" (the graph has '{event}', without the blanks)")
-                });
+                let near = match reason {
+                    IgnoredEvent::UnknownEvent { .. } => graph.near_event(name),
+                    IgnoredEvent::NotAcceptedInState { .. } => None,
+                }
+                .map_or_default(|event| format!(" (the graph has '{event}', without the blanks)"));
                 warn!(
                     "anim: {} in graph {}, state {}, ignored the event '{name}': {reason}{near}",
                     self.refr,

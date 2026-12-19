@@ -25,31 +25,42 @@ pub struct EventsDifferOnlyInCase {
 /// `Stage2`). The graph's own text keys keep matching exactly.
 #[derive(Debug)]
 pub struct ScriptEvents {
-    by_folded_name: HashMap<String, EventId>,
+    /// The graph's event names, by [`EventId`].
+    names: Vec<String>,
 }
 
 impl ScriptEvents {
-    pub fn new(names: &NameTable) -> Result<Self, EventsDifferOnlyInCase> {
-        let mut by_folded_name = HashMap::with_capacity(names.event_count());
-        for id in (0..names.event_count()).map(|index| EventId(index as u32)) {
-            let name = names.event_name(id);
-            match by_folded_name.entry(name.to_ascii_lowercase()) {
+    pub fn new(table: &NameTable) -> Result<Self, EventsDifferOnlyInCase> {
+        let names: Vec<String> = (0..table.event_count())
+            .map(|index| table.event_name(EventId(index as u32)).to_owned())
+            .collect();
+        let mut seen: HashMap<String, &str> = HashMap::with_capacity(names.len());
+        for name in &names {
+            match seen.entry(name.to_ascii_lowercase()) {
                 Entry::Occupied(taken) => {
                     return Err(EventsDifferOnlyInCase {
-                        first: names.event_name(*taken.get()).to_owned(),
-                        second: name.to_owned(),
+                        first: (*taken.get()).to_owned(),
+                        second: name.clone(),
                     });
                 }
                 Entry::Vacant(free) => {
-                    free.insert(id);
+                    free.insert(name);
                 }
             }
         }
-        Ok(Self { by_folded_name })
+        Ok(Self { names })
     }
 
+    /// A graph has few events, so a scan that allocates nothing beats hashing a folded copy.
     fn find(&self, name: &str) -> Option<EventId> {
-        self.by_folded_name.get(&name.to_ascii_lowercase()).copied()
+        self.names
+            .iter()
+            .position(|event| event.eq_ignore_ascii_case(name))
+            .map(|index| EventId(index as u32))
+    }
+
+    fn name(&self, event: EventId) -> &str {
+        &self.names[event.0 as usize]
     }
 }
 
@@ -171,16 +182,17 @@ impl ObjectGraph {
         })
     }
 
-    /// The graph's event that `name` names once its surrounding blanks are cut, for a name the
-    /// graph does not know as given; scripts get no such match.
-    pub fn near_event(&self, name: &str) -> Option<&str> {
-        let trimmed = name.trim();
-        if trimmed == name || self.events.find(name).is_some() {
+    /// The graph's event that `unknown`, a name [`Self::send_event`] answered with
+    /// [`IgnoredEvent::UnknownEvent`], names once its surrounding blanks are cut; scripts get no
+    /// such match.
+    pub fn near_event(&self, unknown: &str) -> Option<&str> {
+        let trimmed = unknown.trim();
+        if trimmed.len() == unknown.len() {
             return None;
         }
         self.events
             .find(trimmed)
-            .map(|event| self.instance.names().event_name(event))
+            .map(|event| self.events.name(event))
     }
 
     /// Whether the graph shows a still pose that only an event can change: no transition is
