@@ -55,8 +55,8 @@ pub struct SoundOutputModel {
     pub distance_attenuation: DistanceAttenuation,
 }
 
-/// What the model's ATTN record says about the loss of level with distance, in game units and
-/// percent of the amplitude.
+/// What the model's `ATTN` record and flags say about the loss of level with distance, in game
+/// units and percent of the amplitude.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AttenuationData {
     pub fade_in_start: f32,
@@ -65,17 +65,21 @@ pub struct AttenuationData {
     pub fade_out_end: f32,
     pub fade_in_curve: [u8; 4],
     pub fade_out_curve: [u8; 4],
+    /// Bit 0x01 of the model's `NAM1` flags, which xEdit names "attenuates with distance". Taken
+    /// from that name; no capture has measured a model without it.
+    pub attenuates_with_distance: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum DistanceAttenuation {
-    /// The database predates the extraction of the ATTN columns, so nothing is known.
+    /// The database predates the extraction of the `ATTN` columns, so nothing is known.
     #[default]
     NotExtracted,
-    /// The model has no ATTN record.
+    /// The model has no `ATTN` record.
     Absent,
     Data(AttenuationData),
 }
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SoundCatalog {
     /// Only the descriptors reachable from the roots through compound children and base descriptors.
@@ -387,7 +391,8 @@ fn load_output_models(conn: &Connection) -> anyhow::Result<HashMap<String, Sound
     .collect()
 }
 
-const ATTENUATION_COLUMNS: [&str; 12] = [
+/// The columns the attenuation is read from: the twelve values of the `ATTN` record, then the flags.
+const ATTENUATION_COLUMNS: [&str; 13] = [
     "fade_in_start",
     "fade_in_end",
     "fade_out_start",
@@ -400,7 +405,13 @@ const ATTENUATION_COLUMNS: [&str; 12] = [
     "fade_out_curve_2",
     "fade_out_curve_3",
     "fade_out_curve_4",
+    "flags",
 ];
+
+/// How many of `ATTENUATION_COLUMNS` the `ATTN` record fills; the flags come after them.
+const ATTN_VALUES: usize = 12;
+const FLAGS_COLUMN: usize = ATTN_VALUES;
+const ATTENUATES_WITH_DISTANCE_FLAG: i64 = 0x01;
 
 /// Whether the `ATTN` columns exist: a database from before their extraction has none of them,
 /// and a database with only some of them is broken.
@@ -430,7 +441,7 @@ fn read_distance_attenuation(
     if !extracted {
         return Ok(DistanceAttenuation::NotExtracted);
     }
-    if record.iter().all(Option::is_none) {
+    if record[..ATTN_VALUES].iter().all(Option::is_none) {
         return Ok(DistanceAttenuation::Absent);
     }
     let value = |index: usize| required(record[index], ATTENUATION_COLUMNS[index], row);
@@ -449,6 +460,7 @@ fn read_distance_attenuation(
         fade_out_end: real32(value(3)?),
         fade_in_curve: curve(4)?,
         fade_out_curve: curve(8)?,
+        attenuates_with_distance: value(FLAGS_COLUMN)? as i64 & ATTENUATES_WITH_DISTANCE_FLAG != 0,
     }))
 }
 
@@ -714,6 +726,7 @@ mod tests {
             ("fade_out_curve_2", 20.0),
             ("fade_out_curve_3", 5.0),
             ("fade_out_curve_4", 0.0),
+            ("flags", 1.0),
         ] {
             set_model_column(&conn, column, value);
         }
@@ -729,8 +742,62 @@ mod tests {
                 fade_out_end: 4000.0,
                 fade_in_curve: [100; 4],
                 fade_out_curve: [50, 20, 5, 0],
+                attenuates_with_distance: true,
             })
         );
+    }
+
+    #[test]
+    fn the_attenuates_with_distance_flag_is_bit_zero_of_the_model_flags() {
+        for (flags, attenuates) in [
+            (1.0, true),
+            (0.0, false),
+            (f64::from(0xFE), false),
+            (f64::from(0xFF), true),
+        ] {
+            let conn = connection();
+            set_model_column(&conn, "fade_out_end", 4000.0);
+            for column in ATTENUATION_COLUMNS[..ATTN_VALUES]
+                .iter()
+                .filter(|c| **c != "fade_out_end")
+            {
+                set_model_column(&conn, column, 0.0);
+            }
+            set_model_column(&conn, "flags", flags);
+
+            let catalog = load(&conn, &[ROOT]).unwrap();
+
+            let DistanceAttenuation::Data(data) = model_of(&catalog).distance_attenuation else {
+                panic!("the model has an ATTN record");
+            };
+            assert_eq!(data.attenuates_with_distance, attenuates, "flags {flags}");
+        }
+    }
+
+    #[test]
+    fn a_model_with_flags_but_no_attn_record_has_no_attenuation() {
+        let conn = connection();
+        set_model_column(&conn, "flags", 0.0);
+
+        let catalog = load(&conn, &[ROOT]).unwrap();
+
+        assert_eq!(
+            model_of(&catalog).distance_attenuation,
+            DistanceAttenuation::Absent
+        );
+    }
+
+    #[test]
+    fn an_attn_record_without_flags_is_an_error_naming_the_model() {
+        let conn = connection();
+        for column in &ATTENUATION_COLUMNS[..ATTN_VALUES] {
+            set_model_column(&conn, column, 1.0);
+        }
+
+        let message = format!("{:#}", load(&conn, &[ROOT]).unwrap_err());
+
+        assert!(message.contains(MODEL), "{message}");
+        assert!(message.contains("flags is NULL"), "{message}");
     }
 
     #[test]

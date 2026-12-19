@@ -110,6 +110,7 @@ mod tests {
             fade_out_end: 4000.0,
             fade_in_curve: [100; 4],
             fade_out_curve: [50, 20, 5, 0],
+            attenuates_with_distance: true,
         }
     }
 

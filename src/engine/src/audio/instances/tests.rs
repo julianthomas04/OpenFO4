@@ -433,6 +433,7 @@ fn klaxon_attenuation() -> AttenuationData {
         fade_out_end: 4000.0,
         fade_in_curve: [100; 4],
         fade_out_curve: [50, 20, 5, 0],
+        attenuates_with_distance: true,
     }
 }
 
@@ -544,6 +545,33 @@ mod positioned {
         rig.peak_over(SHORT);
 
         assert_eq!(rig.peak_over(SHORT), here);
+    }
+
+    fn peak_with_flag(attenuates_with_distance: bool, distance: f32) -> f32 {
+        let mut data = klaxon_attenuation();
+        data.attenuates_with_distance = attenuates_with_distance;
+        let mut rig = Rig::from_catalog(
+            catalog_with_attenuation(DistanceAttenuation::Data(data)),
+            Some(SoundFileLoops::default()),
+        );
+        rig.sync_with(Some(LISTENER), false);
+        rig.play_at(LISTENER + Vec3::new(distance, 0.0, 0.0));
+        rig.peak_over(SHORT);
+        rig.peak_over(SHORT)
+    }
+
+    #[test]
+    fn a_model_whose_flags_say_it_attenuates_with_distance_fades() {
+        assert_eq!(peak_with_flag(true, 5_000.0), 0.0);
+        assert!(peak_with_flag(true, 100.0) > 0.0);
+    }
+
+    #[test]
+    fn a_model_whose_flags_do_not_say_it_attenuates_with_distance_does_not_fade() {
+        let near = peak_with_flag(false, 100.0);
+
+        assert!(near > 0.0);
+        assert_eq!(peak_with_flag(false, 5_000.0), near);
     }
 
     #[test]

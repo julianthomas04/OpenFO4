@@ -341,8 +341,9 @@ fn category_of(descriptor: &SoundDescriptor) -> Result<&str, SoundError> {
     })
 }
 
-/// The fall of level with distance of a positioned source; none for any other. A model whose
-/// attenuation was never extracted is an error: the sound would play without it unnoticed.
+/// The fall of level with distance of a positioned source; none for any other, and none for a model
+/// whose flags do not say it attenuates with distance. A model whose attenuation was never
+/// extracted is an error: the sound would play without it unnoticed.
 fn distance_gain_of(
     descriptor: &SoundDescriptor,
     model: &SoundOutputModel,
@@ -356,6 +357,7 @@ fn distance_gain_of(
             Err(SoundError::AttenuationNotExtracted(model.form_key.clone()))
         }
         DistanceAttenuation::Absent => Ok(None),
+        DistanceAttenuation::Data(data) if !data.attenuates_with_distance => Ok(None),
         DistanceAttenuation::Data(data) => {
             DistanceGain::from_attenuation(data)
                 .map(Some)
