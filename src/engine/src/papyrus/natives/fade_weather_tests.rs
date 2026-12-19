@@ -168,7 +168,22 @@ fn a_time_that_is_not_finite_makes_the_call_do_nothing_whichever_argument_it_is_
                 [request(true, FadeColour::Black, 0.5, 1.0, true)],
                 "delay {delay}, duration {duration}: only the finite call counts"
             );
-            assert_eq!(harness.vm.stats().errors, 0, "the script goes on");
+            assert_eq!(
+                harness.vm.stats().errors,
+                1,
+                "the refused call is a script error and the script goes on"
+            );
         }
     }
+}
+
+#[test]
+fn every_refused_call_raises_a_script_error_not_only_the_first() {
+    let body = fade_call(func("OnInit"), (true, true, f32::NAN, 1.0, true));
+    let (harness, effects) = run(fade_call(body, (false, true, 1.0, f32::INFINITY, false)));
+
+    assert_eq!(requested(&effects), []);
+    let stats = harness.vm.stats();
+    assert_eq!(stats.errors, 2);
+    assert_eq!(stats.errors_by_kind, [("A native function failed", 2)]);
 }

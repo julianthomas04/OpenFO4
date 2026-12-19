@@ -88,6 +88,8 @@ pub(crate) enum NativeError {
     NoInstance,
     #[error("the input layer was deleted")]
     LayerGone,
+    #[error("{name} is {value}, which is no time, so the call does nothing")]
+    NotATime { name: &'static str, value: f32 },
     #[error(transparent)]
     Quests(#[from] QuestHostError),
 }
