@@ -197,6 +197,12 @@ not pick from is logged and ignored.
 - The fades take longer than the original's and start earlier. Measured in
   `20261218-2206-qp_fade`, a 3 s fade takes 2.4 to 2.9 s, a 2 s fade 1.8 to
   1.9 s, and a fade without a delay starts about 0.4 s after the call.
+- A fade that asks for another colour while a cover is held takes that colour
+  at once: a held white cover turns black the moment a black fade-in is asked.
+  The original's behaviour is not measured.
+- The fade runs on world time, so it stands still while the Pip-Boy holds the
+  world (ASSUMED). A capture that decides it starts a fade with a long delay and
+  opens the Pip-Boy during the delay.
 - The exit of Vault 111 also runs two image-space effects, `VaultExitImod`
   (04290B, 27 s) and `BlackHalfSecond` (054797). `VaultExitImod` is black until
   1.5 s and clear by 6 s, blurs the picture until about 23 s and over-exposes it

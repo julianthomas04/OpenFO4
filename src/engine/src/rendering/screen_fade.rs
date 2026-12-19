@@ -111,7 +111,9 @@ impl ScreenFade {
         });
     }
 
-    /// Moves the fade `dt` seconds on.
+    /// Moves the fade `dt` seconds on. ASSUMED: `dt` is world time, so the fade stands still
+    /// while the Pip-Boy holds the world. A capture that decides it: a fade started with a long
+    /// delay and the Pip-Boy opened during the delay, to see whether the fade runs on meanwhile.
     pub fn advance(&mut self, dt: f32) {
         let dt = dt.max(0.0);
         if self.alpha > 0.0 {
@@ -264,6 +266,20 @@ mod tests {
         run(&mut screen, 1.0);
 
         assert_eq!(alpha(&screen), 1.0);
+    }
+
+    /// A known difference, not a fix: the original's behaviour here was not measured. The colour
+    /// belongs to the fade that was asked last, so it changes at once, with the cover held.
+    #[test]
+    fn a_black_fade_in_after_a_held_white_cover_flips_to_black_at_once_known_difference() {
+        let mut screen = ScreenFade::default();
+        screen.request(fade(true, FadeColour::White, 0.0, 0.0, true));
+        run(&mut screen, 1.0);
+        assert_eq!(painted(&screen), Some((FadeColour::White, 1.0)));
+
+        screen.request(fade(false, FadeColour::Black, 2.0, 1.0, false));
+
+        assert_eq!(painted(&screen), Some((FadeColour::Black, 1.0)));
     }
 
     #[test]
