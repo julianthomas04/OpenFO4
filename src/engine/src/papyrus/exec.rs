@@ -751,6 +751,7 @@ impl Machine {
             world: &mut self.world,
             host: context.host,
             quests: &mut *context.quests,
+            sounds: &mut *context.sounds,
             effects: context.effects,
             posts: &mut posts,
             random: self.random.as_mut(),

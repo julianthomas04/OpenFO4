@@ -33,6 +33,8 @@ const LEVER: &str = "0A17A5:Fallout4.esm";
 struct Linked {
     link: ScriptLink,
     vm: Option<ScriptVm>,
+    /// The sounds the scripts start.
+    sounds: crate::papyrus::test_vm::FakeSounds,
     /// The simulation the scripts' quest natives reach; it knows no quest until a test installs
     /// some.
     sim: SimWorld,
@@ -43,6 +45,7 @@ fn started(mut link: ScriptLink) -> Linked {
     Linked {
         link,
         vm,
+        sounds: crate::papyrus::test_vm::FakeSounds::default(),
         sim: flat_world(),
     }
 }
@@ -81,13 +84,24 @@ fn installed_new_game(persistent: bool) -> quest_read_ahead::InstalledQuests {
 
 impl Linked {
     fn tick_with_budget(&mut self, dt: f32, budget: &mut dyn Budget) -> Vec<EngineAction> {
-        self.link
-            .tick_with_budget(self.vm.as_mut(), dt, budget, &mut self.sim)
+        self.link.tick_with_budget(
+            self.vm.as_mut(),
+            dt,
+            budget,
+            &mut self.sim,
+            &mut self.sounds,
+        )
     }
 
     /// A frame whose script work began at `started`.
     fn tick_from(&mut self, dt: f32, started: std::time::Instant) -> Vec<EngineAction> {
-        self.link.tick(self.vm.as_mut(), dt, started, &mut self.sim)
+        self.link.tick(
+            self.vm.as_mut(),
+            dt,
+            started,
+            &mut self.sim,
+            &mut self.sounds,
+        )
     }
 
     fn tick(&mut self, dt: f32) -> Vec<EngineAction> {
@@ -96,6 +110,7 @@ impl Linked {
             dt,
             std::time::Instant::now(),
             &mut self.sim,
+            &mut self.sounds,
         )
     }
 
@@ -7961,5 +7976,155 @@ mod lever_chain {
             [message("opened by the player")],
             "the lever's scripts hear OnOpen with the player as the activator"
         );
+    }
+}
+
+mod sound_wait {
+    //! `Sound.PlayAndWait`: the script resumes with true once the sound has played for its length
+    //! and with false when it was cut short or could not start; `Sound.Play` does not wait.
+
+    use super::*;
+
+    const WAITER: &str = "W";
+    const SOUND: &str = "snd";
+
+    fn frames(link: &mut Linked, dt: f32, count: usize) -> Vec<EngineAction> {
+        (0..count)
+            .flat_map(|_| link.tick_with_budget(dt, &mut InstructionBudget::new(100_000)))
+            .collect()
+    }
+
+    fn sound_user(call: &str) -> ObjectBuilder {
+        let body = func("OnActivate")
+            .param("akActionRef", "ObjectReference")
+            .local("result", "String");
+        let body = if call == "PlayAndWait" {
+            body.local("done", "Bool")
+                .method(
+                    "PlayAndWait",
+                    id("::TheSound_var"),
+                    "done",
+                    vec![id("self")],
+                )
+                .op(Opcode::Cast, [id("result"), id("done")])
+        } else {
+            body.local("playing", "Int")
+                .method("Play", id("::TheSound_var"), "playing", vec![id("self")])
+                .op(Opcode::Cast, [id("result"), id("playing")])
+        };
+        script("SoundUser")
+            .parent("ObjectReference")
+            .variable("::TheSound_var", "Sound", none())
+            .auto_property("TheSound", "Sound", "::TheSound_var")
+            .function(body.global_call("Debug", "Notification", "::nonevar", vec![id("result")]))
+    }
+
+    /// What the host does with the sound of the user.
+    #[derive(Clone, Copy)]
+    enum Host {
+        PlaysForASecond,
+        PlaysFor(f32),
+        Loops,
+        Refuses,
+    }
+
+    /// The user has loaded and is about to be activated.
+    fn user(call: &str, host: Host) -> Linked {
+        let mut link = link_with(base_types().add(sound_user(call)));
+        match host {
+            Host::PlaysForASecond => {}
+            Host::PlaysFor(seconds) => {
+                link.sounds.lengths.insert(SOUND.to_owned(), Some(seconds));
+            }
+            Host::Loops => {
+                link.sounds.lengths.insert(SOUND.to_owned(), None);
+            }
+            Host::Refuses => {
+                link.sounds.refused.insert(SOUND.to_owned());
+            }
+        }
+        let cell = Arc::new(CellScripts {
+            placements: vec![placement(WAITER, true)],
+            scripts: HashMap::from([(
+                WAITER.to_owned(),
+                vec![AttachedScript {
+                    name: "SoundUser".to_owned(),
+                    properties: vec![object_property("TheSound", SOUND, None)],
+                }],
+            )]),
+            ..CellScripts::default()
+        });
+        load(&mut link, &cell);
+        run(&mut link);
+        link
+    }
+
+    fn activate(link: &mut Linked) -> Vec<EngineAction> {
+        link.activate(WAITER, Some(&player_form().identity));
+        run(link)
+    }
+
+    #[test]
+    fn play_starts_the_sound_at_the_reference_and_answers_its_id_without_waiting() {
+        let mut link = user("Play", Host::PlaysForASecond);
+
+        let actions = activate(&mut link);
+
+        assert_eq!(actions, [message("1")]);
+        assert_eq!(
+            link.sounds.played,
+            [(
+                "SoundUser".to_owned(),
+                SOUND.to_owned(),
+                Some(WAITER.to_owned()),
+                1
+            )]
+        );
+    }
+
+    #[test]
+    fn play_answers_zero_when_the_sound_cannot_start() {
+        let mut link = user("Play", Host::Refuses);
+
+        assert_eq!(activate(&mut link), [message("0")]);
+    }
+
+    #[test]
+    fn the_script_resumes_with_true_when_the_length_of_the_sound_has_passed() {
+        let mut link = user("PlayAndWait", Host::PlaysFor(2.0));
+        assert_eq!(activate(&mut link), []);
+
+        assert_eq!(frames(&mut link, 0.0625, 31), []);
+        assert_eq!(frames(&mut link, 0.0625, 1), [message("True")]);
+        assert_eq!(frames(&mut link, 1.0, 5), [], "it resumes once");
+    }
+
+    #[test]
+    fn the_script_resumes_with_false_at_once_when_the_sound_cannot_start() {
+        let mut link = user("PlayAndWait", Host::Refuses);
+
+        assert_eq!(activate(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn a_looping_sound_holds_the_script_until_the_sounds_are_cut() {
+        let mut link = user("PlayAndWait", Host::Loops);
+        activate(&mut link);
+
+        assert_eq!(frames(&mut link, 1.0, 600), []);
+
+        link.sounds_cut();
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn cutting_the_sounds_ends_the_wait_for_a_sound_that_would_have_ended_with_false() {
+        let mut link = user("PlayAndWait", Host::PlaysFor(30.0));
+        activate(&mut link);
+        assert_eq!(frames(&mut link, 1.0, 5), []);
+
+        link.sounds_cut();
+
+        assert_eq!(run(&mut link), [message("False")]);
     }
 }

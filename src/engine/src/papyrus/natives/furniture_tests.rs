@@ -112,7 +112,7 @@ fn is_furniture_in_use_answers_the_host_whether_or_not_reservations_are_ignored(
 
 #[test]
 fn both_natives_refuse_a_call_without_a_self_object() {
-    use crate::papyrus::effects::NoQuests;
+    use crate::papyrus::effects::{NoQuests, NoSounds};
     use crate::papyrus::name::Name;
     use crate::papyrus::natives::{NativeCall, NativeError, NativeTable};
     use crate::papyrus::object::World;
@@ -142,6 +142,7 @@ fn both_natives_refuse_a_call_without_a_self_object() {
             world: &mut world,
             host: &FakeHost::default(),
             quests: &mut quests,
+            sounds: &mut NoSounds,
             effects: &mut effects,
             posts: &mut posts,
             random: &mut random,

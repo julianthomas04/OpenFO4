@@ -155,7 +155,8 @@ use crate::assets::sky_game_settings::load_sky_game_config;
 use crate::audio::weather::load_or_report;
 use crate::audio::world_music_loader::{load_world_music, seed_from_clock};
 use crate::audio::{
-    AudioError, AudioFrame, AudioSystem, Footsteps, PLACE_POLLS_PER_SECOND, PlacePoll,
+    AudioError, AudioFrame, AudioSystem, Footsteps, LazySoundResolver, PLACE_POLLS_PER_SECOND,
+    PlacePoll,
 };
 use crate::bethesda_space::UNITS_FROM_ENGINE;
 use crate::conditions::GameTime;
@@ -885,6 +886,8 @@ pub struct State {
     auto_anim: AutoAnim,
     /// The Papyrus virtual machine and the scripted references it runs.
     scripts: script_link::ScriptLink,
+    /// Where the lengths of script sounds come from when there is no audio device.
+    sound_timing: Option<LazySoundResolver>,
     /// Dev override (`OPENFO4_AUTO_CHARACTER`): spawn skinned characters playing given clips.
     auto_characters: AutoCharacters,
     reveal_texture_check: RevealTextureCheck,
@@ -2431,6 +2434,14 @@ impl State {
                 audio.set_weather(weather_sounds);
             }
         }
+        let sound_timing = audio.is_none().then(|| {
+            load_animation_sounds(
+                &db_path,
+                Path::new(&layout::audio_dir(asset_server.asset_location())),
+                seed_from_clock(),
+            )
+        });
+        let sound_timing = sound_timing.flatten();
         let menu_video = MenuVideo::new(
             settings.menu_video,
             Path::new(asset_server.asset_location()),
@@ -2699,6 +2710,7 @@ impl State {
             ragdoll_objects: RagdollObjects::default(),
             auto_anim: AutoAnim::from_env(),
             scripts,
+            sound_timing,
             auto_characters: AutoCharacters::from_env(),
             reveal_texture_check: RevealTextureCheck::default(),
             sim,
@@ -4548,6 +4560,9 @@ impl State {
     fn sync_audio(&mut self, dt: f32) -> Result<(), AudioError> {
         self.play_footsteps()?;
         self.play_animation_sounds()?;
+        if !matches!(self.flow.phase(), Phase::Revealing | Phase::InGame) {
+            self.scripts.sounds_cut();
+        }
         if self.audio.is_none() {
             return Ok(());
         }

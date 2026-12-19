@@ -30,6 +30,8 @@ mod quests;
 mod scenes;
 mod script_doors;
 mod script_move;
+mod sound_waits;
+mod sounds;
 mod state_hooks;
 mod variables;
 
@@ -43,7 +45,7 @@ use crate::assets::db::scripts::ScriptFragment;
 use crate::assets::script_files::{QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH};
 use crate::papyrus::{
     Budget, ControlSet, HostForm, HostIdentity, LOG_TARGET, LatentToken, ScreenFadeRequest,
-    ScriptEffect, ScriptSource, ScriptVm, TimeBudget, Value, VmStats,
+    ScriptEffect, ScriptSource, ScriptVm, SoundHost, TimeBudget, Value, VmStats,
 };
 use crate::random::RandomSource;
 use crate::rendering::animated_objects::{AnimationLost, DoorState, MarkerReached};
@@ -66,6 +68,8 @@ use quest_events::{Holder, MIN_TRANSLATED_PER_FRAME, QuestEvents, StageFragments
 use quest_scripts::QuestAttachPass;
 pub(crate) use quest_scripts::QuestScripts;
 use quests::{QuestSeam, resolve_properties};
+use sound_waits::SoundWaits;
+pub(in crate::rendering) use sounds::SoundSeam;
 
 /// The engine's quest wiring, the installed quest world and the enable state scripts keep, for
 /// tests outside the machine.
@@ -351,6 +355,8 @@ pub(crate) struct ScriptLink {
     /// The scripts waiting in `PlayAnimationAndWait`.
     animation_waits: AnimationWaits,
     scenes: scenes::SceneLink,
+    /// The scripts waiting in `Sound.PlayAndWait`.
+    sound_waits: SoundWaits,
     /// Frames served since the start-up queue was filled, while it holds work.
     startup_frames: Option<u32>,
     budget: Duration,
@@ -386,6 +392,7 @@ impl ScriptLink {
             resets: Vec::new(),
             animation_waits: AnimationWaits::default(),
             scenes: scenes::SceneLink::default(),
+            sound_waits: SoundWaits::default(),
             startup_frames: None,
             budget,
             stats: None,
@@ -411,6 +418,7 @@ impl ScriptLink {
             resets: Vec::new(),
             animation_waits: AnimationWaits::default(),
             scenes: scenes::SceneLink::default(),
+            sound_waits: SoundWaits::default(),
             startup_frames: None,
             budget: Duration::ZERO,
             stats: None,
@@ -770,16 +778,18 @@ impl ScriptLink {
     /// together within the frame's budget, and turns their effects into engine actions. The
     /// budget counts from `started`, the moment the frame began its script work, so following
     /// cells in and out (`apply_cell_events`) is charged too. The scripts' quest, alias and global
-    /// variable natives change `sim`'s quest system at once.
+    /// variable natives change `sim`'s quest system at once, and the sound natives start their
+    /// sounds in `sounds`.
     pub(crate) fn tick(
         &mut self,
         vm: Option<&mut ScriptVm>,
         dt: f32,
         started: Instant,
         sim: &mut SimWorld,
+        sounds: &mut dyn SoundHost,
     ) -> Vec<EngineAction> {
         let mut budget = TimeBudget::until(started + self.budget);
-        self.tick_with_budget(vm, dt, &mut budget, sim)
+        self.tick_with_budget(vm, dt, &mut budget, sim, sounds)
     }
 
     pub(crate) fn tick_with_budget(
@@ -788,6 +798,7 @@ impl ScriptLink {
         dt: f32,
         budget: &mut dyn Budget,
         sim: &mut SimWorld,
+        sounds: &mut dyn SoundHost,
     ) -> Vec<EngineAction> {
         let Some(vm) = vm.filter(|_| self.enabled) else {
             return Vec::new();
@@ -796,6 +807,7 @@ impl ScriptLink {
         self.take_persistent();
         self.resume_animation_waits(vm, dt);
         self.advance_scenes(vm, dt, budget, sim);
+        self.resume_sound_waits(vm, dt);
         if self
             .quest_scripts_read
             .as_ref()
@@ -810,7 +822,13 @@ impl ScriptLink {
             let translated = self.queue_quest_events(budget, sim, minimum);
             minimum = 0;
             let fed = self.feed(vm, budget, Lane::Foreground, sim);
-            effects.extend(vm.run_with_host(step, budget, &self.world, &mut QuestSeam::new(sim)));
+            effects.extend(vm.run_with_host(
+                step,
+                budget,
+                &self.world,
+                &mut QuestSeam::new(sim),
+                sounds,
+            ));
             // Counted once the frame ran, so a shutdown that ends within a long frame is not
             // given up on before it ran.
             for reset in &mut self.resets {
@@ -822,7 +840,13 @@ impl ScriptLink {
             }
         }
         if self.feed(vm, budget, Lane::Startup, sim) {
-            effects.extend(vm.run_with_host(0.0, budget, &self.world, &mut QuestSeam::new(sim)));
+            effects.extend(vm.run_with_host(
+                0.0,
+                budget,
+                &self.world,
+                &mut QuestSeam::new(sim),
+                sounds,
+            ));
         }
         self.count_startup_frame();
         self.quest_pass.settle(vm, dt);
@@ -856,6 +880,21 @@ impl ScriptLink {
         for token in ended {
             self.animation_waits.abandon(token);
         }
+    }
+
+    /// Resumes the scripts whose `PlayAndWait` ended since the last frame.
+    fn resume_sound_waits(&mut self, vm: &mut ScriptVm, dt: f32) {
+        self.sound_waits.advance(dt);
+        for (token, played_to_the_end) in self.sound_waits.take_completed() {
+            if let Err(error) = vm.complete_latent(token, Value::Bool(played_to_the_end)) {
+                tracing::warn!(target: LOG_TARGET, "{error}");
+            }
+        }
+    }
+
+    /// The sounds were cut: the scripts that wait for one resume with false.
+    pub(crate) fn sounds_cut(&mut self) {
+        self.sound_waits.cut();
     }
 
     /// The engine's own motion (an activation), a clip a script played, or an event a behavior
@@ -1297,6 +1336,9 @@ impl ScriptLink {
                         event,
                         token,
                     });
+                }
+                ScriptEffect::SoundWait { token, seconds } => {
+                    self.sound_waits.begin(token, seconds);
                 }
                 ScriptEffect::SetEnabled { target, enabled } => {
                     let changes = self.world.set_enabled(&target.key, enabled);

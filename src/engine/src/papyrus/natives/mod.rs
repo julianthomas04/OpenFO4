@@ -22,6 +22,7 @@ mod math;
 mod object_reference;
 mod quest;
 mod script_object;
+mod sound;
 mod utility;
 mod weather;
 
@@ -40,7 +41,7 @@ use crate::random::RandomSource;
 use super::class::FunctionDef;
 use super::effects::{
     HostForm, HostIdentity, HostView, QuestHost, QuestHostError, QuestResult, ScriptEffect,
-    VariableReader,
+    SoundHost, VariableReader,
 };
 use super::events::Delivery;
 use super::name::Name;
@@ -113,6 +114,7 @@ pub(crate) struct NativeCall<'a> {
     pub world: &'a mut World,
     pub host: &'a dyn HostView,
     pub quests: &'a mut dyn QuestHost,
+    pub sounds: &'a mut dyn SoundHost,
     pub effects: &'a mut Vec<ScriptEffect>,
     /// Events for script instances, each on a stack of its own once the native has returned.
     pub posts: &'a mut Vec<(InstanceId, Delivery)>,
@@ -130,7 +132,7 @@ pub(crate) struct NativeTable {
     entries: HashMap<(Name, Name), NativeFn>,
 }
 
-const STANDARD: [&[NativeEntry]; 19] = [
+const STANDARD: &[&[NativeEntry]] = &[
     actor::NATIVES,
     alias::NATIVES,
     debug::NATIVES,
@@ -141,6 +143,7 @@ const STANDARD: [&[NativeEntry]; 19] = [
     object_reference::NATIVES,
     quest::NATIVES,
     script_object::NATIVES,
+    sound::NATIVES,
     utility::NATIVES,
     weather::NATIVES,
     game_pipboy::NATIVES,
@@ -154,7 +157,7 @@ const STANDARD: [&[NativeEntry]; 19] = [
 
 /// Every native the machine implements, across all files.
 pub(crate) fn standard_entries() -> impl Iterator<Item = &'static NativeEntry> {
-    STANDARD.into_iter().flatten()
+    STANDARD.iter().copied().flatten()
 }
 
 impl NativeTable {
@@ -314,6 +317,8 @@ mod fade_weather_tests;
 mod furniture_tests;
 #[cfg(test)]
 mod quest_tests;
+#[cfg(test)]
+mod sound_tests;
 #[cfg(test)]
 mod vault_route_tests;
 

@@ -6,7 +6,8 @@ use std::time::Duration;
 use crate::random::RandomSource;
 
 use super::effects::{
-    HostForm, HostIdentity, HostView, NoQuests, QuestHost, ScriptEffect, VariableReader,
+    HostForm, HostIdentity, HostView, NoQuests, NoSounds, QuestHost, ScriptEffect, SoundHost,
+    VariableReader,
 };
 use super::exec::{Callee, CastArguments};
 use super::library::{Library, LoadError, ScriptOutline, ScriptSource};
@@ -319,18 +320,20 @@ impl ScriptVm {
         budget: &mut dyn Budget,
         host: &dyn HostView,
     ) -> Vec<ScriptEffect> {
-        self.run_with_host(dt, budget, host, &mut NoQuests)
+        self.run_with_host(dt, budget, host, &mut NoQuests, &mut NoSounds)
     }
 
-    /// Like [`Self::run_with_budget`], with the quest system the natives change at once.
+    /// Like [`Self::run_with_budget`], with the quest system the natives change at once and the
+    /// sounds they start.
     pub fn run_with_host(
         &mut self,
         dt: f32,
         budget: &mut dyn Budget,
         host: &dyn HostView,
         quests: &mut dyn QuestHost,
+        sounds: &mut dyn SoundHost,
     ) -> Vec<ScriptEffect> {
-        self.machine.run(dt, budget, host, quests)
+        self.machine.run(dt, budget, host, quests, sounds)
     }
 
     /// An Int, Float or Bool variable of a live script instance, as the number a condition
