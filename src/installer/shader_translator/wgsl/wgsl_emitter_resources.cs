@@ -25,6 +25,9 @@ namespace AssetConverter.ShaderTranslation.Wgsl
                 case Opcode.Resinfo:
                     EmitResinfo(ins);
                     return true;
+                case Opcode.Lod:
+                    EmitLod(ins);
+                    return true;
                 case Opcode.LdRaw:
                 case Opcode.LdStructured:
                     EmitBufferLoad(ins);
@@ -208,6 +211,34 @@ namespace AssetConverter.ShaderTranslation.Wgsl
             if (IsDepth(info, tex))
                 call = $"vec4<f32>({call}, 0.0, 0.0, 1.0)";
             StoreTextureResult(dst, res, call, IsDepth(info, tex) ? Kind.F32 : info.Element);
+        }
+
+        /// <summary>Lower bound of the squared texel footprint, so a zero derivative gives a finite (very negative) unclamped LOD.</summary>
+        private const string MinimumSquaredFootprint = "1.0e-30";
+
+        /// <summary>
+        /// Stand-in L2: WGSL has no textureQueryLod, so the LOD is the base-2 logarithm of the larger screen-space derivative of the
+        /// coordinate in texels. Hardware derivative precision and LOD rounding, anisotropic filtering, the sampler's LOD limits and
+        /// bias, and the mip count of the game's own texture are not reproduced. The result is (clamped, unclamped, 0, 0) like DXBC.
+        /// </summary>
+        private void EmitLod(Instruction ins)
+        {
+            var dst = ins.Operands[0];
+            var res = SourceOfType(ins, OperandType.Resource);
+            var (info, tex) = TextureOf(res);
+            if (_program.Stage != ShaderStage.Pixel)
+                throw new WgslUnsupportedException($"{_name}: lod needs screen-space derivatives and is only supported in pixel shaders.");
+            if (info.Dimension != ResourceDimension.Texture2D)
+                throw Unsupported($"lod on {info.Dimension}");
+            Line("// Stand-in L2: lod emulated from the screen-space derivatives of the coordinate in texels.");
+            var coords = Read(ins.Operands[1], SlotMaskOf(CoordinateCount(info.Dimension)), Kind.F32);
+            var texels = Bind(new Val($"({coords.Text} * vec2<f32>(textureDimensions({tex.Name}, 0)))", Kind.F32, 2));
+            var dx = Bind(new Val($"dpdx({texels.Text})", Kind.F32, 2));
+            var dy = Bind(new Val($"dpdy({texels.Text})", Kind.F32, 2));
+            var unclamped = Bind(new Val(
+                $"(log2(max(max(dot({dx.Text}, {dx.Text}), dot({dy.Text}, {dy.Text})), {MinimumSquaredFootprint})) * 0.5)", Kind.F32, 1));
+            string clamped = $"clamp({unclamped.Text}, 0.0, f32(textureNumLevels({tex.Name}) - 1u))";
+            StoreTextureResult(dst, res, $"vec4<f32>({clamped}, {unclamped.Text}, 0.0, 0.0)", Kind.F32);
         }
 
         private void EmitResinfo(Instruction ins)
