@@ -8,10 +8,12 @@ use crate::assets::db::animation_sounds::AnimationSoundCatalog;
 use crate::assets::db::sound_catalog::{AttenuationData, DistanceAttenuation};
 use crate::assets::db::sound_file_loops::SoundFileLoop;
 use crate::audio::menu_pause::MENU_PAUSE_FADE;
-use crate::audio::test_support::footsteps::{STONE_FILE, all_files, catalog as sound_tables};
+use crate::audio::test_support::footsteps::{
+    SPRINT_FILE, STONE_FILE, all_files, catalog as sound_tables, compound, standard,
+};
 use crate::audio::test_support::{
-    HALF_SECOND_SAMPLES, MockAudio, PeakReader, SAMPLE_RATE, SEED, SharedBuffer,
-    mock_manager_settings, render, sine_flac, write_audio_file,
+    HALF_SECOND_SAMPLES, MockAudio, PeakReader, SAMPLE_RATE, SEED, SharedBuffer, flac_of_samples,
+    mock_manager_settings, render, render_buffer, sine_flac, undecodable_flac, write_audio_file,
 };
 use crate::audio::{AudioFrame, AudioSystem, LazySoundResolver, MenuMusicSettings};
 use crate::game_flow::Phase;
@@ -75,6 +77,10 @@ impl Rig {
 
     fn play(&mut self) -> u64 {
         self.audio.play_script_sound(SCRIPT, SOUND, None)
+    }
+
+    fn play_named(&mut self, name: &str) -> u64 {
+        self.audio.play_script_sound(SCRIPT, name, None)
     }
 
     fn play_at(&mut self, source: Vec3) -> u64 {
@@ -724,5 +730,180 @@ mod menus {
 
         assert_eq!(rig.live(), 0);
         assert_eq!(rig.peak_over(SHORT), 0.0);
+    }
+}
+
+const BOTH: &str = "Both";
+
+/// `BOTH` plays the stone file and the sprint file as two layers; the sprint file is the second.
+fn two_layer_catalog(looping: bool) -> AnimationSoundCatalog {
+    let mut catalog = catalog(looping);
+    let looping_flags = if looping { LOOPING_FLAGS } else { 0x0100 };
+    let mut second = standard("second", &[SPRINT_FILE], vec![]);
+    second.looping_flags = looping_flags;
+    catalog.sounds.descriptors.insert("second".into(), second);
+    catalog
+        .sounds
+        .descriptors
+        .insert("both".into(), compound("both", &["stone_sound", "second"]));
+    catalog
+        .by_editor_id
+        .insert(BOTH.to_ascii_lowercase(), "both".to_owned());
+    catalog
+}
+
+fn two_layer_rig(looping: bool) -> Rig {
+    Rig::from_catalog(two_layer_catalog(looping), Some(SoundFileLoops::default()))
+}
+
+mod layers {
+    use super::*;
+
+    const SECOND_LAYER_SAMPLES: u32 = 800;
+
+    fn shorter_second_layer(rig: &Rig) {
+        write_audio_file(
+            rig.root.path(),
+            SPRINT_FILE,
+            &sine_flac(SAMPLE_RATE, SECOND_LAYER_SAMPLES),
+        );
+    }
+
+    #[test]
+    fn an_instance_lives_until_its_longest_layer_ends() {
+        let mut rig = two_layer_rig(false);
+        shorter_second_layer(&rig);
+        assert_ne!(rig.play_named(BOTH), NO_INSTANCE);
+        render(&mut rig.audio, SAMPLE_RATE, FILE_LENGTH / 2);
+
+        rig.sync();
+        assert_eq!(rig.live(), 1, "forgotten while a layer still plays");
+
+        render(&mut rig.audio, SAMPLE_RATE, FILE_LENGTH);
+        rig.sync();
+        assert_eq!(rig.live(), 0);
+    }
+
+    #[test]
+    fn the_volume_reaches_every_layer() {
+        let mut rig = two_layer_rig(true);
+        let id = rig.play_named(BOTH);
+        rig.audio.set_script_sound_volume(id, 0.0);
+        rig.peak_over(SHORT);
+
+        assert_eq!(rig.peak_over(SHORT), 0.0);
+    }
+
+    #[test]
+    fn stopping_cuts_every_layer() {
+        let mut rig = two_layer_rig(true);
+        let id = rig.play_named(BOTH);
+        assert!(rig.peak_over(SHORT) > 0.0);
+
+        rig.audio.stop_script_sound(id);
+        rig.peak_over(SHORT);
+
+        assert_eq!(rig.peak_over(SHORT), 0.0);
+        assert_eq!(rig.live(), 0);
+    }
+
+    #[test]
+    fn a_layer_that_fails_to_start_cuts_the_layers_started_before_it() {
+        let mut rig = two_layer_rig(true);
+        write_audio_file(
+            rig.root.path(),
+            SPRINT_FILE,
+            &undecodable_flac(SAMPLE_RATE, HALF_SECOND_SAMPLES),
+        );
+        let log = SharedBuffer::default();
+        let _guard = log.capture("openfo4=error");
+
+        assert_eq!(rig.play_named(BOTH), NO_INSTANCE);
+
+        rig.peak_over(SHORT);
+        assert_eq!(rig.peak_over(SHORT), 0.0, "{}", log.drain());
+        assert_eq!(rig.live(), 0);
+    }
+}
+
+/// What the audio of a loop plays, read from a file whose frames are told apart by their level.
+mod loop_frames {
+    use super::*;
+
+    const FRAMES: usize = 4_000;
+    const LOOP_START: usize = 1_000;
+    const LOOP_END: usize = 1_999;
+    const LEAD_IN: i16 = 15_000;
+    const IN_LOOP: i16 = 5_000;
+    const MARKED: i16 = 12_000;
+    const TAIL: i16 = 30_000;
+    /// The buffers rendered; the loop (1000 frames) comes around several times over them.
+    const BUFFERS: usize = 120;
+    /// Buffers the lead-in takes: 1000 frames of 128.
+    const LEAD_IN_BUFFERS: usize = 12;
+
+    /// The file: lead-in, then the loop with one frame at `marked_frame` raised, then the tail.
+    fn samples(marked_frame: usize) -> Vec<i16> {
+        (0..FRAMES)
+            .map(|frame| match frame {
+                frame if frame == marked_frame => MARKED,
+                frame if frame < LOOP_START => LEAD_IN,
+                frame if frame <= LOOP_END => IN_LOOP,
+                _ => TAIL,
+            })
+            .collect()
+    }
+
+    /// The peak of every buffer, in the units of the file's sample values.
+    fn peaks(marked_frame: usize) -> Vec<f32> {
+        let mut rig = Rig::new(
+            true,
+            Some(loop_row(LOOP_START as u64, LOOP_END as u64, SAMPLE_RATE)),
+        );
+        write_audio_file(
+            rig.root.path(),
+            STONE_FILE,
+            &flac_of_samples(SAMPLE_RATE, &samples(marked_frame)),
+        );
+        assert_ne!(rig.play(), NO_INSTANCE);
+        let peaks: Vec<f32> = (0..BUFFERS)
+            .map(|_| {
+                rig.peak.take();
+                render_buffer(&mut rig.audio);
+                rig.peak.take()
+            })
+            .collect();
+        let scale = peaks[0] / f32::from(LEAD_IN);
+        peaks.iter().map(|peak| peak / scale).collect()
+    }
+
+    fn loudest_after_lead_in(marked_frame: usize) -> f32 {
+        peaks(marked_frame)[LEAD_IN_BUFFERS..]
+            .iter()
+            .copied()
+            .fold(0.0, f32::max)
+    }
+
+    fn assert_close(heard: f32, expected: i16) {
+        let expected = f32::from(expected);
+        assert!(
+            (heard - expected).abs() < expected * 0.01,
+            "{heard} against {expected}"
+        );
+    }
+
+    #[test]
+    fn the_first_frame_of_the_loop_repeats() {
+        assert_close(loudest_after_lead_in(LOOP_START), MARKED);
+    }
+
+    #[test]
+    fn the_last_frame_of_the_loop_repeats() {
+        assert_close(loudest_after_lead_in(LOOP_END), MARKED);
+    }
+
+    #[test]
+    fn neither_the_lead_in_nor_the_tail_is_heard_again() {
+        assert_close(loudest_after_lead_in(LOOP_START + 1), MARKED);
     }
 }

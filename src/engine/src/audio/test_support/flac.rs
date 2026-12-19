@@ -48,6 +48,7 @@ struct Flac {
     /// The total length the STREAMINFO block states; the frame holds `sample_count` regardless.
     stated_length: u32,
     subframe_header: u8,
+    samples: Option<Vec<i16>>,
 }
 
 impl Flac {
@@ -58,18 +59,21 @@ impl Flac {
             channels: 1,
             stated_length: sample_count,
             subframe_header: VERBATIM_SUBFRAME,
+            samples: None,
         }
     }
 
     fn bytes(&self) -> Vec<u8> {
-        let samples: Vec<i16> = (0..self.sample_count)
-            .map(|index| {
-                (SINE_OFFSET
-                    + SINE_AMPLITUDE
-                        * (TAU * SINE_HZ * index as f32 / self.sample_rate as f32).sin())
-                    as i16
-            })
-            .collect();
+        let samples: Vec<i16> = self.samples.clone().unwrap_or_else(|| {
+            (0..self.sample_count)
+                .map(|index| {
+                    (SINE_OFFSET
+                        + SINE_AMPLITUDE
+                            * (TAU * SINE_HZ * index as f32 / self.sample_rate as f32).sin())
+                        as i16
+                })
+                .collect()
+        });
         let assignment = if self.channels == 2 {
             STEREO_FRAME_ASSIGNMENT
         } else {
@@ -132,6 +136,14 @@ pub fn undecodable_flac(sample_rate: u32, sample_count: u32) -> Vec<u8> {
     Flac {
         subframe_header: RESERVED_SUBFRAME,
         ..Flac::mono(sample_rate, sample_count)
+    }
+    .bytes()
+}
+
+pub fn flac_of_samples(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
+    Flac {
+        samples: Some(samples.to_vec()),
+        ..Flac::mono(sample_rate, samples.len() as u32)
     }
     .bytes()
 }
