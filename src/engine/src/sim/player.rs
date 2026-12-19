@@ -21,7 +21,9 @@ use super::character_motion::{
 use super::character_motion::{GRAVITY_FALL, MAX_FALL_SPEED};
 use super::commands::PlayerInput;
 use super::dynamic_contact::{self, Character};
-use super::kinematic_carry::{KinematicSupport, Lift, find_support, support_carry, swept_lift};
+use super::kinematic_carry::{
+    KinematicSupport, Lift, find_support, glued_onto, pushed_out_of, support_carry, swept_lift,
+};
 use super::mover_scene::ZERO_DESIRED;
 use super::physics::PhysicsContext;
 use super::player_movement::{PlayerMovement, Stride};
@@ -399,22 +401,11 @@ impl PlayerState {
         swept_lift(&self.motion, &lifting, self.pos, delta, dt)
     }
 
-    /// How far `support` pushes the capsule out of it: a deck that rose into the soles between two
-    /// steps leaves the walking step, which does not depenetrate, inside it.
-    fn pushed_out_of(&self, physics: &PhysicsContext, support: KinematicSupport, dt: f32) -> Vec3 {
-        let no_bodies = RigidBodySet::new();
-        let scene = self.motion.scene(physics, Some(support.body), &no_bodies);
-        self.motion
-            .sweep(&scene, self.pos, Vec3::ZERO, dt)
-            .effective
-            .translation
-    }
-
     /// Settles which kinematic body the player stands on after its step: it stays on its support
     /// while it floats no more than the snap length above it, takes a body it came within reach
     /// of, and stands on none otherwise. A lift that was blocked ends the support: the body now
     /// overlaps the player and no longer carries it.
-    fn track_support(
+    pub(super) fn track_support(
         &mut self,
         physics: &mut PhysicsContext,
         step_reference: f32,
@@ -432,7 +423,9 @@ impl PlayerState {
         .filter(|_| !blocked);
         let footing = match footing {
             Some(found) if self.support.map(|held| held.body) != Some(found.support.body) => {
-                self.pos += self.pushed_out_of(physics, found.support, dt);
+                let pushed = pushed_out_of(&self.motion, physics, found.support, self.pos, dt);
+                self.pos += pushed.carried;
+                self.note_npc_body_hits(pushed.npc_body_hits);
                 find_support(
                     &self.motion,
                     physics,
@@ -446,7 +439,9 @@ impl PlayerState {
         };
         match footing {
             Some(footing) => {
-                self.pos.y -= footing.drop;
+                let glued = glued_onto(&self.motion, physics, &footing, self.pos, dt);
+                self.pos += glued.carried;
+                self.note_npc_body_hits(glued.npc_body_hits);
                 self.footing.grounded = true;
                 self.set_support(physics, footing.support);
             }

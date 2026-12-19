@@ -5,7 +5,7 @@
 //! the body (see [`MoverScene`]).
 
 use glam::Vec3;
-use rapier3d::prelude::{ColliderHandle, RigidBodyHandle};
+use rapier3d::prelude::{ColliderHandle, RigidBodyHandle, RigidBodySet};
 
 use super::character_motion::{CharacterMotion, StaticFooting};
 use super::mover_scene::{MoverScene, ZERO_DESIRED};
@@ -75,6 +75,40 @@ pub(super) fn swept_lift(
         blocked: carried.length() < wanted - ZERO_DESIRED,
         npc_body_hits: movement.npc_body_hits,
     }
+}
+
+/// Moves the capsule at `start` out of the support it overlaps, where the support's push-out
+/// goes as far as the scene lets it: a wall or a ceiling beyond stops it like any other lift,
+/// and the overlap that is left is the squeeze.
+pub(super) fn pushed_out_of(
+    motion: &CharacterMotion,
+    physics: &PhysicsContext,
+    support: KinematicSupport,
+    start: Vec3,
+    dt: f32,
+) -> Lift {
+    let no_bodies = RigidBodySet::new();
+    let scene = motion.scene(physics, Some(support.body), &no_bodies);
+    let push = motion
+        .sweep(&scene, start, Vec3::ZERO, dt)
+        .effective
+        .translation;
+    swept_lift(motion, &scene.without_support(), start, push, dt)
+}
+
+/// Moves the capsule at `start` onto the support it floats above, or off it where it sank in:
+/// the correction goes as far as the scene lets it, so a ceiling stops a raise like any other
+/// lift.
+pub(super) fn glued_onto(
+    motion: &CharacterMotion,
+    physics: &PhysicsContext,
+    found: &SupportedFooting,
+    start: Vec3,
+    dt: f32,
+) -> Lift {
+    let no_bodies = RigidBodySet::new();
+    let scene = motion.scene(physics, Some(found.support.body), &no_bodies);
+    swept_lift(motion, &scene, start, -Vec3::Y * found.drop, dt)
 }
 
 /// What a character stands on after its step.
@@ -314,6 +348,139 @@ mod tests {
         );
     }
 
+    fn insert_fixed_cuboid(physics: &mut PhysicsContext, centre: Vec3, half: Vec3) {
+        let body = physics
+            .world
+            .insert_body(RigidBodyBuilder::fixed().translation(centre));
+        physics
+            .world
+            .insert_collider(ColliderBuilder::cuboid(half.x, half.y, half.z), Some(body));
+    }
+
+    /// The world a capsule that stands `offset` closer to the deck than the controller leaves it
+    /// is glued up in, with a ceiling `room` above its head when there is one.
+    fn deck_under_a_sunk_capsule(room: Option<f32>) -> (PhysicsContext, RigidBodyHandle, Vec3) {
+        let (mut physics, deck) = kinematic_deck();
+        let start = centre_floating(0.0);
+        if let Some(room) = room {
+            let head = start.y + PLAYER_SHAPE.segment()[1].y + PLAYER_SHAPE.radius();
+            let half = Vec3::new(50.0, 0.5, 50.0);
+            insert_fixed_cuboid(
+                &mut physics,
+                Vec3::new(0.0, head + room + half.y, 0.0),
+                half,
+            );
+        }
+        physics.world.step();
+        (physics, deck, start)
+    }
+
+    fn glue_of(physics: &PhysicsContext, deck: RigidBodyHandle, start: Vec3) -> (f32, Lift) {
+        let found = find_support(
+            &motion(),
+            physics,
+            Some(KinematicSupport { body: deck }),
+            start,
+            DECK_TOP,
+            SNAP_REACH,
+        )
+        .expect("the capsule stands on the deck");
+        let glued = glued_onto(&motion(), physics, &found, start, FIXED_DT);
+        (found.drop, glued)
+    }
+
+    #[test]
+    fn a_capsule_that_sank_into_the_support_is_glued_up_by_the_gap_it_lacks() {
+        let (physics, deck, start) = deck_under_a_sunk_capsule(None);
+
+        let (drop, glued) = glue_of(&physics, deck, start);
+
+        assert!(
+            (drop + WALKING_LIMITS.offset).abs() < EPSILON,
+            "drop {drop}"
+        );
+        assert!(
+            (glued.carried.y - WALKING_LIMITS.offset).abs() < EPSILON,
+            "raised by {}",
+            glued.carried.y
+        );
+    }
+
+    #[test]
+    fn a_glue_up_is_stopped_by_a_ceiling_that_leaves_no_room_for_the_controller_gap() {
+        let (physics, deck, start) = deck_under_a_sunk_capsule(Some(WALKING_LIMITS.offset));
+
+        let (_, glued) = glue_of(&physics, deck, start);
+
+        assert!(
+            glued.carried.y.abs() < EPSILON,
+            "the glue raised the head into the ceiling by {}",
+            glued.carried.y
+        );
+    }
+
+    /// How far the static wall stands from the capsule: half the controller gap short of the
+    /// push-out's whole way.
+    const STATIC_WALL_GAP: f32 = 1.5 * WALKING_LIMITS.offset;
+
+    /// A tall kinematic wall `WALKING_LIMITS.offset` inside the capsule's east side and the
+    /// capsule's centre, with a static wall `STATIC_WALL_GAP` from its west side when asked.
+    fn wall_pushing_into_a_capsule(
+        held_by_a_static_wall: bool,
+    ) -> (PhysicsContext, RigidBodyHandle, Vec3) {
+        let mut physics = PhysicsContext::new();
+        let half = Vec3::new(1.0, 60.0, 50.0);
+        let centre = Vec3::new(0.0, 10.0, 0.0);
+        let pushing =
+            physics
+                .world
+                .insert_body(
+                    RigidBodyBuilder::kinematic_position_based().translation(Vec3::new(
+                        centre.x + PLAYER_SHAPE.radius() - WALKING_LIMITS.offset + half.x,
+                        centre.y,
+                        0.0,
+                    )),
+                );
+        physics.world.insert_collider(
+            ColliderBuilder::cuboid(half.x, half.y, half.z),
+            Some(pushing),
+        );
+        if held_by_a_static_wall {
+            let west_face = centre.x - PLAYER_SHAPE.radius() - STATIC_WALL_GAP;
+            insert_fixed_cuboid(
+                &mut physics,
+                Vec3::new(west_face - half.x, centre.y, 0.0),
+                half,
+            );
+        }
+        physics.world.step();
+        (physics, pushing, centre)
+    }
+
+    /// The library's own depenetration already counts the colliders around the capsule, so a
+    /// push-out applied raw would stop at the wall as well in this geometry; the sweep makes the
+    /// bound a guarantee of the function instead of a property of the library.
+    #[test]
+    fn a_push_out_toward_a_wall_behind_the_capsule_stops_short_of_it() {
+        let (free, pushing, centre) = wall_pushing_into_a_capsule(false);
+        let (held, _, _) = wall_pushing_into_a_capsule(true);
+        let support = KinematicSupport { body: pushing };
+        let room = STATIC_WALL_GAP - WALKING_LIMITS.offset;
+
+        let out = pushed_out_of(&motion(), &free, support, centre, FIXED_DT);
+        let against_the_wall = pushed_out_of(&motion(), &held, support, centre, FIXED_DT);
+
+        assert!(
+            out.carried.x < -room - EPSILON,
+            "the push-out is no longer than the room behind the capsule: {:?}",
+            out.carried
+        );
+        assert!(
+            (against_the_wall.carried.x + room).abs() < EPSILON,
+            "the push-out went {:?}, the room behind the capsule is {room}",
+            against_the_wall.carried
+        );
+    }
     #[test]
     fn a_lift_goes_through_the_collider_of_its_own_support_and_not_through_a_ceiling() {
         let (mut physics, deck) = kinematic_deck();
