@@ -10,23 +10,38 @@ use rapier3d::prelude::*;
 /// Collision group only mirrors belong to; scene queries filter it out.
 const MIRROR_GROUP: Group = Group::GROUP_32;
 
+/// Collision group only the colliders of NPC bodies belong to. Scene queries filter it out; only
+/// the movers that collide with NPC bodies ([`static_scene_query_filter`]) see it.
+pub(crate) const NPC_BODY_GROUP: Group = Group::GROUP_31;
+
 /// Contacts only start within the prediction distance (~0.014), less than the
 /// controller's skin gap, so the mirror radius is inflated to still touch.
 const WAKE_MARGIN: f32 = 0.1;
 
-/// Every scene query must use this so the mirror never hits its own character.
-pub(crate) fn scene_query_filter() -> QueryFilter<'static> {
+fn scene_query_filter_excluding(hidden: Group) -> QueryFilter<'static> {
     QueryFilter::default().groups(InteractionGroups::new(
         Group::ALL,
-        Group::ALL.difference(MIRROR_GROUP),
+        Group::ALL.difference(hidden),
         InteractionTestMode::And,
     ))
 }
 
+/// Every scene query must use this so the mirror never hits its own character and nothing but a
+/// mover that opts in sees the colliders of NPC bodies.
+pub(crate) fn scene_query_filter() -> QueryFilter<'static> {
+    scene_query_filter_excluding(MIRROR_GROUP.union(NPC_BODY_GROUP))
+}
+
 /// Scene query over everything the character walks on and slides along:
-/// dynamic bodies are left to the shove pass (`dynamic_contact`).
-pub(crate) fn static_scene_query_filter() -> QueryFilter<'static> {
-    let mut filter = scene_query_filter();
+/// dynamic bodies are left to the shove pass (`dynamic_contact`). The colliders of NPC bodies
+/// count only for a mover that `sees_npc_bodies`.
+pub(crate) fn static_scene_query_filter(sees_npc_bodies: bool) -> QueryFilter<'static> {
+    let hidden = if sees_npc_bodies {
+        MIRROR_GROUP
+    } else {
+        MIRROR_GROUP.union(NPC_BODY_GROUP)
+    };
+    let mut filter = scene_query_filter_excluding(hidden);
     filter.flags |= QueryFilterFlags::EXCLUDE_DYNAMIC;
     filter
 }
@@ -198,10 +213,55 @@ mod tests {
         world.step();
         let fixed_at = Vec3::new(-5.0, 0.0, 0.0);
         let dynamic_at = Vec3::new(5.0, 0.0, 0.0);
-        assert_eq!(hits(&world, static_scene_query_filter(), fixed_at), 1);
-        assert_eq!(hits(&world, static_scene_query_filter(), dynamic_at), 0);
+        assert_eq!(hits(&world, static_scene_query_filter(false), fixed_at), 1);
+        assert_eq!(
+            hits(&world, static_scene_query_filter(false), dynamic_at),
+            0
+        );
         assert_eq!(hits(&world, dynamic_scene_query_filter(), dynamic_at), 1);
         assert_eq!(hits(&world, dynamic_scene_query_filter(), fixed_at), 0);
+    }
+
+    fn npc_body_at(world: &mut PhysicsWorld, at: Vec3) {
+        world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5)
+                .translation(at)
+                .collision_groups(InteractionGroups::new(
+                    NPC_BODY_GROUP,
+                    Group::ALL,
+                    InteractionTestMode::And,
+                )),
+            None,
+        );
+    }
+
+    #[test]
+    fn only_a_mover_that_opts_in_sees_the_collider_of_an_npc_body() {
+        let mut world = world_without_gravity();
+        npc_body_at(&mut world, Vec3::ZERO);
+        crate_at(&mut world, RigidBodyBuilder::fixed(), Vec3::X * 5.0);
+        world.step();
+
+        assert_eq!(hits(&world, scene_query_filter(), Vec3::ZERO), 0);
+        assert_eq!(
+            hits(&world, static_scene_query_filter(false), Vec3::ZERO),
+            0
+        );
+        assert_eq!(hits(&world, static_scene_query_filter(true), Vec3::ZERO), 1);
+        assert_eq!(
+            hits(&world, static_scene_query_filter(true), Vec3::X * 5.0),
+            1,
+            "the opt-in keeps the ordinary scene"
+        );
+    }
+
+    #[test]
+    fn a_mover_that_sees_npc_bodies_still_never_sees_the_mirror() {
+        let mut world = world_without_gravity();
+        let _mirror = KinematicMirror::new(&mut world, Vec3::ZERO, &capsule());
+        world.step();
+
+        assert_eq!(hits(&world, static_scene_query_filter(true), Vec3::ZERO), 0);
     }
 
     #[test]

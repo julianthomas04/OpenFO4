@@ -456,7 +456,7 @@ fn observe<'a>(
     PlayerObservation {
         velocity,
         yaw,
-        grounded: player.grounded,
+        grounded: player.footing.grounded,
         sneaking: player.crouching,
         sprinting: sprinting && !frozen,
         launched: launched && !frozen,
@@ -840,7 +840,7 @@ mod tests {
             position(sim).y >= ground + 0.3
         });
         hold(&mut sim, PlayerInput::default());
-        assert!(!sim.player.grounded);
+        assert!(!sim.player.footing.grounded);
         sim
     }
 
@@ -870,12 +870,13 @@ mod tests {
         let mut undisturbed = jumping_player();
 
         sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
-        let (position_at_open, velocity_at_open) = (position(&sim), sim.player.vertical_vel);
+        let (position_at_open, velocity_at_open) =
+            (position(&sim), sim.player.footing.vertical_vel);
         frames(&mut sim, 2.0);
         assert_eq!(sim.pipboy_presence(), PipBoyPresence::Up);
         assert_eq!(position(&sim), position_at_open, "the player hangs");
-        assert_eq!(sim.player.vertical_vel, velocity_at_open);
-        assert!(!sim.player.grounded);
+        assert_eq!(sim.player.footing.vertical_vel, velocity_at_open);
+        assert!(!sim.player.footing.grounded);
 
         sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
         for _ in 0..20 {
@@ -883,7 +884,10 @@ mod tests {
             undisturbed.tick(FIXED_DT);
         }
         assert_eq!(position(&sim), position(&undisturbed));
-        assert_eq!(sim.player.vertical_vel, undisturbed.player.vertical_vel);
+        assert_eq!(
+            sim.player.footing.vertical_vel,
+            undisturbed.player.footing.vertical_vel
+        );
     }
 
     #[test]

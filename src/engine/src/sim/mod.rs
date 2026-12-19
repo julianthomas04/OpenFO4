@@ -7,6 +7,7 @@
 pub mod bake;
 mod cache_purge;
 mod carry;
+pub mod character_motion;
 mod collider_user_data;
 pub mod collision;
 pub mod collision_box;
@@ -29,6 +30,9 @@ pub mod limb;
 pub mod menu;
 mod mirror;
 pub mod mouse_look;
+pub mod npc_body;
+pub mod npc_capsule;
+pub mod npc_follow;
 mod physics;
 pub mod pipboy;
 mod player;
@@ -63,7 +67,9 @@ use crate::footsteps::{FootstepEvent, SurfaceMaterial};
 use crate::utils::warn_once;
 use crate::weather::WeatherRollTable;
 
+use character_motion::{CharacterShape, MotionLimits};
 use command_budget::{Deferred, DeferredQueue};
+use npc_body::{NpcBodyId, NpcBodyState, NpcOrder, PlayerContact};
 use weather::{WeatherCycle, WeatherStep};
 
 pub use carry::{CarriedInfo, GrabRefusal, ReleaseReason};
@@ -271,6 +277,7 @@ impl CellPayload {
 pub struct SimWorld {
     physics: physics::PhysicsContext,
     player: player::PlayerState,
+    npc_bodies: npc_body::NpcBodies,
     input: commands::PlayerInput,
     accumulator: f32,
     steps_last_tick: u32,
@@ -317,6 +324,7 @@ impl SimWorld {
         Self {
             physics,
             player: player::PlayerState::new(movement, eye_heights),
+            npc_bodies: npc_body::NpcBodies::default(),
             input: commands::PlayerInput::default(),
             accumulator: 0.0,
             steps_last_tick: 0,
@@ -797,7 +805,7 @@ impl SimWorld {
                 self.pipboy_presence()
             );
         }
-        if matches!(action, pipboy::PipBoyAction::Drop { .. }) && !self.player.grounded {
+        if matches!(action, pipboy::PipBoyAction::Drop { .. }) && !self.player.footing.grounded {
             self.pipboy.reject(pipboy::PipBoyActionError::Airborne);
             return;
         }
@@ -917,12 +925,88 @@ impl SimWorld {
                 player::step_player(&mut self.player, &input, &mut self.physics, FIXED_DT);
             }
             launched |= self.player.launched;
+            {
+                let _span = tracing::trace_span!("sim_npc_step").entered();
+                self.npc_bodies.step(&mut self.physics, FIXED_DT);
+            }
             steps += 1;
         }
         substeps_span.record("steps", steps);
         self.steps_last_tick = steps;
         drop(substeps_span);
         self.step_player_animation(frame_dt, launched);
+    }
+
+    /// Adds the capsule body of an AI actor, to stand with its soles on the ground below `feet`
+    /// once the collision of its cell is resident. It holds until ordered.
+    pub fn spawn_npc_body(
+        &mut self,
+        id: NpcBodyId,
+        feet: Vec3,
+        yaw: f32,
+        shape: CharacterShape,
+        limits: MotionLimits,
+    ) {
+        self.npc_bodies
+            .spawn(id, feet, yaw, shape, limits, &mut self.physics);
+    }
+
+    /// Removes a body; returns whether there was one.
+    pub fn remove_npc_body(&mut self, id: NpcBodyId) -> bool {
+        self.npc_bodies.remove(id, &mut self.physics)
+    }
+
+    /// Whether the bodies of NPCs are solid for the player: the colliders of those that stand or
+    /// step aside stop it. Off, the player walks through every body.
+    pub fn set_solid_npc_bodies(&mut self, solid: bool) {
+        self.physics.set_solid_npc_bodies(solid);
+        self.npc_bodies.resync_colliders(&mut self.physics);
+    }
+
+    /// The bodies the player ran into since the last call, each once, with where the player stood
+    /// and was heading. A body removed since is not among them.
+    pub fn drain_player_contacts(&mut self) -> Vec<PlayerContact> {
+        let player_feet = player::soles_below(self.player.pos);
+        let player_velocity = self.player.horizontal_vel;
+        self.player
+            .take_npc_body_contacts()
+            .into_iter()
+            .filter_map(|handle| self.npc_bodies.owner_of(handle))
+            .map(|body| PlayerContact {
+                body,
+                player_feet,
+                player_velocity,
+            })
+            .collect()
+    }
+
+    /// Sets what a body does from its next step on; returns whether there is such a body.
+    pub fn set_npc_order(&mut self, id: NpcBodyId, order: NpcOrder) -> bool {
+        self.npc_bodies.set_order(id, order)
+    }
+
+    pub fn npc_body_state(&self, id: NpcBodyId) -> Option<NpcBodyState> {
+        self.npc_bodies.state(id, &self.physics)
+    }
+
+    /// Whether the collision of the cell around `position` is installed, so that a body asked to
+    /// stand there is placed in the next step.
+    pub fn collision_resident_at(&self, position: Vec3) -> bool {
+        self.physics.spawn_ready(world_to_grid(position))
+    }
+
+    /// The limits every NPC body moves by.
+    pub const fn npc_motion_limits() -> MotionLimits {
+        player::WALKING_LIMITS
+    }
+
+    pub fn npc_body_count(&self) -> usize {
+        self.npc_bodies.len()
+    }
+
+    /// How many bodies a tick steps: those that are not asleep.
+    pub fn npc_awake_count(&self) -> usize {
+        self.npc_bodies.awake_count()
     }
 
     /// What the soles stand on, sampled once per call.
@@ -1051,8 +1135,8 @@ impl SimWorld {
         let cell = world_to_grid(self.player.pos);
         PlayerDebug {
             pos: self.player.pos,
-            grounded: self.player.grounded,
-            vertical_vel: self.player.vertical_vel,
+            grounded: self.player.footing.grounded,
+            vertical_vel: self.player.footing.vertical_vel,
             crouching: self.player.crouching,
             spawned: self.player.spawned,
             waiting_for_ground: self.player.pending_spawn.is_some(),
@@ -1066,7 +1150,7 @@ impl SimWorld {
     /// moved by the mean of its start and end velocities.
     pub fn player_velocity(&self) -> Vec3 {
         let horizontal = self.player.horizontal_vel;
-        Vec3::new(horizontal.x, self.player.vertical_vel, horizontal.y)
+        Vec3::new(horizontal.x, self.player.footing.vertical_vel, horizontal.y)
     }
 
     /// Read-only HUD feed for the native overlay (HP/AP/crosshair/compass). Mirrors
@@ -1382,6 +1466,8 @@ mod carry_tests;
 #[cfg(test)]
 mod interior_spawn_real_install_tests;
 #[cfg(test)]
+mod npc_solid_tests;
+#[cfg(test)]
 mod spawn_real_install_tests;
 #[cfg(test)]
 pub(crate) mod test_world;
@@ -1448,7 +1534,7 @@ mod tests {
             WorldClock::fixture(),
         );
         sim.player.horizontal_vel = Vec2::new(1.5, -2.0);
-        sim.player.vertical_vel = 3.0;
+        sim.player.footing.vertical_vel = 3.0;
         assert_eq!(sim.player_velocity(), Vec3::new(1.5, 3.0, -2.0));
     }
 
@@ -2826,7 +2912,7 @@ mod item_pickup_tests {
         let mut sim = spawned_at(sim, SPAWN_AT);
         tick(&mut sim, 30);
         assert!(
-            sim.player.grounded,
+            sim.player.footing.grounded,
             "the fixture player stands on the ground"
         );
         (sim, stack)
@@ -2859,7 +2945,7 @@ mod item_pickup_tests {
     #[test]
     fn an_airborne_drop_changes_nothing_and_reports_the_refusal() {
         let (mut sim, stack) = sim_with_stock();
-        sim.player.grounded = false;
+        sim.player.footing.grounded = false;
 
         sim.apply(drop_action(stack, DROPPED_UNITS));
 
@@ -2874,7 +2960,7 @@ mod item_pickup_tests {
     #[test]
     fn only_a_drop_is_refused_while_airborne() {
         let (mut sim, _) = sim_with_stock();
-        sim.player.grounded = false;
+        sim.player.footing.grounded = false;
 
         sim.apply(SimCommand::PipBoy(pipboy::PipBoyAction::Open));
 
