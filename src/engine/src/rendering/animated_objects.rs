@@ -659,7 +659,6 @@ impl PlayedClip {
     }
 }
 
-#[derive(Default)]
 pub struct AnimatedObjects {
     states: HashMap<EntityId, AnimatedObjectState>,
     /// The clip a script played last on each object, by entity, for the session: an object
@@ -682,13 +681,32 @@ pub struct AnimatedObjects {
     graphs: ObjectGraphs,
 }
 
+#[cfg(test)]
+impl Default for AnimatedObjects {
+    /// Objects whose graphs have no converted unit to load from, for tests whose objects engage
+    /// none.
+    fn default() -> Self {
+        Self::with_graphs(ObjectGraphs::new(""))
+    }
+}
+
 impl AnimatedObjects {
     /// Objects whose model names an allow-listed graph in `graphs` run it; the others play their
     /// clips by name.
     pub fn with_graphs(graphs: ObjectGraphs) -> Self {
         Self {
+            states: HashMap::new(),
+            held: HashMap::new(),
+            active: ActiveSet::new(),
+            fired: Vec::new(),
+            updated: Vec::new(),
+            kinematic: Vec::new(),
+            finished: Vec::new(),
+            settled: Vec::new(),
+            markers: Vec::new(),
+            released: Vec::new(),
+            released_all: false,
             graphs,
-            ..Self::default()
         }
     }
 

@@ -126,35 +126,25 @@ fn load(
     })
 }
 
-/// Why an object whose model engages an allow-listed graph runs none. Nothing then moves the
-/// object: it never falls back to playing its clips by name.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum GraphUnavailable {
-    #[error("object graphs are disabled")]
-    Disabled,
-    #[error("the graph cannot be loaded: {0}")]
-    Load(Arc<str>),
-}
+/// Why an object whose model engages an allow-listed graph runs none: the graph cannot be loaded.
+/// Nothing then moves the object: it never falls back to playing its clips by name.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("the graph cannot be loaded: {0}")]
+pub struct GraphUnavailable(pub Arc<GraphLoadError>);
 
 /// The objects' graph engagement: compiles each graph once per model and hands every object of
 /// the model its own running instance over the shared graph and clips.
-#[derive(Default)]
 pub struct ObjectGraphs {
-    asset_root: Option<String>,
+    asset_root: String,
     /// By project and model key; a graph that failed to load is remembered with the reason.
-    shared: HashMap<(String, String), Result<Shared, Arc<str>>>,
+    shared: HashMap<(String, String), Result<Shared, Arc<GraphLoadError>>>,
 }
 
 impl ObjectGraphs {
-    /// No object engages a graph.
-    pub fn disabled() -> Self {
-        Self::default()
-    }
-
     /// Graphs are read from the converted units below `asset_root`.
     pub fn new(asset_root: &str) -> Self {
         Self {
-            asset_root: Some(asset_root.to_owned()),
+            asset_root: asset_root.to_owned(),
             shared: HashMap::new(),
         }
     }
@@ -169,19 +159,13 @@ impl ObjectGraphs {
         rig: &AnimationRig,
         seed_key: &str,
     ) -> Result<ObjectGraph, GraphUnavailable> {
-        let asset_root = self
-            .asset_root
-            .as_deref()
-            .ok_or(GraphUnavailable::Disabled)?;
         let key = (project.to_owned(), model_key(model_path));
         let shared = self
             .shared
             .entry(key)
-            .or_insert_with_key(|key| {
-                load(asset_root, key, rig).map_err(|error| Arc::from(error.to_string()))
-            })
+            .or_insert_with_key(|key| load(&self.asset_root, key, rig).map_err(Arc::new))
             .clone()
-            .map_err(GraphUnavailable::Load)?;
+            .map_err(GraphUnavailable)?;
         let seed = xxhash_rust::xxh3::xxh3_64(seed_key.as_bytes());
         Ok(ObjectGraph::new(
             shared.compiled,
@@ -219,14 +203,6 @@ mod tests {
     }
 
     #[test]
-    fn disabled_graphs_engage_nothing_and_say_so() {
-        assert!(matches!(
-            ObjectGraphs::disabled().engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), "ref"),
-            Err(GraphUnavailable::Disabled)
-        ));
-    }
-
-    #[test]
     fn a_missing_unit_is_unavailable_with_its_reason_for_every_object_and_is_not_retried() {
         let root = tempfile::tempdir().unwrap();
         let mut graphs = ObjectGraphs::new(root.path().to_str().unwrap());
@@ -236,8 +212,7 @@ mod tests {
             &pod_rig(),
             seed_key,
         ) {
-            Err(GraphUnavailable::Load(reason)) => reason.to_string(),
-            Err(other) => panic!("{other}"),
+            Err(GraphUnavailable(reason)) => reason.to_string(),
             Ok(_) => panic!("{seed_key} engaged a graph"),
         };
 
@@ -266,8 +241,9 @@ mod tests {
         let refused = graphs.engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), "ref");
 
         assert!(
-            matches!(&refused, Err(GraphUnavailable::Load(reason))
-                if reason.contains("'Stage2' and 'stage2' differ only in case")),
+            matches!(&refused, Err(GraphUnavailable(reason))
+                if matches!(**reason, GraphLoadError::EventCase(_))
+                    && reason.to_string().contains("'Stage2' and 'stage2' differ only in case")),
             "{:?}",
             refused.err()
         );
