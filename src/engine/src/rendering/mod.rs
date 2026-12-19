@@ -85,6 +85,7 @@ pub mod placed_light;
 pub mod post;
 mod quest_feedback;
 mod quest_panel;
+mod quest_sounds;
 mod quick_loot_input;
 pub mod ragdoll_debug_panel;
 pub mod ragdoll_objects;
@@ -4529,6 +4530,11 @@ impl State {
         let lines = self.quest_feedback.lines(notices.to_vec(), &self.sim);
         for line in self.quest_feedback.release(lines, world_shown) {
             self.hud.show_message(line);
+        }
+        if let Some(audio) = &mut self.audio {
+            for event in quest_sounds::sounds_of(notices) {
+                audio.play_hud_event(event);
+            }
         }
     }
 
