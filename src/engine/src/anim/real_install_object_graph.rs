@@ -23,6 +23,15 @@ const OPENING_SECONDS: f32 = 5.3333;
 const CLOSING_SECONDS: f32 = 4.8333;
 const TOLERANCE_SECONDS: f32 = 0.1;
 const TICK_SECONDS: f32 = 1.0 / 60.0;
+/// The pod's invisible collision pusher, which only the open and the close key.
+const PUSHER: &str = "ColPush01";
+/// The open moves the pusher about 51 units out of the pod.
+const PUSHER_OUT_MIN: f32 = 50.0;
+/// How far the held pusher may be from the last pose of the open; a hold one frame late is off by
+/// about 0.05.
+const PUSHER_HOLD_TOLERANCE: f32 = 1e-3;
+/// How long into the open state the pusher is followed: past the graph's 0.5 s blend.
+const HELD_CHECK_SECONDS: f32 = 1.0;
 
 fn asset_root() -> String {
     resolve_asset_root(
@@ -39,6 +48,18 @@ fn pod_rig(root: &str, model: &str) -> AnimationRig {
     let asset = AnimationAsset::load(&format!("{root}/{}", model.replace('\\', "/")))
         .expect("the converted pod model");
     AnimationRig::new(asset).expect("the pod rig")
+}
+
+/// The pod's graph as the index engages it for `model`, at its start state.
+fn engaged_pod(root: &str, model: &str, rig: &AnimationRig) -> ObjectGraph {
+    let project = ModelGraphIndex::load(root)
+        .expect("the behavior graph index")
+        .engaged_project(model)
+        .expect("the index names an allow-listed graph for the pod")
+        .to_owned();
+    ObjectGraphs::new(root)
+        .engage(&project, model, rig, "pod")
+        .expect("the unit converts")
 }
 
 /// Plays on until `TransitionComplete` came, and returns how many seconds that took and how many
@@ -98,14 +119,7 @@ fn real_install_object_graph_the_pod_opens_closes_and_opens_again_with_one_compl
     let root = asset_root();
     let model = glb_key(POD_MODEL);
     let rig = pod_rig(&root, &model);
-    let project = ModelGraphIndex::load(&root)
-        .expect("the behavior graph index")
-        .engaged_project(&model)
-        .expect("the index names an allow-listed graph for the pod")
-        .to_owned();
-    let mut graph = ObjectGraphs::new(&root)
-        .engage(&project, &model, &rig, "pod")
-        .expect("the unit converts");
+    let mut graph = engaged_pod(&root, &model, &rig);
     graph.tick(0.0).unwrap();
     assert_eq!(graph.state_path(), START_STATE);
 
@@ -143,4 +157,45 @@ fn real_install_object_graph_the_pod_opens_closes_and_opens_again_with_one_compl
 
     let left = accepted_time_left(&graph.send_event(OPEN_EVENT).unwrap());
     assert!((left - OPENING_SECONDS).abs() < TOLERANCE_SECONDS, "{left}");
+}
+
+#[test]
+#[ignore = "needs the converted pod model, graph unit and behavior graph index in the install"]
+fn real_install_object_graph_the_spouse_pod_pusher_holds_between_open_and_close() {
+    let root = asset_root();
+    let model = glb_key(POD_MODEL);
+    let rig = pod_rig(&root, &model);
+    let joint = usize::from(
+        rig.asset
+            .skeleton
+            .index_of(PUSHER)
+            .expect("the pusher joint"),
+    );
+    let mut graph = engaged_pod(&root, &model, &rig);
+    graph.tick(0.0).unwrap();
+    graph.send_event(OPEN_EVENT).unwrap();
+    let mut elapsed = 0.0;
+    let mut last_opening = None;
+    while graph.state_path() == OPENING_STATE {
+        assert!(elapsed < 2.0 * OPENING_SECONDS, "{OPEN_STATE} never came");
+        last_opening = Some(graph.pose()[joint].translation);
+        graph.tick(TICK_SECONDS).unwrap();
+        elapsed += TICK_SECONDS;
+    }
+    assert_eq!(graph.state_path(), OPEN_STATE);
+    let opened = last_opening.expect("the pod was opening");
+    let rest = rig.asset.skeleton.rest_pose()[joint].translation;
+    assert!(
+        opened.distance(rest) > PUSHER_OUT_MIN,
+        "the open moved the pusher out: {rest} -> {opened}"
+    );
+
+    for frame in 0..=(HELD_CHECK_SECONDS / TICK_SECONDS).ceil() as usize {
+        let now = graph.pose()[joint].translation;
+        assert!(
+            now.distance(opened) < PUSHER_HOLD_TOLERANCE,
+            "frame {frame} of {OPEN_STATE}: the pusher is at {now}, the open left it at {opened}"
+        );
+        graph.tick(TICK_SECONDS).unwrap();
+    }
 }
