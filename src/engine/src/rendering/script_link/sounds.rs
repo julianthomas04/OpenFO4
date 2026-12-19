@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn stopping_an_id_cuts_that_instance_and_any_other_id_is_ignored() {
-        let mut rig = rig(true);
+        let mut rig = rig(false);
         let positions = Positions::new();
         let id = play_from(&mut rig, &positions, None).unwrap().id;
         let lookup = |key: &str| positions.lookup(key);

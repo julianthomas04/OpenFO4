@@ -39,8 +39,9 @@ pub use loops::LoopError;
 /// What a script gets for a sound that did not start; no instance ever has this id.
 pub const NO_INSTANCE: u64 = 0;
 
-/// How long stopping an instance takes: none, the sound is cut at once. ASSUMED until the sound
-/// panel capture shows what the game does; this is the one place to change it.
+/// How long cutting a layer takes: none, it is cut at once. This is how a stop ends a layer that is
+/// paused or does not loop (ASSUMED for the latter: vanilla is unmeasured); a running looping layer
+/// plays out its tail instead (see `SoundInstances::stop`).
 pub const STOP_DURATION: Duration = Duration::ZERO;
 
 /// How many sounds the track of the script sounds plays at once. A sound started beyond it fails
@@ -145,6 +146,8 @@ struct Instance {
     layers: Vec<RunningLayer>,
     levels: Levels,
     length: SoundLength,
+    /// A stop let looping layers play on to the end of their file; they are gone when it is over.
+    playing_out: bool,
 }
 
 impl Instance {
@@ -290,6 +293,7 @@ impl SoundInstances {
                 layers: started,
                 levels,
                 length,
+                playing_out: false,
             },
         );
         Ok(id)
@@ -307,15 +311,27 @@ impl SoundInstances {
         }
     }
 
-    /// Cuts the instance `id` at once and forgets it, whether it plays or a menu holds it paused
-    /// (measured: no tail is heard when the menu closes). An id that is 0, unknown or finished is
-    /// ignored.
+    /// Stops the instance `id`. A looping layer that plays leaves its loop and plays on to the end
+    /// of its file, tail included, and the instance is forgotten when kira reports it stopped; every
+    /// other layer, one that a menu holds paused (measured: no tail is heard when the menu closes)
+    /// or that does not loop, is cut at once. MEASURED once on the vault klaxon (stopped 0.5 s
+    /// before its loop end: full level to the loop end, then the tail); a plain cut delayed by
+    /// 1.7 s is not excluded. The cut of a non-looping layer is ASSUMED. A stop of an instance
+    /// that already plays out is ignored, as is an id that is 0, unknown or finished.
     pub fn stop(&mut self, sfx: &SfxOutput, id: u64) {
-        let Some(mut instance) = self.running.remove(&id) else {
+        let Some(instance) = self.running.get_mut(&id) else {
             tracing::debug!(target: LOG_TARGET, "stop of the instance {id} ignored: it is not playing");
             return;
         };
-        end(sfx, &mut instance);
+        if instance.playing_out {
+            tracing::debug!(target: LOG_TARGET, "stop of the instance {id} ignored: it already plays out");
+            return;
+        }
+        if play_out_loops(sfx, instance) {
+            instance.playing_out = true;
+        } else {
+            self.running.remove(&id);
+        }
     }
 
     /// Sets the volume of the instance `id` to `volume` times the gain its descriptor gives it.
@@ -416,14 +432,33 @@ fn hold_menu_state(running: &mut RunningLayer, levels: &Levels, menu_open: bool)
 
 /// Cuts the layers of the instance and records a stop for each that had not ended by itself.
 fn end(sfx: &SfxOutput, instance: &mut Instance) {
-    for running in instance
-        .layers
-        .iter()
-        .filter(|running| !running.is_stopped())
-    {
+    record_stops(sfx, instance.layers.iter());
+    cut(&mut instance.layers);
+}
+
+fn record_stops<'a>(sfx: &SfxOutput, layers: impl Iterator<Item = &'a RunningLayer>) {
+    for running in layers.filter(|running| !running.is_stopped()) {
         sfx.record_with(|| AudioEvent::of_layer(EventKind::Stop, &running.layer.play));
     }
-    cut(&mut instance.layers);
+}
+
+/// Lets the looping layers that play leave their loop and cut the others. Returns whether any
+/// layer plays on.
+fn play_out_loops(sfx: &SfxOutput, instance: &mut Instance) -> bool {
+    record_stops(sfx, instance.layers.iter());
+    let mut any_plays_on = false;
+    for running in &mut instance.layers {
+        if running.layer.looping
+            && !running.held
+            && running.handle.state() == PlaybackState::Playing
+        {
+            running.handle.set_loop_region(None);
+            any_plays_on = true;
+        } else {
+            cut(std::slice::from_mut(running));
+        }
+    }
+    any_plays_on
 }
 
 fn cut(layers: &mut [RunningLayer]) {

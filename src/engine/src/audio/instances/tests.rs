@@ -196,21 +196,65 @@ mod stopping {
     use super::*;
 
     #[test]
-    fn a_stopped_instance_is_silent_and_forgotten() {
-        let mut rig = Rig::looping();
+    fn a_stopped_one_shot_is_cut_at_once_and_forgotten() {
+        let mut rig = Rig::one_shot();
         let id = rig.play();
-        assert!(rig.peak_over(SHORT) > 0.0);
+        assert!(rig.peak_over(SHORT / 2) > 0.0);
 
         rig.audio.stop_script_sound(id);
-        rig.peak_over(SHORT);
+        rig.peak_over(SHORT / 2);
 
-        assert_eq!(rig.peak_over(SHORT), 0.0);
+        assert_eq!(rig.peak_over(SHORT / 2), 0.0);
+        assert_eq!(rig.live(), 0);
+    }
+
+    fn quarter_loop_rig() -> Rig {
+        let loop_end = u64::from(HALF_SECOND_SAMPLES) / 2 - 1;
+        Rig::new(true, Some(loop_row(0, loop_end, SAMPLE_RATE)))
+    }
+
+    #[test]
+    fn a_stopped_running_loop_plays_on_through_its_tail_and_is_forgotten_when_that_ends() {
+        let mut rig = quarter_loop_rig();
+        let id = rig.play();
+        render(&mut rig.audio, SAMPLE_RATE, SHORT);
+
+        rig.audio.stop_script_sound(id);
+        assert_eq!(rig.live(), 1, "it was cut");
+        render(&mut rig.audio, SAMPLE_RATE, SHORT * 2);
+        let in_the_tail = rig.peak_over(SHORT / 2);
+        render(&mut rig.audio, SAMPLE_RATE, SHORT * 3);
+        rig.sync();
+
+        assert!(
+            in_the_tail > 0.0,
+            "the tail after the loop end was not played"
+        );
+        assert_eq!(
+            rig.peak_over(SHORT),
+            0.0,
+            "it looped back instead of ending"
+        );
         assert_eq!(rig.live(), 0);
     }
 
     #[test]
+    fn a_second_stop_of_an_instance_that_plays_out_changes_nothing() {
+        let mut rig = quarter_loop_rig();
+        let id = rig.play();
+        render(&mut rig.audio, SAMPLE_RATE, SHORT);
+        rig.audio.stop_script_sound(id);
+
+        rig.audio.stop_script_sound(id);
+        render(&mut rig.audio, SAMPLE_RATE, SHORT * 2);
+
+        assert!(rig.peak_over(SHORT / 2) > 0.0);
+        assert_eq!(rig.live(), 1);
+    }
+
+    #[test]
     fn stopping_twice_is_ignored() {
-        let mut rig = Rig::looping();
+        let mut rig = Rig::one_shot();
         let id = rig.play();
         let other = rig.play();
 
@@ -915,8 +959,8 @@ mod layers {
     }
 
     #[test]
-    fn stopping_cuts_every_layer() {
-        let mut rig = two_layer_rig(true);
+    fn stopping_cuts_every_layer_that_does_not_loop() {
+        let mut rig = two_layer_rig(false);
         let id = rig.play_named(BOTH);
         assert!(rig.peak_over(SHORT) > 0.0);
 
@@ -1289,7 +1333,7 @@ mod starting_by_form_key {
 
     #[test]
     fn a_stopped_sound_is_no_longer_live() {
-        let mut rig = rig_naming_the_descriptors(true);
+        let mut rig = rig_naming_the_descriptors(false);
         let id = start(&mut rig, KEY).expect("it starts").id;
 
         rig.audio.stop_script_sound(id);
