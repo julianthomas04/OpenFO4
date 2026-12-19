@@ -15,8 +15,11 @@ pub mod footsteps;
 pub mod game_flow;
 #[cfg(test)]
 pub(crate) mod installer_source;
+pub mod leveled_items;
 pub mod loading_screen;
 pub mod navmesh;
+pub mod papyrus;
+pub mod physics_prebake;
 pub mod platform;
 pub mod random;
 pub mod rendering;

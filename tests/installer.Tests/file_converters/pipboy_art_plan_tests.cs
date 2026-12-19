@@ -22,6 +22,71 @@ namespace InstallerTests
         }
 
         [Fact]
+        public void Build_HudMarkerClips_FollowTheMapsClassListAndSkipTheClassesTheHudLacks()
+        {
+            var plan = PipboyArtPlan.Build(Archive(markers: ["FirstMarker", "QuestMarkerDoor", "SecondMarker", "PlayerLocMarker"]));
+
+            var hudMarkers = plan.Symbols.Where(work => work.ClipId.StartsWith("hud/marker/", StringComparison.Ordinal)).ToList();
+            Assert.Equal(["hud/marker/0", "hud/marker/2"], hudMarkers.Select(work => work.ClipId));
+            Assert.All(hudMarkers, work => Assert.Equal(PipboyArtCatalog.HudMenu, work.Movie));
+            Assert.Equal(["marker/0", "marker/1", "marker/2", "marker/3"], plan.ClipIds.Where(id => id.StartsWith("marker/", StringComparison.Ordinal)));
+        }
+
+        [Fact]
+        public void Build_HudMissingFromTheArchive_NamesIt()
+        {
+            var movies = Archive();
+            movies.Remove(PipboyArtCatalog.HudMenu);
+
+            var failure = Assert.Throws<PipboyArtException>(() => PipboyArtPlan.Build(movies));
+
+            Assert.Contains(PipboyArtCatalog.HudMenu, failure.Message);
+        }
+
+        static ArtMovie Hud(Action<SwfMovieBuilder> symbols)
+        {
+            var swf = new SwfMovieBuilder().Shape(1, new TwipRect(0, 0, 20, 20), new SwfColor(255, 255, 255, 255));
+            symbols(swf);
+            return new ArtMovie(PipboyArtCatalog.HudMenu, swf.Build());
+        }
+
+        static IReadOnlyList<ResolvedClip> ResolveHud(ArtMovie hud, string[] markers)
+        {
+            var plan = PipboyArtPlan.Build(Archive(markers: markers));
+            var hudWork = plan.Symbols.Where(work => work.Movie == PipboyArtCatalog.HudMenu && work.ClipId.StartsWith("hud/", StringComparison.Ordinal)).ToList();
+            return PipboyArtPlan.ResolveAll(new Dictionary<string, ArtMovie> { [PipboyArtCatalog.HudMenu] = hud }, new PipboyArtPlan(hudWork, []));
+        }
+
+        [Fact]
+        public void ResolveAll_HudClips_AreTheDiscoveryFramesOfLocationMarkersAndTheFirstFrameOfThePlayerSetMarker()
+        {
+            var hud = Hud(swf => swf
+                .Sprite(2, t => t.Place(new SwfPlacement(1) { Character = 1 }).Label("Discovered").ShowFrame().Label("Undiscovered").ShowFrame())
+                .Sprite(3, t => t.Place(new SwfPlacement(1) { Character = 1 }).ShowFrame())
+                .SymbolClass((2, "CaveMarker"), (3, "PlayerSetMarker")));
+
+            var resolved = ResolveHud(hud, ["CaveMarker", "PlayerSetMarker"]).ToDictionary(clip => clip.Work.ClipId, clip => clip.Symbol);
+
+            Assert.Equal(2, resolved["hud/marker/0"].CharacterId);
+            Assert.Equal([1, 2], resolved["hud/marker/0"].Frames);
+            Assert.Equal(3, resolved["hud/marker/1"].CharacterId);
+            Assert.Equal([1], resolved["hud/marker/1"].Frames);
+            Assert.Equal(3, resolved[PipboyArtCatalog.HudPlayerSetClipId].CharacterId);
+            Assert.Equal([1], resolved[PipboyArtCatalog.HudPlayerSetClipId].Frames);
+        }
+
+        [Fact]
+        public void ResolveAll_HudLackingAListedClassNotKnownToBeAbsent_NamesTheClip()
+        {
+            var hud = Hud(swf => swf.Sprite(3, t => t.Place(new SwfPlacement(1) { Character = 1 }).ShowFrame()).SymbolClass((3, "PlayerSetMarker")));
+
+            var failure = Assert.Throws<PipboyArtException>(() => ResolveHud(hud, ["PlayerSetMarker", "CaveMarker"]));
+
+            Assert.Contains("hud/marker/1", failure.Message);
+            Assert.Contains("CaveMarker", failure.Message);
+        }
+
+        [Fact]
         public void Build_PerkCards_AreTheLevelUpMenusPerkClipSymbolsInClassOrder()
         {
             var plan = PipboyArtPlan.Build(Archive());
@@ -87,6 +152,47 @@ namespace InstallerTests
 
             Assert.Equal(14, resolved.Single().Symbol.CharacterId);
             Assert.Equal([1, 2, 3], resolved.Single().Symbol.Frames);
+        }
+
+        [Fact]
+        public void Build_ContainerArt_ComesFromTheHudAndContainerMovies()
+        {
+            var plan = PipboyArtPlan.Build(Archive());
+
+            var movieOf = plan.Symbols.ToDictionary(work => work.ClipId, work => work.Movie);
+            Assert.Equal(PipboyArtCatalog.HudMenu, movieOf["quickloot/better"]);
+            Assert.Equal(PipboyArtCatalog.ContainerScreen, movieOf["container/equip"]);
+            Assert.Equal(PipboyArtCatalog.ContainerScreen, movieOf["container/header_arrow"]);
+        }
+
+        [Fact]
+        public void Build_ContainerScreenMissingFromTheArchive_NamesIt()
+        {
+            var movies = Archive();
+            movies.Remove(PipboyArtCatalog.ContainerScreen);
+
+            var failure = Assert.Throws<PipboyArtException>(() => PipboyArtPlan.Build(movies));
+
+            Assert.Contains(PipboyArtCatalog.ContainerScreen, failure.Message);
+        }
+
+        [Fact]
+        public void ResolveAll_ContainerEntryIcon_IsTheSpriteNamedInsideTheEntrysIconHolder()
+        {
+            var movie = new ArtMovie(PipboyArtCatalog.ContainerScreen, new SwfMovieBuilder()
+                .Shape(1, new TwipRect(0, 0, 20, 20), new SwfColor(255, 255, 255, 255))
+                .Sprite(14, t => t.Place(new SwfPlacement(1) { Character = 1 }).ShowFrame())
+                .Sprite(15, t => t.Place2(new SwfPlacement(1) { Character = 14, Name = "EquipIcon_mc" }).ShowFrame())
+                .Sprite(20, t => t.Place2(new SwfPlacement(1) { Character = 15, Name = "LeftIcon_mc" }).ShowFrame())
+                .SymbolClass((20, "ContainerListEntry")).Build());
+            var plan = PipboyArtPlan.Build(Archive());
+            var equip = plan.Symbols.Single(work => work.ClipId == "container/equip");
+
+            var resolved = PipboyArtPlan.ResolveAll(
+                new Dictionary<string, ArtMovie> { [PipboyArtCatalog.ContainerScreen] = movie }, new PipboyArtPlan([equip], []));
+
+            Assert.Equal(14, resolved.Single().Symbol.CharacterId);
+            Assert.Equal([1], resolved.Single().Symbol.Frames);
         }
 
         [Fact]

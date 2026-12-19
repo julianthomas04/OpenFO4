@@ -18,9 +18,8 @@ namespace AssetConverter.Havok
         private const int ExpectedFileVersion = 11;
         private const string ExpectedContentsVersionPrefix = "hk_2014.1.0-r1";
         private const int MaxSections = 16;
-        private const int MaxNameLength = 256;
         private const uint FixupTerminator = 0xFFFFFFFF;
-        private const string DataSectionName = "__data__";
+        public const string DataSectionName = "__data__";
         private const string ClassNamesSectionName = "__classnames__";
 
         private static readonly byte[] Magic = { 0x57, 0xE0, 0xE0, 0x57, 0x10, 0xC0, 0xC0, 0x10 };
@@ -49,6 +48,9 @@ namespace AssetConverter.Havok
         public IEnumerable<HavokObject> ObjectsOfClass(string className) =>
             _objects.Where(o => o.ClassName == className);
 
+        /// <summary>The object that starts at <paramref name="offset"/>; null when none does.</summary>
+        public HavokObject? TryGetObjectAt(int? offset) => offset is { } at && _objectsByOffset.TryGetValue(at, out var obj) ? obj : null;
+
         public HavokObject RequireObjectAt(int offset, string what)
         {
             if (!_objectsByOffset.TryGetValue(offset, out var obj))
@@ -67,6 +69,9 @@ namespace AssetConverter.Havok
             return null;
         }
 
+        /// <summary>True when the fixup tables hold a pointer stored at <paramref name="fieldOffset"/>; never throws.</summary>
+        public bool HasPointer(int fieldOffset) => _pointers.ContainsKey(fieldOffset);
+
         public int RequirePointer(int fieldOffset, string what) =>
             ReadPointer(fieldOffset) ?? throw new HavokFormatException($"{what}: unexpected null pointer at offset {fieldOffset}");
 
@@ -81,7 +86,14 @@ namespace AssetConverter.Havok
         public string? ReadString(int fieldOffset)
         {
             int? target = ReadPointer(fieldOffset);
-            return target is null ? null : Bytes.CString(target.Value, MaxNameLength, "string");
+            return target is null ? null : Bytes.CString(target.Value, BytesLeftInSection(target.Value), "string");
+        }
+
+        /// <summary>Bytes from <paramref name="offset"/> to the end of the section data holding it; to the end of the buffer for an offset outside every section.</summary>
+        private int BytesLeftInSection(int offset)
+        {
+            var section = Sections.FirstOrDefault(s => offset >= s.Start && offset < s.Start + s.DataLength);
+            return section is null ? Math.Max(0, Bytes.Length - offset) : section.Start + section.DataLength - offset;
         }
 
         /// <summary>hkArray: pointer, size, capacity|flags. Validates the payload fits the buffer.</summary>
@@ -204,7 +216,7 @@ namespace AssetConverter.Havok
                 CheckInSection(section, src, 0, "virtual fixup object");
                 CheckInSection(classNames, nameOffset, 1, "virtual fixup class name");
 
-                string className = Bytes.CString(classNames.Start + nameOffset, MaxNameLength, "class name");
+                string className = Bytes.CString(classNames.Start + nameOffset, (int)(classNames.DataLength - nameOffset), "class name");
                 var obj = new HavokObject(className, section.Start + (int)src);
                 _objects.Add(obj);
                 _objectsByOffset[obj.Offset] = obj;

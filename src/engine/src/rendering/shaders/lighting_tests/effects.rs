@@ -246,6 +246,13 @@ fn each_entry_point_composes_with_its_own_blend_class() {
 }
 
 #[test]
+fn the_vertex_stage_projects_the_frame_position_and_hands_the_fragments_the_world_one() {
+    let body = entry_point_body("object_vertex_output");
+    assert!(body.contains("frame.view_proj * frame_pos"));
+    assert!(body.contains("out.world_pos = frame_pos.xyz + frame.viewmodel.yzw"));
+}
+
+#[test]
 #[ignore = "needs a GPU adapter"]
 fn alpha_blend_is_premultiplied_and_the_reflection_ignores_the_alpha() {
     let outputs = run(&[

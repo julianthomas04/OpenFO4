@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 struct CascadeFile {
     name: &'static str,
@@ -340,6 +341,28 @@ impl GameIni {
         })
     }
 
+    /// Like [`Self::require_non_negative`], and `None` when no INI sets the key; the same rule as
+    /// [`Self::optional_positive`] for a setting where 0 is a real value.
+    pub fn optional_non_negative(&self, key: IniKey) -> Result<Option<f32>, IniError> {
+        self.optional_valid(key, "a finite number, 0 or more", |v: &f32| {
+            v.is_finite() && *v >= 0.0
+        })
+    }
+
+    /// Like [`Self::require_in_range`], and `None` when no INI sets the key; the same rule as
+    /// [`Self::optional_positive`] for a setting with a range.
+    pub fn optional_in_range<T>(
+        &self,
+        key: IniKey,
+        range: RangeInclusive<T>,
+    ) -> Result<Option<T>, IniError>
+    where
+        T: IniValue + PartialOrd + Display,
+    {
+        let requirement = format!("{} to {}", range.start(), range.end());
+        self.optional_valid(key, &requirement, |value| range.contains(value))
+    }
+
     /// Like [`Self::require_valid`], and `None` when no INI sets the key; the same rule as
     /// [`Self::optional_positive`] for a setting with any other validity.
     pub fn optional_valid<T: IniValue>(
@@ -352,6 +375,35 @@ impl GameIni {
             Err(IniError::MissingKey { .. }) => Ok(None),
             other => other.map(Some),
         }
+    }
+
+    /// The setting in seconds as a duration, or the original's built-in `default` with a note in
+    /// the log when no INI sets it, like [`Self::optional_positive`]; a value that is set must be
+    /// a finite number of seconds above 0 that a duration can hold.
+    pub fn duration_or_built_in(
+        &self,
+        key: IniKey,
+        default: Duration,
+    ) -> Result<Duration, IniError> {
+        let seconds = self.optional_valid::<f32>(
+            key,
+            "a finite number of seconds above 0 that a duration can hold",
+            |seconds| {
+                seconds.is_finite()
+                    && *seconds > 0.0
+                    && Duration::try_from_secs_f32(*seconds).is_ok()
+            },
+        )?;
+        Ok(seconds.map_or_else(
+            || {
+                tracing::info!(
+                    "{} is not set in any game INI; the original's built-in default {default:?} applies",
+                    key.name
+                );
+                default
+            },
+            Duration::from_secs_f32,
+        ))
     }
 
     fn entry(&self, key: IniKey) -> Result<&Entry, IniError> {
@@ -767,6 +819,33 @@ fWord=big
         ));
         assert!(matches!(
             ini.optional_positive(key("fWord")),
+            Err(IniError::Unparsable { .. })
+        ));
+    }
+
+    #[test]
+    fn an_optional_non_negative_setting_takes_zero_and_rejects_the_rest() {
+        let ini = ini("fZero=0
+fSet=2.5
+fNegative=-1
+fNan=NaN
+fInf=inf
+fWord=big
+");
+        assert_eq!(ini.optional_non_negative(key("fZero")).unwrap(), Some(0.0));
+        assert_eq!(ini.optional_non_negative(key("fSet")).unwrap(), Some(2.5));
+        assert_eq!(ini.optional_non_negative(key("fAbsent")).unwrap(), None);
+        for name in ["fNegative", "fNan", "fInf"] {
+            assert!(
+                matches!(
+                    ini.optional_non_negative(key(name)),
+                    Err(IniError::Invalid { .. })
+                ),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            ini.optional_non_negative(key("fWord")),
             Err(IniError::Unparsable { .. })
         ));
     }

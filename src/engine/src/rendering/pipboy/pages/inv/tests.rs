@@ -3,10 +3,10 @@ use std::sync::Arc;
 use super::*;
 use crate::rendering::pipboy::pages::test_harness::Harness;
 use crate::rendering::pipboy::test_layout::pipboy_layout;
-use crate::sim::pipboy::inventory::{
-    ApparelStats, ComponentAmount, DamageValue, FavouriteSlot, WeaponStats,
+use crate::sim::inventory::{
+    ApparelStats, ComponentAmount, DamageType, DamageValue, FavouriteSlot, ItemId, WeaponStats,
 };
-use crate::sim::pipboy::{DamageType, ItemId, PipBoyCatalog, PipBoyModel};
+use crate::sim::pipboy::{PipBoyCatalog, PipBoyModel};
 
 fn item(id: u32, category: InventoryCategory, count: u32, details: ItemDetails) -> InventoryItem {
     InventoryItem {
@@ -320,4 +320,36 @@ fn the_installed_layout_resolves_every_inventory_key() {
     assert!(layout.hints.drop.chars().all(|c| c != '$'));
     assert_ne!(layout.hints.sort(SortMode::Weight), "");
     assert!(layout.card.spacing.is_finite());
+}
+
+/// The container screen's card is drawn from the same symbols as the inventory card, but its
+/// movie authors them with shorter text fields and translucent white backgrounds instead of
+/// opaque greys, so only the movie-independent parts are compared.
+#[test]
+#[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
+fn the_container_menu_card_resolves_at_its_own_anchor_with_the_inventory_card_constants() {
+    use super::card_layout::{CARD_KEYS, CardKeys, CardLayout};
+    use crate::ui_layout::{KeyCheck, PlacementKey};
+    const ANCHOR: &str = "FilterHolder_mc/Menu_mc/ItemCard_mc";
+    let installed = crate::ui_layout::test_support::installed_layout();
+    let keys = CardKeys::of("ContainerMenu", ANCHOR);
+    let failures = keys.failures(&installed);
+    assert!(failures.is_empty(), "{failures:?}");
+    let container = CardLayout::resolve(&installed, &keys).unwrap();
+    let inventory = CardLayout::resolve(&installed, &CARD_KEYS).unwrap();
+    let anchor = installed
+        .get(&PlacementKey::new("ContainerMenu", ANCHOR))
+        .unwrap()
+        .world
+        .matrix;
+    assert_eq!(container.anchor, egui::Vec2::new(anchor.tx, anchor.ty));
+    assert_ne!(container.anchor, inventory.anchor);
+    assert_eq!(container.spacing, inventory.spacing);
+    assert_eq!(container.multi_spacing, inventory.multi_spacing);
+    assert_eq!(container.damage_label, inventory.damage_label);
+    assert_eq!(container.resist_label, inventory.resist_label);
+    assert_eq!(container.comparison, inventory.comparison);
+    assert_eq!(container.timed.icon, inventory.timed.icon);
+    assert_eq!(container.components.suffix, inventory.components.suffix);
+    assert_eq!(container.components.lead, inventory.components.lead);
 }

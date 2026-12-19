@@ -59,6 +59,7 @@ namespace InstallerTests
             public void Dispose()
             {
                 NifConverter.PreloadTextureIndex([]);
+                MaterialCensus.Reset();
                 _directory.Dispose();
             }
         }
@@ -120,7 +121,7 @@ namespace InstallerTests
         }
 
         Task<ModcSynthesisSummary> RunAsync(CancellationToken ct) =>
-            ModcSwapSynthesizer.RunAsync(_db.Connection, null, _meshesOut, _staged.Root, _texturesOut, ct);
+            ModcSwapSynthesizer.RunAsync(_db.Connection, null, _meshesOut, _staged.Root, _texturesOut, new ReadFailureTally(), ct);
 
         static string VariantFileName(string diffuse, float row) => MaterialCensus.VariantName(diffuse, Lut, row).Replace('/', Path.DirectorySeparatorChar);
 
@@ -267,7 +268,7 @@ namespace InstallerTests
             WriteModel("modc_test/model.nif", Glb(PaintMaterial));
             AddBase("000001:Fixture.esm", "modc_test\\model.nif", 0.5f);
 
-            var summary = await ModcSwapSynthesizer.RunAsync(_db.Connection, null, _meshesOut, _staged.Root, null, TestContext.Current.CancellationToken);
+            var summary = await ModcSwapSynthesizer.RunAsync(_db.Connection, null, _meshesOut, _staged.Root, null, new ReadFailureTally(), TestContext.Current.CancellationToken);
 
             Assert.Equal(0, summary.FailedBakes);
         }
@@ -290,7 +291,7 @@ namespace InstallerTests
             WriteModel("modc_test/model.nif", Glb(PaintMaterial));
             AddBase("000001:Fixture.esm", "modc_test\\model.nif", 0.5f);
 
-            await ModcSwapSynthesizer.RunAsync(_db.Connection, null, _meshesOut, _staged.Root, null, TestContext.Current.CancellationToken);
+            await ModcSwapSynthesizer.RunAsync(_db.Connection, null, _meshesOut, _staged.Root, null, new ReadFailureTally(), TestContext.Current.CancellationToken);
 
             Assert.Equal(["MODC:000001:Fixture.esm"], _db.Query<string>("SELECT form_key FROM material_swaps"));
             Assert.Empty(BakedFiles());

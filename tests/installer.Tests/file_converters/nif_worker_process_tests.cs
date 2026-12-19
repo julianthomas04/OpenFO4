@@ -1,21 +1,20 @@
 using System.Diagnostics;
 using AssetConverter;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests
 {
-    /// <summary>The cancellation of the collision worker process, driven with a harmless long-running OS command instead of the python worker.</summary>
+    /// <summary>The helpers the worker processes share (waiting, cancelling, killing, priority), driven with a harmless OS command instead of a real worker.</summary>
     [Collection("Console redirection")]
     public sealed class NifWorkerProcessTests : IDisposable
     {
         private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
-        private readonly TextWriter _originalError = Console.Error;
         private readonly List<Process> _started = new();
 
         public void Dispose()
         {
-            Console.SetError(_originalError);
             foreach (var process in _started)
             {
                 if (!process.HasExited) process.Kill(entireProcessTree: true);
@@ -42,7 +41,7 @@ namespace InstallerTests
             using var cancel = new CancellationTokenSource();
             cancel.CancelAfter(TimeSpan.FromMilliseconds(200));
 
-            Assert.ThrowsAny<OperationCanceledException>(() => CollisionWorkerProcess.WaitForWorker(worker, () => CollisionWorkerProcess.KillWorker(worker), cancel.Token));
+            Assert.ThrowsAny<OperationCanceledException>(() => WorkerProcesses.WaitForWorker(worker, () => WorkerProcesses.KillWorker(worker), cancel.Token));
 
             Assert.True(worker.WaitForExit(Patience));
         }
@@ -54,7 +53,7 @@ namespace InstallerTests
             using var cancel = new CancellationTokenSource();
             cancel.Cancel();
 
-            Assert.ThrowsAny<OperationCanceledException>(() => CollisionWorkerProcess.WaitForWorker(worker, () => CollisionWorkerProcess.KillWorker(worker), cancel.Token));
+            Assert.ThrowsAny<OperationCanceledException>(() => WorkerProcesses.WaitForWorker(worker, () => WorkerProcesses.KillWorker(worker), cancel.Token));
 
             Assert.True(worker.WaitForExit(Patience));
         }
@@ -64,7 +63,7 @@ namespace InstallerTests
         {
             var worker = StartCommand(seconds: 1);
 
-            CollisionWorkerProcess.WaitForWorker(worker, () => CollisionWorkerProcess.KillWorker(worker), CancellationToken.None);
+            WorkerProcesses.WaitForWorker(worker, () => WorkerProcesses.KillWorker(worker), CancellationToken.None);
 
             Assert.True(worker.HasExited);
         }
@@ -73,11 +72,11 @@ namespace InstallerTests
         public void KillingAWorkerThatAlreadyExitedIsNotAnError()
         {
             var errors = new StringWriter();
-            Console.SetError(errors);
+            using var redirect = FlowConsole.RedirectError(errors);
             var worker = StartCommand(seconds: 1);
             Assert.True(worker.WaitForExit(Patience));
 
-            CollisionWorkerProcess.KillWorker(worker);
+            WorkerProcesses.KillWorker(worker);
 
             Assert.DoesNotContain("could not stop the worker", errors.ToString(), StringComparison.Ordinal);
         }
@@ -86,10 +85,10 @@ namespace InstallerTests
         public void KillingAWorkerThatWasNeverStartedIsNotAnError()
         {
             var errors = new StringWriter();
-            Console.SetError(errors);
+            using var redirect = FlowConsole.RedirectError(errors);
             using var neverStarted = new Process { StartInfo = new ProcessStartInfo("ping") };
 
-            CollisionWorkerProcess.KillWorker(neverStarted);
+            WorkerProcesses.KillWorker(neverStarted);
 
             Assert.DoesNotContain("could not stop the worker", errors.ToString(), StringComparison.Ordinal);
         }
@@ -99,7 +98,7 @@ namespace InstallerTests
         {
             var worker = StartCommand(seconds: 120);
 
-            CollisionWorkerProcess.KillWorker(worker);
+            WorkerProcesses.KillWorker(worker);
 
             Assert.True(worker.WaitForExit(Patience));
         }
@@ -110,7 +109,7 @@ namespace InstallerTests
             Assert.SkipUnless(OperatingSystem.IsWindows(), "Priority classes are a Windows concept.");
             var worker = StartCommand(seconds: 120);
 
-            CollisionWorkerProcess.LowerPriority(worker);
+            WorkerProcesses.LowerPriority(worker);
 
             Assert.Equal(ProcessPriorityClass.BelowNormal, worker.PriorityClass);
         }
@@ -119,11 +118,11 @@ namespace InstallerTests
         public void LoweringThePriorityOfAWorkerThatAlreadyExitedWarnsInsteadOfFailing()
         {
             var errors = new StringWriter();
-            Console.SetError(errors);
+            using var redirect = FlowConsole.RedirectError(errors);
             var worker = StartCommand(seconds: 1);
             Assert.True(worker.WaitForExit(Patience));
 
-            CollisionWorkerProcess.LowerPriority(worker);
+            WorkerProcesses.LowerPriority(worker);
 
             Assert.Contains("WARNING: could not lower the priority of the worker process", errors.ToString(), StringComparison.Ordinal);
         }

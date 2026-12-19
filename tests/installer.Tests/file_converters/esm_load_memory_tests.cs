@@ -20,7 +20,7 @@ namespace InstallerTests
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(Path.Combine(_directory.Path, "data.db"));
             _directory.Dispose();
         }
 
@@ -32,7 +32,7 @@ namespace InstallerTests
         [Fact]
         public async Task Load_WaitsWhileOtherWorkHoldsTheBudgetAndRunsOnceItIsReleased()
         {
-            var budget = new MemoryBudget(MemoryEstimates.EsmImportBytes);
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.EsmImportBytes);
             var other = await budget.ReserveAsync(1, Ct);
 
             var load = Loader(budget).LoadESMAsync(_fixture.EsmPath, ct: Ct);
@@ -49,7 +49,7 @@ namespace InstallerTests
         [Fact]
         public async Task Load_CancelledWhileWaitingReservesNothingAndWritesNoDatabase()
         {
-            var budget = new MemoryBudget(MemoryEstimates.EsmImportBytes);
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.EsmImportBytes);
             using var other = await budget.ReserveAsync(1, Ct);
             using var cancel = new CancellationTokenSource();
 
@@ -66,7 +66,7 @@ namespace InstallerTests
         [Fact]
         public async Task Load_ReleasesItsReservationWhenTheImportFails()
         {
-            var budget = new MemoryBudget(MemoryEstimates.EsmImportBytes);
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.EsmImportBytes);
 
             await Assert.ThrowsAnyAsync<Exception>(() => Loader(budget).LoadESMAsync(Path.Combine(_directory.Path, "missing.esm"), ct: Ct));
 

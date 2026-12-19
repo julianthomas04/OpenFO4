@@ -4,10 +4,13 @@ use egui::{Pos2, Rect, Vec2};
 
 use super::modal::{ArtPlacement, FrameKeys, ModalFrame, StrokedShape, frame_keys};
 use crate::assets::pipboy_art::FixedArt;
-use crate::rendering::pipboy::scaleform_text::{FieldSpec, TextAutoSize};
-use crate::rendering::pipboy::shapes::{OutlinedShape, edge_rect, rect_of};
-use crate::rendering::pipboy::tab::{HintKey, NavInput, TabContext};
-use crate::sim::pipboy::ItemId;
+use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::hint_bar::HintKey;
+use crate::rendering::scaleform::nav_input::NavInput;
+use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
+use crate::rendering::scaleform::shapes::{OutlinedShape, edge_rect, rect_of};
+use crate::sim::inventory::ItemId;
+use crate::sim::quantity::Quantity;
 use crate::ui_layout::set_text::SetTextRules;
 use crate::ui_layout::{
     LiteralKey, PlacementKey, ShapeKey, TextKey, UiLayout, UiLayoutError, key_check_fields,
@@ -171,16 +174,18 @@ impl QuantityLayout {
     pub fn draw(&self, cx: &mut TabContext<'_>, quantity: &Quantity) {
         let (painter, tint) = (cx.painter, cx.tint);
         self.frame.draw(painter, tint);
-        self.count.paint(painter, &quantity.value.to_string(), tint);
+        self.count
+            .paint(painter, &quantity.value().to_string(), tint);
         self.outline.paint_closed(painter, tint);
         self.fill
             .with_width(
-                self.fill_inset + self.fill_length * (quantity.value as f32 / quantity.max as f32),
+                self.fill_inset
+                    + self.fill_length * (quantity.value() as f32 / quantity.max() as f32),
             )
             .paint(painter, tint);
         self.marker
             .translated(Vec2::new(
-                self.marker_shift(quantity.value, quantity.max),
+                self.marker_shift(quantity.value(), quantity.max()),
                 0.0,
             ))
             .paint_solid(painter, tint);
@@ -201,7 +206,7 @@ impl QuantityLayout {
             NavInput::Hint(HintKey::Enter | HintKey::E) => {
                 return QuantityOutcome::Drop {
                     item: quantity.item,
-                    count: quantity.value,
+                    count: quantity.value(),
                 };
             }
             NavInput::Hint(HintKey::Tab) => return QuantityOutcome::Cancel,
@@ -211,14 +216,14 @@ impl QuantityLayout {
     }
 
     fn click(&self, quantity: &mut Quantity, at: Pos2) {
-        let jump = self.arrow_jump(quantity.max);
+        let jump = self.arrow_jump(quantity.max());
         if self.left_arrow.hit.contains(at) {
             quantity.jump(-jump);
         } else if self.right_arrow.hit.contains(at) {
             quantity.jump(jump);
         } else if self.track.contains(at) {
             let along = (at.x - self.track_origin_x) / self.fill_length;
-            let span = quantity.max.saturating_sub(self.smallest_value);
+            let span = quantity.max().saturating_sub(self.smallest_value);
             quantity.set((along * span as f32).max(0.0) as u32);
         }
     }
@@ -233,77 +238,4 @@ pub enum QuantityOutcome {
     Open,
     Drop { item: ItemId, count: u32 },
     Cancel,
-}
-
-/// How many of a stack the menu would drop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Quantity {
-    pub item: ItemId,
-    max: u32,
-    min: u32,
-    value: u32,
-}
-
-impl Quantity {
-    /// The menu opens at the whole stack.
-    fn new(item: ItemId, max: u32, min: u32) -> Self {
-        let max = max.max(1);
-        Self {
-            item,
-            max,
-            min: min.min(max),
-            value: max,
-        }
-    }
-
-    pub fn value(&self) -> u32 {
-        self.value
-    }
-
-    fn set(&mut self, value: u32) {
-        self.value = value.clamp(self.min, self.max);
-    }
-
-    /// Moves the value by `delta`; a step down past zero lands on one.
-    fn jump(&mut self, delta: i64) {
-        if delta < 0 && delta.unsigned_abs() > u64::from(self.value) {
-            self.value = 1.clamp(self.min, self.max);
-        } else {
-            let moved =
-                (i64::from(self.value) + delta).clamp(i64::from(self.min), i64::from(self.max));
-            self.value = moved as u32;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn quantity(max: u32) -> Quantity {
-        Quantity::new(ItemId(1), max, 1)
-    }
-
-    #[test]
-    fn the_menu_opens_at_the_whole_stack() {
-        assert_eq!(quantity(9).value(), 9);
-    }
-
-    #[test]
-    fn jumps_stay_between_one_and_the_stack_size() {
-        let mut q = quantity(9);
-        q.jump(1);
-        assert_eq!(q.value(), 9);
-        q.jump(-4);
-        assert_eq!(q.value(), 5);
-        q.jump(-100);
-        assert_eq!(q.value(), 1);
-        q.jump(100);
-        assert_eq!(q.value(), 9);
-    }
-
-    #[test]
-    fn a_stack_of_nothing_still_offers_one() {
-        assert_eq!(quantity(0).value(), 1);
-    }
 }

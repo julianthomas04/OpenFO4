@@ -231,7 +231,8 @@ struct TrackRow {
 
 fn load_tracks(conn: &Connection) -> anyhow::Result<Vec<MusicTrack>> {
     let mut layers = load_layers(conn)?;
-    let mut conditions = load_conditions(conn, "music_track_conditions", "track", "music track")?;
+    let mut conditions =
+        load_conditions::<String>(conn, "music_track_conditions", "track", "music track")?;
     let rows = collect_rows(
         conn,
         "SELECT form_key, editor_id, track_type, duration, fade_out, file_key \
@@ -455,7 +456,7 @@ fn load_sound_categories(conn: &Connection) -> anyhow::Result<Vec<SoundCategory>
 const COORDINATE_BYTES: usize = 4;
 const POINT_BYTES: usize = 2 * COORDINATE_BYTES;
 
-fn decode_points(blob: &[u8], row: &str) -> anyhow::Result<Vec<(f32, f32)>> {
+pub(super) fn decode_points(blob: &[u8], row: &str) -> anyhow::Result<Vec<(f32, f32)>> {
     anyhow::ensure!(
         blob.len().is_multiple_of(POINT_BYTES),
         "{row}: points blob of {} bytes is not a whole number of f32 pairs",

@@ -19,6 +19,9 @@ namespace AssetConverter.ShaderTranslation.Installation
         [GeneratedRegex(@"^(cb|t|s|u)(0|[1-9][0-9]{0,8})$")]
         private static partial Regex RegisterPattern();
 
+        [GeneratedRegex("^[0-9a-f]{64}$")]
+        private static partial Regex Sha256Pattern();
+
         [GeneratedRegex(@"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", RegexOptions.IgnoreCase)]
         private static partial Regex WindowsReservedFileNamePattern();
 
@@ -97,19 +100,21 @@ namespace AssetConverter.ShaderTranslation.Installation
         private static ManifestShader ParseShader(JsonElement element, string where)
         {
             var obj = RequireObject(element, where);
-            CheckFields(obj, ["name", "blob", "stage", "nan_policy", "bindings"], where);
+            if (obj.TryGetProperty("blob", out _))
+                throw new ShaderManifestException($"{where}: the 'blob' field is no longer supported; identify the shader by 'sha256' (the SHA-256 of its DXBC) instead.");
+            CheckFields(obj, ["name", "sha256", "stage", "nan_policy", "bindings"], where);
             string name = RequireString(Require(obj, "name", where), $"{where}.name");
             if (!IdentifierPattern().IsMatch(name) || name.StartsWith("__", StringComparison.Ordinal))
                 throw new ShaderManifestException($"{where}: shader name '{name}' is not a valid WGSL identifier.");
             where = $"{where} ('{name}')";
-            int blob = RequireNonNegativeInt(Require(obj, "blob", where), $"{where}.blob");
+            string sha256 = RequireSha256(Require(obj, "sha256", where), $"{where}.sha256");
             var stage = ParseStage(RequireString(Require(obj, "stage", where), $"{where}.stage"), where);
             var nan = ParseNanPolicy(obj, where);
             var bindings = obj.TryGetProperty("bindings", out var bindingsElement)
                 ? ParseBindings(bindingsElement, $"{where}.bindings")
                 : [];
             CheckBindingUniqueness(bindings, where);
-            return new ManifestShader(name, blob, stage, nan, bindings);
+            return new ManifestShader(name, new ShaderHashSource(sha256), stage, nan, bindings);
         }
 
         private static NanPolicy ParseNanPolicy(JsonElement obj, string where)
@@ -136,12 +141,13 @@ namespace AssetConverter.ShaderTranslation.Installation
         private static ManifestFamily ParseFamily(JsonElement element, string where)
         {
             var obj = RequireObject(element, where);
-            CheckFields(obj, ["family", "fxp_group", "name", "vertex_count", "pixel_count", "nan_policy", "bindings"], where);
+            CheckFields(obj, ["family", "fxp_group", "fingerprint", "name", "vertex_count", "pixel_count", "nan_policy", "bindings"], where);
             string family = RequireString(Require(obj, "family", where), $"{where}.family");
             if (!IdentifierPattern().IsMatch(family))
                 throw new ShaderManifestException($"{where}: family '{family}' is not an identifier.");
             where = $"{where} ('{family}')";
             int group = RequireNonNegativeInt(Require(obj, "fxp_group", where), $"{where}.fxp_group");
+            string fingerprint = RequireSha256(Require(obj, "fingerprint", where), $"{where}.fingerprint");
             string template = RequireString(Require(obj, "name", where), $"{where}.name");
             CheckNameTemplate(template, where);
             int vertexCount = RequireNonNegativeInt(Require(obj, "vertex_count", where), $"{where}.vertex_count");
@@ -154,7 +160,7 @@ namespace AssetConverter.ShaderTranslation.Installation
             var pixelBindings = ParseBindings(Require(bindingsObject, "fragment", $"{where}.bindings"), $"{where}.bindings.fragment");
             CheckBindingUniqueness(vertexBindings, $"{where}.bindings.vertex");
             CheckBindingUniqueness(pixelBindings, $"{where}.bindings.fragment");
-            return new ManifestFamily(family, group, template, vertexCount, pixelCount, nan, vertexBindings, pixelBindings);
+            return new ManifestFamily(family, group, fingerprint, template, vertexCount, pixelCount, nan, vertexBindings, pixelBindings);
         }
 
         private static void CheckNameTemplate(string template, string where)
@@ -283,6 +289,14 @@ namespace AssetConverter.ShaderTranslation.Installation
             JsonValueKind.False => false,
             _ => throw new ShaderManifestException($"{where}: expected true or false."),
         };
+
+        private static string RequireSha256(JsonElement element, string where)
+        {
+            string value = RequireString(element, where);
+            return Sha256Pattern().IsMatch(value)
+                ? value
+                : throw new ShaderManifestException($"{where}: expected 64 lowercase hex characters (a SHA-256).");
+        }
 
         private static int RequireNonNegativeInt(JsonElement element, string where)
         {

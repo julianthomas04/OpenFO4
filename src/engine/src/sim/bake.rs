@@ -26,9 +26,12 @@ use glam::Vec3;
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::cache_purge::{spawn_purge, versioned_dir_name};
-use super::collision::{CellColliderBatch, ColShape, PartShape, TerrainColliderSpec};
+use super::cache_purge::{
+    purge_stale_versions, spawn_purge, sweep_stale_temps, versioned_dir_name,
+};
+use super::collision::{ColShape, ObjectColliderGroup, PartShape};
 use super::ragdoll_spec::{RagdollSpec, load_ragdoll_spec};
+use super::rounded_hull::grown_hull;
 use super::sidecar_hash::{SidecarHasher, SidecarLookup};
 use crate::assets::db::collision_layers::PlayerCollisionLayers;
 use crate::assets::layout::{CACHE_DIR, PHYSICS_CACHE_DIR};
@@ -45,23 +48,19 @@ use crate::shared_cache::SharedCache;
 /// no bump is needed for that. Respelling the mesh path inside the key (it starts
 /// with the layout's `meshes\` root) re-keys every blob the same way, but is
 /// bumped so that the purge removes the orphans. Changing which shapes a sidecar
-/// bakes (e.g. dropping layers that never touch the player) bumps it too.
-const COLLIDER_CACHE_VERSION: u32 = 6;
+/// bakes (e.g. dropping layers that never touch the player) bumps it too. The bump to 7
+/// (convex hulls grown by their radius) is not needed for correctness: an old sidecar still bakes
+/// the same bare hull and a reconverted one re-keys through its content hash. It only retires the
+/// blobs of the previous format.
+/// The bump to 8 retires the terrain entries of v7, which the heightfield built at load no longer
+/// reads.
+/// The bump to 9 retires the weapon part blobs baked at the file's own shape poses: a part whose
+/// node subtree is reposed (`model_repose`) bakes its shapes at their new poses under a new key.
+const COLLIDER_CACHE_VERSION: u32 = 9;
 
 pub(crate) const TRIMESH_FLAGS: TriMeshFlags = TriMeshFlags::FIX_INTERNAL_EDGES
     .union(TriMeshFlags::MERGE_DUPLICATE_VERTICES)
     .union(TriMeshFlags::DELETE_DEGENERATE_TRIANGLES);
-
-/// Terrain additionally gets `ORIENTED`: a plain parry trimesh is a
-/// zero-thickness, double-sided membrane with no inside/outside, so once a
-/// body's centre crosses the surface there is no restoring contact and it
-/// rests below the ground. `ORIENTED` computes outward pseudo-normals, giving
-/// the surface a signed inside/outside so penetration resolves back out along
-/// the normal. Safe for terrain because it is heightmap-derived with
-/// consistent winding. Object collision meshes are *not* given `ORIENTED` until
-/// their winding (FO4 compressed-mesh chunks) is verified — inconsistent
-/// winding would resolve penetration the wrong way.
-pub(crate) const TERRAIN_TRIMESH_FLAGS: TriMeshFlags = TRIMESH_FLAGS.union(TriMeshFlags::ORIENTED);
 
 /// One baked shape plus its pose in GLB-local space. A GLB's primitive
 /// shapes merge into a single compound so the broad-phase leaf count stays
@@ -115,7 +114,6 @@ pub(crate) type ShapeKey = (String, u32);
 /// collision ring.
 #[derive(Clone)]
 pub struct BakedCellColliders {
-    pub(crate) terrain: Option<SharedShape>,
     pub(crate) objects: Vec<BakedObjectGroup>,
     pub(crate) ragdolls: Vec<BakedRagdollGroup>,
 }
@@ -172,6 +170,43 @@ pub struct ShapeBakeCache {
     /// Fingerprint of the player layer table the sidecars are filtered by; part of every
     /// object blob key, so a changed table cannot be served stale blobs.
     layer_table: u64,
+    /// Offline bake only: an existing blob file counts as done without being
+    /// decoded. The game never sets it, so a corrupt blob still heals there.
+    trust_existing_blobs: bool,
+    blobs_built: AtomicU64,
+    blobs_reused: AtomicU64,
+    bytes_written: AtomicU64,
+}
+
+/// Why a collider blob could not be put on disk.
+#[derive(Debug, thiserror::Error)]
+pub enum BlobStoreError {
+    #[error("the physics cache has no directory: it could not be created")]
+    NoCacheDir,
+    #[error("the collision sidecar of {0} exists but could not be read")]
+    UnreadableSidecar(String),
+    #[error("the blob of {key} could not be serialized: {error}")]
+    Serialize { key: String, error: bincode::Error },
+    #[error("{} could not be written: {error}", path.display())]
+    Write {
+        path: PathBuf,
+        error: std::io::Error,
+    },
+    #[error("{} could not be renamed into place: {error}", path.display())]
+    Rename {
+        path: PathBuf,
+        error: std::io::Error,
+    },
+}
+
+/// Disk-blob traffic of one `ShapeBakeCache`: blobs this cache wrote versus
+/// blobs it found already on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BlobStats {
+    pub built: u64,
+    pub reused: u64,
+    /// Size of the blobs this cache wrote.
+    pub bytes_written: u64,
 }
 
 const BAKE_CACHE_CAP: u64 = 512;
@@ -217,48 +252,14 @@ impl<'a> CacheLayout<'a> {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum TerrainShapeError {
-    #[error(
-        "triangle {triangle} references vertex {index} but the mesh has {vertex_count} vertices"
-    )]
-    IndexOutOfRange {
-        triangle: usize,
-        index: u32,
-        vertex_count: usize,
-    },
-    #[error("trimesh construction failed: {0}")]
-    Trimesh(TriMeshBuilderError),
-}
-
-/// Build the terrain trimesh. Indices are validated first because parry indexes
-/// the vertex array unchecked while building the BVH, which aborts the process
-/// (`panic = "abort"`) on a malformed mesh instead of returning an error.
-pub(crate) fn build_terrain_shape(
-    terrain: &TerrainColliderSpec,
-) -> Result<SharedShape, TerrainShapeError> {
-    let vertex_count = terrain.vertices.len();
-    let bad = terrain
-        .indices
-        .iter()
-        .enumerate()
-        .find_map(|(triangle, tri)| {
-            let index = *tri.iter().find(|&&v| v as usize >= vertex_count)?;
-            Some((triangle, index))
-        });
-    if let Some((triangle, index)) = bad {
-        return Err(TerrainShapeError::IndexOutOfRange {
-            triangle,
-            index,
-            vertex_count,
-        });
+/// Removes, on the calling thread, what older cache versions and crashed writers left in the
+/// physics cache of the install whose assets are at `asset_root`.
+pub fn purge_stale_files(asset_root: &str) {
+    let dir = physics_cache_dir(asset_root);
+    if let Some(layout) = CacheLayout::of_current_version_dir(&dir) {
+        purge_stale_versions(layout.physics_root, COLLIDER_CACHE_VERSION);
     }
-    SharedShape::trimesh_with_flags(
-        terrain.vertices.clone(),
-        terrain.indices.clone(),
-        TERRAIN_TRIMESH_FLAGS,
-    )
-    .map_err(TerrainShapeError::Trimesh)
+    sweep_stale_temps(&dir);
 }
 
 /// Starts the background purge of older cache versions. Any directory that is
@@ -288,6 +289,10 @@ impl ShapeBakeCache {
             cache: SharedCache::new(BAKE_CACHE_CAP),
             ragdoll_cache: SharedCache::new(RAGDOLL_BAKE_CACHE_CAP),
             layer_table: PlayerCollisionLayers::all_solid().fingerprint(),
+            trust_existing_blobs: false,
+            blobs_built: AtomicU64::new(0),
+            blobs_reused: AtomicU64::new(0),
+            bytes_written: AtomicU64::new(0),
             sidecar_hashes: SidecarHasher::new(
                 disk_dir.as_deref(),
                 disk_dir
@@ -299,13 +304,28 @@ impl ShapeBakeCache {
         }
     }
 
-    /// Persists the sidecar hash index if it grew. Call once the initial load
-    /// is done; it also runs when the cache is dropped.
+    /// Persists the sidecar hash index if it grew, and logs how many blobs this
+    /// cache had to build (a nonzero count after the first load is a cold miss).
+    /// Call once the initial load is done; the index flush also runs on drop.
     pub fn flush_sidecar_index(&self) {
         self.sidecar_hashes.flush();
+        let stats = self.stats();
+        tracing::info!(
+            "collision cache: {} blobs built, {} reused from disk",
+            stats.built,
+            stats.reused
+        );
     }
 
-    // Cache keys are pipe-joined strings (`terrain|…` / `obj|…`). They are pure
+    pub fn stats(&self) -> BlobStats {
+        BlobStats {
+            built: self.blobs_built.load(Ordering::Relaxed),
+            reused: self.blobs_reused.load(Ordering::Relaxed),
+            bytes_written: self.bytes_written.load(Ordering::Relaxed),
+        }
+    }
+
+    // Cache keys are pipe-joined strings (`obj|…`). They are pure
     // identity tokens — hashed for the filename here and re-checked verbatim on
     // read — never parsed back into fields, so a typed key buys little. The `|`
     // delimiter is unambiguous because the only free-form component is a mesh
@@ -350,45 +370,44 @@ impl ShapeBakeCache {
         }
     }
 
-    /// Write a baked shape list to disk (best-effort). Skips empty results (a
-    /// degenerate-mesh failure shouldn't be cached) and writes via a
-    /// process-unique temp + rename so a concurrent reader never sees a torn
-    /// file. A blob already at the destination was written for the same key by
-    /// this build (same shapes → same bytes), so if another writer won the race
-    /// the temp is dropped rather than replacing it; a genuine rename failure
-    /// (permissions, disk full) is logged rather than silently swallowed.
-    fn disk_store(&self, key: &str, shapes: &[CachedShape]) {
+    /// Writes a baked shape list to disk via a process-unique temp + rename,
+    /// so a concurrent reader never sees a torn file, and counts it as built.
+    /// Empty results are skipped: a degenerate-mesh failure shouldn't be cached.
+    /// A blob already at the destination was written for the same key by this
+    /// build (same shapes → same bytes), so if another writer won the race the
+    /// temp is dropped rather than replacing it.
+    fn disk_store(&self, key: &str, shapes: &[CachedShape]) -> Result<(), BlobStoreError> {
         if shapes.is_empty() {
-            return;
+            return Ok(());
         }
-        let Some(path) = self.blob_path(key) else {
-            return;
-        };
-        let bytes = match bincode::serialize(&CachedBlobRef { key, shapes }) {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!("collision cache: serialize failed for {key}: {e}");
-                return;
+        let path = self.blob_path(key).ok_or(BlobStoreError::NoCacheDir)?;
+        let bytes = bincode::serialize(&CachedBlobRef { key, shapes }).map_err(|error| {
+            BlobStoreError::Serialize {
+                key: key.to_owned(),
+                error,
             }
-        };
+        })?;
         let tmp = path.with_extension(format!(
             "{}.{}.tmp",
             std::process::id(),
             TMP_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        if let Err(e) = std::fs::write(&tmp, &bytes) {
-            tracing::warn!(
-                "collision cache: temp write failed for {}: {e}",
-                tmp.display()
-            );
-            return;
-        }
+        std::fs::write(&tmp, &bytes).map_err(|error| BlobStoreError::Write {
+            path: tmp.clone(),
+            error,
+        })?;
         if path.exists() {
             let _ = std::fs::remove_file(&tmp); // another writer won — benign
-        } else if let Err(e) = std::fs::rename(&tmp, &path) {
-            tracing::warn!("collision cache: rename failed for {}: {e}", path.display());
-            let _ = std::fs::remove_file(&tmp);
+            return Ok(());
         }
+        if let Err(error) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(BlobStoreError::Rename { path, error });
+        }
+        self.blobs_built.fetch_add(1, Ordering::Relaxed);
+        self.bytes_written
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Disk-cached build: load the blob if present, otherwise build, persist,
@@ -400,11 +419,36 @@ impl ShapeBakeCache {
         build: impl FnOnce() -> Vec<CachedShape>,
     ) -> Vec<CachedShape> {
         if let Some(hit) = self.disk_load(key) {
+            self.blobs_reused.fetch_add(1, Ordering::Relaxed);
             return hit;
         }
         let built = build();
-        self.disk_store(key, &built);
+        match self.disk_store(key, &built) {
+            // A cache without a directory was reported when it was created.
+            Ok(()) | Err(BlobStoreError::NoCacheDir) => {}
+            Err(error) => tracing::warn!("collision cache: {error}"),
+        }
         built
+    }
+
+    /// Makes sure the blob for `key` is on disk without handing back its
+    /// shapes. With `trust_existing_blobs` an existing file is not decoded.
+    fn ensure_blob(
+        &self,
+        key: &str,
+        build: impl FnOnce() -> Vec<CachedShape>,
+    ) -> Result<(), BlobStoreError> {
+        let path = self.blob_path(key).ok_or(BlobStoreError::NoCacheDir)?;
+        if (self.trust_existing_blobs && path.is_file()) || self.disk_load(key).is_some() {
+            self.blobs_reused.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+        self.disk_store(key, &build())
+    }
+
+    /// Offline bake: skip decoding blobs that already exist (see `ensure_blob`).
+    pub fn trust_existing_blobs(&mut self) {
+        self.trust_existing_blobs = true;
     }
 
     /// Keys the object blobs by the layer table the sidecars are filtered with.
@@ -419,7 +463,7 @@ impl ShapeBakeCache {
         self.layer_table
     }
 
-    /// Bake every shape `add_cell` will need for this batch, building
+    /// Bake every shape `add_cell` will need for these object groups, building
     /// uncached (path, scale) pairs in parallel. `load_shapes` fetches a mesh's
     /// raw collision shapes by path; `joint_fingerprint` names the animated
     /// joints those shapes bind to (it is part of the disk key, since the joint
@@ -434,88 +478,39 @@ impl ShapeBakeCache {
     /// pool, so it must be `Sync`.
     pub fn bake_cell(
         &self,
-        batch: &CellColliderBatch,
+        objects: &[ObjectColliderGroup],
         load_shapes: impl Fn(&str) -> Arc<Vec<PartShape>> + Sync,
         joint_fingerprint: impl Fn(&str) -> Option<u64> + Sync,
         sidecar_path: impl Fn(&str) -> Option<String> + Sync,
     ) -> BakedCellColliders {
-        // Terrain has no (path, scale) identity, so it's keyed by a content
-        // hash of its geometry — content-addressing the disk blob. Unique per
-        // cell in memory, but shared on disk across runs (and across any two
-        // cells that happen to have identical terrain).
-        let terrain = batch.terrain.spec().and_then(|t| {
-            let key = format!(
-                "terrain|{:016x}|{}|v{}",
-                content_hash(&t.vertices, &t.indices),
-                TERRAIN_TRIMESH_FLAGS.bits(),
-                COLLIDER_CACHE_VERSION,
-            );
-            let mut shapes = self.cached_or_build(&key, || match build_terrain_shape(t) {
-                Ok(shape) => vec![CachedShape {
-                    shape,
-                    local_pose: Pose::IDENTITY,
-                    joint: None,
-                    material: 0,
-                }],
-                Err(e) => {
-                    // add_cell's fallback will retry (and re-warn) once on
-                    // the main thread; accepted for a degenerate-mesh rarity.
-                    tracing::warn!("collision: terrain trimesh bake failed: {e}");
-                    Vec::new()
-                }
-            });
-            shapes.pop().map(|c| c.shape)
-        });
-
         // Unique (path, scale) pairs this cell needs. The actual shapes are
         // pulled lazily via `load_shapes` inside the build closure, so a pair
         // already on disk as a `.colbin` never triggers a shape read.
-        let mut sources: HashMap<ShapeKey, f32> = HashMap::new();
-        for group in &batch.objects {
-            for placement in &group.placements {
-                sources
-                    .entry((group.path.clone(), placement.scale.to_bits()))
-                    .or_insert(placement.scale);
-            }
-        }
-        let dynamic_paths: HashSet<&str> = batch
-            .objects
-            .iter()
-            .filter(|group| group.dynamic)
-            .map(|group| group.path.as_str())
-            .collect();
+        let sources = object_sources(objects);
+        let dynamic_paths = dynamic_paths(objects);
         let unfiltered_table = PlayerCollisionLayers::all_solid().fingerprint();
         let keys: Vec<ShapeKey> = sources.keys().cloned().collect();
         let resolved = self.cache.resolve(
             &keys,
             |key| {
                 let scale = sources[key];
-                let sidecar = sidecar_path(&key.0).map_or(SidecarLookup::Absent, |path| {
-                    self.sidecar_hashes.lookup(&path)
-                });
-                let layer_table = if dynamic_paths.contains(key.0.as_str()) {
-                    unfiltered_table
-                } else {
-                    self.layer_table
-                };
                 let build = || build_shapes(&load_shapes(&key.0), scale, &key.0);
-                Arc::new(
-                    match object_disk_key(
-                        &key.0,
-                        key.1,
-                        joint_fingerprint(&key.0),
-                        sidecar,
-                        layer_table,
-                    ) {
-                        Some(disk_key) => self.cached_or_build(&disk_key, build),
-                        None => build(),
-                    },
-                )
+                let disk_key = self.object_blob_key(
+                    key,
+                    dynamic_paths.contains(key.0.as_str()),
+                    unfiltered_table,
+                    joint_fingerprint(&key.0),
+                    sidecar_path(&key.0),
+                );
+                Arc::new(match disk_key {
+                    Some(disk_key) => self.cached_or_build(&disk_key, build),
+                    None => build(),
+                })
             },
             |_| 1,
         );
 
-        let objects = resolved
+        let baked_objects = resolved
             .into_iter()
             .map(|((path, scale_bits), shapes)| BakedObjectGroup {
                 path,
@@ -525,17 +520,70 @@ impl ShapeBakeCache {
             .collect();
 
         BakedCellColliders {
-            terrain,
-            objects,
-            ragdolls: self.bake_ragdolls(batch),
+            objects: baked_objects,
+            ragdolls: self.bake_ragdolls(objects),
         }
     }
 
-    /// Parses each ragdoll sidecar of the batch and builds its body shapes, so
+    /// Offline-bake twin of `bake_cell`: puts every object blob of
+    /// the object groups on disk and returns nothing, so with `trust_existing_blobs` a
+    /// warm blob costs one stat instead of a read and decode. Ragdolls are never
+    /// stored on disk and are skipped. Runs sequentially on the calling thread
+    /// and has no in-memory tier, so the caller dedups repeated (path, scale)
+    /// pairs across batches. Stops at the first blob it cannot store; a bake
+    /// that yields no shapes stores nothing, as in the game.
+    pub fn ensure_cell_blobs(
+        &self,
+        objects: &[ObjectColliderGroup],
+        load_shapes: impl Fn(&str) -> Arc<Vec<PartShape>>,
+        joint_fingerprint: impl Fn(&str) -> Option<u64>,
+        sidecar_path: impl Fn(&str) -> Option<String>,
+    ) -> Result<(), BlobStoreError> {
+        let dynamic_paths = dynamic_paths(objects);
+        let unfiltered_table = PlayerCollisionLayers::all_solid().fingerprint();
+        for (key, scale) in object_sources(objects) {
+            let disk_key = self
+                .object_blob_key(
+                    &key,
+                    dynamic_paths.contains(key.0.as_str()),
+                    unfiltered_table,
+                    joint_fingerprint(&key.0),
+                    sidecar_path(&key.0),
+                )
+                .ok_or_else(|| BlobStoreError::UnreadableSidecar(key.0.clone()))?;
+            self.ensure_blob(&disk_key, || {
+                build_shapes(&load_shapes(&key.0), scale, &key.0)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Disk key of one object bake; dynamic meshes are never layer-filtered, so
+    /// they key by the unfiltered table.
+    fn object_blob_key(
+        &self,
+        (path, scale_bits): &ShapeKey,
+        dynamic: bool,
+        unfiltered_table: u64,
+        joint_fingerprint: Option<u64>,
+        sidecar_path: Option<String>,
+    ) -> Option<String> {
+        let sidecar = sidecar_path.map_or(SidecarLookup::Absent, |sidecar| {
+            self.sidecar_hashes.lookup(&sidecar)
+        });
+        let layer_table = if dynamic {
+            unfiltered_table
+        } else {
+            self.layer_table
+        };
+        object_disk_key(path, *scale_bits, joint_fingerprint, sidecar, layer_table)
+    }
+
+    /// Parses each ragdoll sidecar of the groups and builds its body shapes, so
     /// the sim thread only instantiates bodies. Runs on the streaming worker.
-    fn bake_ragdolls(&self, batch: &CellColliderBatch) -> Vec<BakedRagdollGroup> {
+    fn bake_ragdolls(&self, objects: &[ObjectColliderGroup]) -> Vec<BakedRagdollGroup> {
         let mut sources: HashMap<ShapeKey, (&str, f32)> = HashMap::new();
-        for group in &batch.objects {
+        for group in objects {
             let Some(sidecar) = group.ragdoll_sidecar.as_deref() else {
                 continue;
             };
@@ -560,6 +608,27 @@ impl ShapeBakeCache {
             })
             .collect()
     }
+}
+
+/// Unique (path, scale) pairs the object groups place, with the scale as an f32.
+fn object_sources(objects: &[ObjectColliderGroup]) -> HashMap<ShapeKey, f32> {
+    let mut sources = HashMap::new();
+    for group in objects {
+        for placement in &group.placements {
+            sources
+                .entry((group.path.clone(), placement.scale.to_bits()))
+                .or_insert(placement.scale);
+        }
+    }
+    sources
+}
+
+fn dynamic_paths(objects: &[ObjectColliderGroup]) -> HashSet<&str> {
+    objects
+        .iter()
+        .filter(|group| group.dynamic)
+        .map(|group| group.path.as_str())
+        .collect()
 }
 
 fn bake_ragdoll(sidecar_path: &str, scale: f32) -> RagdollBake {
@@ -597,32 +666,11 @@ fn object_disk_key(
         SidecarLookup::Hashed(hash) => format!("|s{}", hash.key_component()),
         SidecarLookup::Unreadable => return None,
     };
-    let joints = joint_fingerprint
-        .map(|fingerprint| format!("|j{fingerprint:016x}"))
-        .unwrap_or_default();
+    let joints = joint_fingerprint.map_or_default(|fingerprint| format!("|j{fingerprint:016x}"));
     Some(format!(
         "obj|{mesh_path}|{scale_bits}|{}{joints}{sidecar}|l{layer_table:016x}|v{COLLIDER_CACHE_VERSION}",
         TRIMESH_FLAGS.bits(),
     ))
-}
-
-/// Stable hash of a trimesh's geometry, for content-addressing its disk blob.
-/// Hashes the raw f32 bit patterns so it's exact and reproducible across runs.
-fn content_hash(vertices: &[Vec3], indices: &[[u32; 3]]) -> u64 {
-    let mut h = DefaultHasher::new();
-    vertices.len().hash(&mut h);
-    for v in vertices {
-        h.write_u32(v.x.to_bits());
-        h.write_u32(v.y.to_bits());
-        h.write_u32(v.z.to_bits());
-    }
-    indices.len().hash(&mut h);
-    for t in indices {
-        h.write_u32(t[0]);
-        h.write_u32(t[1]);
-        h.write_u32(t[2]);
-    }
-    h.finish()
 }
 
 /// Bake one GLB's shape list at a given uniform scale. Shapes following the
@@ -720,9 +768,10 @@ pub(crate) fn merge_shapes_of_material<'a>(
                 center,
                 rotation,
                 vertices,
+                radius,
             } => {
                 let points: Vec<Vec3> = vertices.iter().map(|v| *v * scale).collect();
-                if let Some(shape) = SharedShape::convex_hull(&points) {
+                if let Some(shape) = grown_hull(&points, radius * scale) {
                     primitives.push((Pose::from_parts(*center * scale, *rotation), shape));
                 } else {
                     tracing::warn!("collision: degenerate convex hull in {path}");
@@ -792,12 +841,9 @@ mod tests {
 
     use super::*;
     use crate::assets::db::collision_layers::fixtures::dropping_layer;
-    use crate::sim::collision::{
-        CellColliderBatch, ObjectColliderGroup, Placement, TerrainCollision,
-    };
+    use crate::sim::collision::{ObjectColliderGroup, Placement};
     use crate::sim::physics::test_support::{
-        SIDECAR, box_shape, ground_batch, object_group, placement, set_mtime, sidecar_file,
-        terrain_mut,
+        SIDECAR, box_shape, object_group, placement, set_mtime, sidecar_file,
     };
     use crate::sim::sidecar_hash::SidecarHash;
 
@@ -814,25 +860,22 @@ mod tests {
         files
     }
 
-    fn crate_batch(scale: f32) -> CellColliderBatch {
+    fn crate_objects(scale: f32) -> Vec<ObjectColliderGroup> {
         let mut at_scale: Placement = placement("0A0001:Fallout4.esm", Vec3::ZERO);
         at_scale.scale = scale;
-        CellColliderBatch {
-            terrain: TerrainCollision::Absent,
-            objects: vec![object_group(MESH, vec![at_scale], false, None)],
-        }
+        vec![object_group(MESH, vec![at_scale], false, None)]
     }
 
     /// Bakes the crate mesh with a loader that counts its calls and answers with a box of `half_extent`.
     fn bake_crate(
         cache: &ShapeBakeCache,
-        batch: &CellColliderBatch,
+        objects: &[ObjectColliderGroup],
         half_extent: f32,
         sidecar: Option<&Path>,
         loads: &AtomicUsize,
     ) -> BakedCellColliders {
         cache.bake_cell(
-            batch,
+            objects,
             |_| {
                 loads.fetch_add(1, Ordering::SeqCst);
                 Arc::new(vec![box_shape(half_extent)])
@@ -860,7 +903,7 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         let cache = ShapeBakeCache::new(dir.path().to_owned());
-        let baked = bake_crate(&cache, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
+        let baked = bake_crate(&cache, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
         assert_eq!(loads(&counter), 1);
         assert_eq!(colbin_files(dir.path()).len(), 1);
         assert!((baked_half_extent(&baked) - 0.5).abs() < 1e-5);
@@ -872,11 +915,11 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         let first = ShapeBakeCache::new(dir.path().to_owned());
-        bake_crate(&first, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
+        bake_crate(&first, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
         let relaunched = ShapeBakeCache::new(dir.path().to_owned());
         let baked = bake_crate(
             &relaunched,
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             Some(&sidecar),
             &counter,
@@ -895,8 +938,8 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         let cache = ShapeBakeCache::new(dir.path().to_owned());
-        bake_crate(&cache, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
-        bake_crate(&cache, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
+        bake_crate(&cache, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
+        bake_crate(&cache, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
         assert_eq!(loads(&counter), 1);
     }
 
@@ -908,12 +951,12 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         let before = ShapeBakeCache::new(dir.path().to_owned());
-        let old = bake_crate(&before, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
+        let old = bake_crate(&before, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
         std::fs::write(&sidecar, br#"{"shapes":[{"type":"sphere","radius":2.0}]}"#).unwrap();
         let relaunched = ShapeBakeCache::new(dir.path().to_owned());
         let new = bake_crate(
             &relaunched,
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             2.0,
             Some(&sidecar),
             &counter,
@@ -941,11 +984,11 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         let before = ShapeBakeCache::new(dir.path().to_owned());
-        bake_crate(&before, &crate_batch(1.0), 0.5, None, &counter);
+        bake_crate(&before, &crate_objects(1.0), 0.5, None, &counter);
         let relaunched = ShapeBakeCache::new(dir.path().to_owned());
         bake_crate(
             &relaunched,
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             Some(&sidecar),
             &counter,
@@ -962,14 +1005,14 @@ mod tests {
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         set_mtime(&sidecar, 1_000);
         let first = ShapeBakeCache::new(dir.path().to_owned());
-        bake_crate(&first, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
+        bake_crate(&first, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
         drop(first);
         std::fs::write(&sidecar, SIDECAR).unwrap();
         set_mtime(&sidecar, 2_000);
         let relaunched = ShapeBakeCache::new(dir.path().to_owned());
         bake_crate(
             &relaunched,
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             Some(&sidecar),
             &counter,
@@ -1005,28 +1048,25 @@ mod tests {
         );
     }
 
-    fn batch_of(dynamic: bool) -> CellColliderBatch {
-        CellColliderBatch {
-            terrain: TerrainCollision::Absent,
-            objects: vec![object_group(
-                MESH,
-                vec![placement("0A0001:Fallout4.esm", Vec3::ZERO)],
-                dynamic,
-                None,
-            )],
-        }
+    fn objects_of(dynamic: bool) -> Vec<ObjectColliderGroup> {
+        vec![object_group(
+            MESH,
+            vec![placement("0A0001:Fallout4.esm", Vec3::ZERO)],
+            dynamic,
+            None,
+        )]
     }
 
-    /// Bakes `batch` into `dir` with a cache keyed by `layers`; returns how often the shapes were loaded.
+    /// Bakes `objects` into `dir` with a cache keyed by `layers`; returns how often the shapes were loaded.
     fn loads_when_baking(
         dir: &Path,
         layers: &PlayerCollisionLayers,
-        batch: &CellColliderBatch,
+        objects: &[ObjectColliderGroup],
     ) -> usize {
         let counter = AtomicUsize::new(0);
         bake_crate(
             &ShapeBakeCache::new(dir.to_owned()).with_player_layers(layers),
-            batch,
+            objects,
             0.5,
             None,
             &counter,
@@ -1037,16 +1077,16 @@ mod tests {
     #[test]
     fn a_changed_layer_table_rebakes_static_meshes_from_the_sidecar() {
         let dir = tempfile::tempdir().unwrap();
-        let batch = batch_of(false);
+        let objects = objects_of(false);
         let all_solid = PlayerCollisionLayers::all_solid();
-        assert_eq!(loads_when_baking(dir.path(), &all_solid, &batch), 1);
+        assert_eq!(loads_when_baking(dir.path(), &all_solid, &objects), 1);
         assert_eq!(
-            loads_when_baking(dir.path(), &all_solid, &batch),
+            loads_when_baking(dir.path(), &all_solid, &objects),
             0,
             "same table stays warm"
         );
         assert_eq!(
-            loads_when_baking(dir.path(), &dropping_layer(12), &batch),
+            loads_when_baking(dir.path(), &dropping_layer(12), &objects),
             1
         );
     }
@@ -1054,13 +1094,13 @@ mod tests {
     #[test]
     fn a_changed_layer_table_keeps_dynamic_meshes_warm_because_they_are_never_filtered() {
         let dir = tempfile::tempdir().unwrap();
-        let batch = batch_of(true);
+        let objects = objects_of(true);
         assert_eq!(
-            loads_when_baking(dir.path(), &PlayerCollisionLayers::all_solid(), &batch),
+            loads_when_baking(dir.path(), &PlayerCollisionLayers::all_solid(), &objects),
             1
         );
         assert_eq!(
-            loads_when_baking(dir.path(), &dropping_layer(12), &batch),
+            loads_when_baking(dir.path(), &dropping_layer(12), &objects),
             0
         );
     }
@@ -1081,7 +1121,7 @@ mod tests {
         let cache = ShapeBakeCache::new(dir.path().to_owned());
         let baked = bake_crate(
             &cache,
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             Some(unreadable.path()),
             &counter,
@@ -1135,7 +1175,7 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let bake_with_joints = |fingerprint: Option<u64>| {
             ShapeBakeCache::new(dir.path().to_owned()).bake_cell(
-                &crate_batch(1.0),
+                &crate_objects(1.0),
                 |_| {
                     counter.fetch_add(1, Ordering::SeqCst);
                     Arc::new(vec![box_shape(0.5)])
@@ -1155,8 +1195,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let counter = AtomicUsize::new(0);
         let cache = ShapeBakeCache::new(dir.path().to_owned());
-        let unit = bake_crate(&cache, &crate_batch(1.0), 0.5, None, &counter);
-        let doubled = bake_crate(&cache, &crate_batch(2.0), 0.5, None, &counter);
+        let unit = bake_crate(&cache, &crate_objects(1.0), 0.5, None, &counter);
+        let doubled = bake_crate(&cache, &crate_objects(2.0), 0.5, None, &counter);
         assert_eq!(loads(&counter), 2);
         assert!((baked_half_extent(&unit) - 0.5).abs() < 1e-5);
         assert!((baked_half_extent(&doubled) - 1.0).abs() < 1e-5);
@@ -1169,7 +1209,7 @@ mod tests {
         let counter = AtomicUsize::new(0);
         bake_crate(
             &ShapeBakeCache::new(dir.path().to_owned()),
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             None,
             &counter,
@@ -1178,7 +1218,7 @@ mod tests {
         std::fs::write(&blob, b"definitely not bincode").unwrap();
         let rebuilt = bake_crate(
             &ShapeBakeCache::new(dir.path().to_owned()),
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             None,
             &counter,
@@ -1187,12 +1227,158 @@ mod tests {
         assert!((baked_half_extent(&rebuilt) - 0.5).abs() < 1e-5);
         bake_crate(
             &ShapeBakeCache::new(dir.path().to_owned()),
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             None,
             &counter,
         );
         assert_eq!(loads(&counter), 2, "the rewritten blob is good again");
+    }
+
+    /// Blobs built and blobs reused.
+    fn counts(cache: &ShapeBakeCache) -> (u64, u64) {
+        let stats = cache.stats();
+        (stats.built, stats.reused)
+    }
+
+    fn ensure_crate(cache: &ShapeBakeCache, objects: &[ObjectColliderGroup], loads: &AtomicUsize) {
+        cache
+            .ensure_cell_blobs(
+                objects,
+                |_| {
+                    loads.fetch_add(1, Ordering::SeqCst);
+                    Arc::new(vec![box_shape(0.5)])
+                },
+                |_| None,
+                |_| None,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn ensuring_a_blob_without_a_cache_directory_fails() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cache = ShapeBakeCache::new(file.path().join("physics"));
+        let error = cache
+            .ensure_cell_blobs(
+                &crate_objects(1.0),
+                |_| Arc::new(vec![box_shape(0.5)]),
+                |_| None,
+                |_| None,
+            )
+            .unwrap_err();
+        assert!(matches!(error, BlobStoreError::NoCacheDir), "{error}");
+    }
+
+    #[test]
+    fn ensuring_a_blob_whose_sidecar_cannot_be_read_fails_naming_the_mesh() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ShapeBakeCache::new(dir.path().join("cache"));
+        let unreadable = dir.path().to_str().unwrap().to_owned();
+        let error = cache
+            .ensure_cell_blobs(
+                &crate_objects(1.0),
+                |_| Arc::new(vec![box_shape(0.5)]),
+                |_| None,
+                |_| Some(unreadable.clone()),
+            )
+            .unwrap_err();
+        let BlobStoreError::UnreadableSidecar(mesh) = error else {
+            panic!("{error}");
+        };
+        assert_eq!(mesh, MESH);
+        assert_eq!(
+            colbin_files(&dir.path().join("cache")),
+            Vec::<PathBuf>::new()
+        );
+    }
+
+    #[test]
+    fn the_stats_count_built_blobs_on_a_cold_bake_and_reused_blobs_on_a_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        let cold = ShapeBakeCache::new(dir.path().to_owned());
+        bake_crate(&cold, &crate_objects(1.0), 0.5, None, &counter);
+        assert_eq!(counts(&cold), (1, 0));
+        let relaunched = ShapeBakeCache::new(dir.path().to_owned());
+        bake_crate(&relaunched, &crate_objects(1.0), 0.5, None, &counter);
+        assert_eq!(counts(&relaunched), (0, 1));
+    }
+
+    #[test]
+    fn ensuring_a_cold_batch_writes_its_object_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        let cache = ShapeBakeCache::new(dir.path().to_owned());
+        ensure_crate(&cache, &crate_objects(1.0), &counter);
+        assert_eq!(colbin_files(dir.path()).len(), 1);
+        assert_eq!(counts(&cache), (1, 0));
+    }
+
+    #[test]
+    fn the_bytes_written_are_the_size_of_the_blobs_built_not_of_those_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        let cold = ShapeBakeCache::new(dir.path().to_owned());
+        let objects = crate_objects(1.0);
+        ensure_crate(&cold, &objects, &counter);
+        let on_disk: u64 = colbin_files(dir.path())
+            .iter()
+            .map(|blob| std::fs::metadata(blob).unwrap().len())
+            .sum();
+        assert_eq!(cold.stats().bytes_written, on_disk);
+        let warm = ShapeBakeCache::new(dir.path().to_owned());
+        ensure_crate(&warm, &objects, &counter);
+        assert_eq!(warm.stats().bytes_written, 0);
+    }
+
+    #[test]
+    fn a_trusting_cache_leaves_an_existing_blob_undecoded_and_unrebuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        ensure_crate(
+            &ShapeBakeCache::new(dir.path().to_owned()),
+            &crate_objects(1.0),
+            &counter,
+        );
+        let blob = colbin_files(dir.path()).remove(0);
+        std::fs::write(&blob, b"definitely not bincode").unwrap();
+        let mut trusting = ShapeBakeCache::new(dir.path().to_owned());
+        trusting.trust_existing_blobs();
+        ensure_crate(&trusting, &crate_objects(1.0), &counter);
+        assert_eq!(loads(&counter), 1, "the trusted blob was not rebuilt");
+        assert_eq!(std::fs::read(&blob).unwrap(), b"definitely not bincode");
+        assert_eq!(counts(&trusting), (0, 1));
+    }
+
+    #[test]
+    fn a_trusting_cache_still_builds_a_missing_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        let mut trusting = ShapeBakeCache::new(dir.path().to_owned());
+        trusting.trust_existing_blobs();
+        ensure_crate(&trusting, &crate_objects(1.0), &counter);
+        assert_eq!(loads(&counter), 1);
+        assert_eq!(colbin_files(dir.path()).len(), 1);
+        assert_eq!(counts(&trusting), (1, 0));
+    }
+
+    #[test]
+    fn an_untrusting_ensure_heals_a_corrupt_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        ensure_crate(
+            &ShapeBakeCache::new(dir.path().to_owned()),
+            &crate_objects(1.0),
+            &counter,
+        );
+        let blob = colbin_files(dir.path()).remove(0);
+        std::fs::write(&blob, b"definitely not bincode").unwrap();
+        let healing = ShapeBakeCache::new(dir.path().to_owned());
+        ensure_crate(&healing, &crate_objects(1.0), &counter);
+        assert_eq!(loads(&counter), 2);
+        assert_eq!(counts(&healing), (1, 0));
+        assert_ne!(std::fs::read(&blob).unwrap(), b"definitely not bincode");
     }
 
     #[test]
@@ -1209,7 +1395,7 @@ mod tests {
             1.0,
             "t",
         );
-        cache.disk_store("obj|a", &shapes);
+        cache.disk_store("obj|a", &shapes).unwrap();
         // Simulate a hash collision: key B's file holds key A's blob.
         std::fs::copy(
             cache.blob_path("obj|a").unwrap(),
@@ -1228,7 +1414,7 @@ mod tests {
     fn empty_results_are_not_persisted() {
         let dir = tempfile::tempdir().unwrap();
         let cache = ShapeBakeCache::new(dir.path().to_owned());
-        cache.disk_store("obj|empty", &[]);
+        cache.disk_store("obj|empty", &[]).unwrap();
         assert_eq!(colbin_files(dir.path()), Vec::<std::path::PathBuf>::new());
         assert!(cache.disk_load("obj|empty").is_none());
     }
@@ -1247,8 +1433,8 @@ mod tests {
             1.0,
             "t",
         );
-        cache.disk_store("obj|a", &shapes);
-        cache.disk_store("obj|a", &shapes);
+        cache.disk_store("obj|a", &shapes).unwrap();
+        cache.disk_store("obj|a", &shapes).unwrap();
         let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
         assert_eq!(names.len(), 1);
     }
@@ -1268,7 +1454,7 @@ mod tests {
         std::fs::write(&blocker, b"x").unwrap();
         let cache = ShapeBakeCache::new(blocker.join(PHYSICS_CACHE_DIR));
         let counter = AtomicUsize::new(0);
-        let baked = bake_crate(&cache, &crate_batch(1.0), 0.5, None, &counter);
+        let baked = bake_crate(&cache, &crate_objects(1.0), 0.5, None, &counter);
         assert!((baked_half_extent(&baked) - 0.5).abs() < 1e-5);
     }
 
@@ -1281,63 +1467,6 @@ mod tests {
                 .join("physics")
                 .join(format!("v{COLLIDER_CACHE_VERSION}"))
         );
-    }
-
-    #[test]
-    fn terrain_blobs_are_content_addressed() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = ShapeBakeCache::new(dir.path().to_owned());
-        let load = |_: &str| Arc::new(Vec::new());
-        let first = cache.bake_cell(&ground_batch(), load, |_| None, |_| None);
-        cache.bake_cell(&ground_batch(), load, |_| None, |_| None);
-        assert!(first.terrain.is_some());
-        assert_eq!(
-            colbin_files(dir.path()).len(),
-            1,
-            "identical terrain shares one blob"
-        );
-        let mut shifted = ground_batch();
-        terrain_mut(&mut shifted).vertices[0].y = 1.0;
-        cache.bake_cell(&shifted, load, |_| None, |_| None);
-        assert_eq!(colbin_files(dir.path()).len(), 2);
-    }
-
-    #[test]
-    fn a_terrain_without_triangles_bakes_to_nothing_and_is_not_cached() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = ShapeBakeCache::new(dir.path().to_owned());
-        let mut broken = ground_batch();
-        terrain_mut(&mut broken).indices = vec![];
-        let baked = cache.bake_cell(&broken, |_| Arc::new(Vec::new()), |_| None, |_| None);
-        assert!(baked.terrain.is_none());
-        assert_eq!(colbin_files(dir.path()), Vec::<std::path::PathBuf>::new());
-    }
-
-    #[test]
-    fn a_terrain_triangle_indexing_past_the_vertices_is_rejected_with_its_position() {
-        let mut batch = ground_batch();
-        let broken = terrain_mut(&mut batch);
-        broken.indices[1] = [0, 2, 4];
-        let error = build_terrain_shape(broken).unwrap_err();
-        assert!(matches!(
-            error,
-            TerrainShapeError::IndexOutOfRange {
-                triangle: 1,
-                index: 4,
-                vertex_count: 4
-            }
-        ));
-    }
-
-    #[test]
-    fn a_terrain_with_an_out_of_range_index_bakes_to_nothing_instead_of_panicking() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = ShapeBakeCache::new(dir.path().to_owned());
-        let mut broken = ground_batch();
-        terrain_mut(&mut broken).indices[0] = [0, 1, 99];
-        let baked = cache.bake_cell(&broken, |_| Arc::new(Vec::new()), |_| None, |_| None);
-        assert!(baked.terrain.is_none());
-        assert_eq!(colbin_files(dir.path()), Vec::<std::path::PathBuf>::new());
     }
 
     #[test]
@@ -1520,6 +1649,7 @@ mod tests {
             center: Vec3::ZERO,
             rotation: Quat::IDENTITY,
             vertices: vec![Vec3::ZERO, Vec3::X, Vec3::X * 2.0, Vec3::X * 3.0],
+            radius: 0.0,
         };
         let sphere = ColShape::Sphere {
             center: Vec3::ZERO,
@@ -1528,6 +1658,192 @@ mod tests {
         let merged = merge_shapes_of_material([flat, sphere].iter(), 0, 1.0, "t");
         assert_eq!(merged.len(), 1);
         assert!(merged[0].shape.as_ball().is_some());
+    }
+
+    fn unit_box_hull(radius: f32) -> ColShape {
+        let corner = |x: f32, y: f32, z: f32| Vec3::new(x, y, z) * 0.5;
+        ColShape::Convex {
+            center: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            vertices: vec![
+                corner(-1.0, -1.0, -1.0),
+                corner(1.0, -1.0, -1.0),
+                corner(-1.0, 1.0, -1.0),
+                corner(1.0, 1.0, -1.0),
+                corner(-1.0, -1.0, 1.0),
+                corner(1.0, -1.0, 1.0),
+                corner(-1.0, 1.0, 1.0),
+                corner(1.0, 1.0, 1.0),
+            ],
+            radius,
+        }
+    }
+
+    fn flat_hull(radius: f32) -> ColShape {
+        ColShape::Convex {
+            center: Vec3::new(0.0, 3.0, 0.0),
+            rotation: Quat::IDENTITY,
+            vertices: vec![
+                Vec3::new(-1.0, 0.0, -1.0),
+                Vec3::new(1.0, 0.0, -1.0),
+                Vec3::new(1.0, 0.0, 1.0),
+                Vec3::new(-1.0, 0.0, 1.0),
+            ],
+            radius,
+        }
+    }
+
+    fn border_radius_of(shape: &SharedShape) -> f32 {
+        shape.as_round_convex_polyhedron().unwrap().border_radius
+    }
+
+    #[test]
+    fn a_convex_hull_without_radius_bakes_the_bare_hull() {
+        let merged = merge_shapes_of_material([unit_box_hull(0.0)].iter(), 0, 1.0, "t");
+        assert!(merged[0].shape.as_convex_polyhedron().is_some());
+    }
+
+    #[test]
+    fn a_convex_hull_bakes_grown_by_its_radius() {
+        let merged = merge_shapes_of_material([unit_box_hull(0.07)].iter(), 0, 1.0, "t");
+        assert_eq!(border_radius_of(&merged[0].shape), 0.07);
+    }
+
+    #[test]
+    fn the_radius_scales_with_the_placement_like_the_vertices() {
+        let merged = merge_shapes_of_material([unit_box_hull(0.07)].iter(), 0, 2.0, "t");
+        assert_eq!(border_radius_of(&merged[0].shape), 0.14);
+        let inner = merged[0]
+            .shape
+            .as_round_convex_polyhedron()
+            .unwrap()
+            .inner_shape
+            .local_aabb();
+        assert!((inner.maxs.x - 1.0).abs() < 1e-5, "vertices scaled too");
+    }
+
+    #[test]
+    fn hulls_of_one_compound_keep_their_own_radius() {
+        let merged = merge_shapes_of_material(
+            [unit_box_hull(0.07), unit_box_hull(0.3), unit_box_hull(0.0)].iter(),
+            0,
+            1.0,
+            "t",
+        );
+        assert_eq!(merged.len(), 1);
+        let leaves = merged[0].shape.as_compound().unwrap().shapes();
+        assert_eq!(leaves.len(), 3);
+        assert_eq!(border_radius_of(&leaves[0].1), 0.07);
+        assert_eq!(border_radius_of(&leaves[1].1), 0.3);
+        assert!(leaves[2].1.as_convex_polyhedron().is_some());
+    }
+
+    #[test]
+    fn a_grown_hull_is_hit_by_a_ray_that_misses_the_bare_hull() {
+        use rapier3d::parry::query::Ray;
+
+        let ray = Ray::new(Vec3::new(0.55, 0.0, 3.0), -Vec3::Z);
+        let hit = |radius: f32| {
+            let merged = merge_shapes_of_material([unit_box_hull(radius)].iter(), 0, 1.0, "t");
+            merged[0]
+                .shape
+                .cast_ray(&merged[0].local_pose, &ray, 10.0, true)
+        };
+        assert_eq!(hit(0.0), None);
+        assert!(hit(0.07).is_some());
+    }
+
+    #[test]
+    fn a_flat_hull_with_a_radius_bakes_to_a_plate_at_its_own_pose() {
+        let merged = merge_shapes_of_material([flat_hull(0.1)].iter(), 0, 1.0, "t");
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].local_pose.translation, Vec3::new(0.0, 3.0, 0.0));
+        let aabb = merged[0].shape.compute_local_aabb();
+        assert!((aabb.maxs.y - 0.101).abs() < 5e-3, "{aabb:?}");
+        assert!((aabb.mins.y + 0.101).abs() < 5e-3, "{aabb:?}");
+    }
+
+    #[test]
+    fn a_flat_hull_without_a_radius_bakes_a_zero_thickness_polyhedron_as_before() {
+        let merged = merge_shapes_of_material([flat_hull(0.0)].iter(), 0, 1.0, "t");
+        let aabb = merged[0].shape.compute_local_aabb();
+        assert!(merged[0].shape.as_convex_polyhedron().is_some());
+        assert_eq!(aabb.maxs.y, aabb.mins.y);
+    }
+
+    #[test]
+    fn a_thin_hull_with_a_radius_larger_than_its_half_extent_is_a_plate() {
+        let thin = ColShape::Convex {
+            center: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            vertices: vec![
+                Vec3::new(-2.0, -0.005, -2.0),
+                Vec3::new(2.0, -0.005, -2.0),
+                Vec3::new(2.0, 0.005, -2.0),
+                Vec3::new(-2.0, 0.005, -2.0),
+                Vec3::new(-2.0, -0.005, 2.0),
+                Vec3::new(2.0, -0.005, 2.0),
+                Vec3::new(2.0, 0.005, 2.0),
+                Vec3::new(-2.0, 0.005, 2.0),
+            ],
+            radius: 0.35,
+        };
+        let merged = merge_shapes_of_material([thin].iter(), 0, 1.0, "t");
+        let aabb = merged[0].shape.compute_local_aabb();
+        assert!((aabb.maxs.y - 0.355).abs() < 1e-4);
+        assert!((aabb.maxs.x - 2.35).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_round_hull_survives_the_disk_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ShapeBakeCache::new(dir.path().to_owned());
+        let shapes =
+            merge_shapes_of_material([unit_box_hull(0.07), flat_hull(0.1)].iter(), 0, 1.0, "t");
+        cache.disk_store("obj|round", &shapes).unwrap();
+        let loaded = cache.disk_load("obj|round").unwrap();
+        let leaves = loaded[0].shape.as_compound().unwrap().shapes();
+        assert_eq!(border_radius_of(&leaves[0].1), 0.07);
+        assert_eq!(border_radius_of(&leaves[1].1), 0.1);
+    }
+
+    fn convex_sidecar(radius: f32) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "shapes": [{
+                "type": "convex",
+                "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "convex_radius": radius,
+            }]
+        }))
+        .unwrap()
+    }
+
+    fn baked_hull_of(sidecar: &[u8]) -> SharedShape {
+        let parsed = crate::sim::collision::parse_sidecar_bytes(
+            sidecar,
+            "t",
+            &PlayerCollisionLayers::all_solid(),
+        )
+        .unwrap();
+        build_shapes(&parsed.shapes, 1.0, "t").remove(0).shape
+    }
+
+    fn key_of(sidecar: &[u8]) -> String {
+        let lookup = SidecarLookup::Hashed(SidecarHash::of_bytes(sidecar));
+        object_disk_key("a.glb", 1, None, lookup, 0).unwrap()
+    }
+
+    #[test]
+    fn two_sidecars_differing_only_in_the_radius_bake_different_hulls_under_different_keys() {
+        let (bare, round, round_again) = (
+            convex_sidecar(0.0),
+            convex_sidecar(0.07),
+            convex_sidecar(0.07),
+        );
+        assert!(baked_hull_of(&bare).as_convex_polyhedron().is_some());
+        assert_eq!(border_radius_of(&baked_hull_of(&round)), 0.07);
+        assert_ne!(key_of(&bare), key_of(&round));
+        assert_eq!(key_of(&round), key_of(&round_again));
     }
 
     #[test]
@@ -1586,11 +1902,11 @@ mod tests {
     #[test]
     fn the_material_survives_the_disk_cache() {
         let dir = tempfile::tempdir().unwrap();
-        let batch = crate_batch(1.0);
+        let objects = crate_objects(1.0);
         let load = |_: &str| Arc::new(vec![material_sphere(42)]);
-        ShapeBakeCache::new(dir.path().to_owned()).bake_cell(&batch, load, |_| None, |_| None);
+        ShapeBakeCache::new(dir.path().to_owned()).bake_cell(&objects, load, |_| None, |_| None);
         let reloaded = ShapeBakeCache::new(dir.path().to_owned()).bake_cell(
-            &batch,
+            &objects,
             |_| panic!("served from disk"),
             |_| None,
             |_| None,
@@ -1601,11 +1917,14 @@ mod tests {
     #[test]
     fn blobs_baked_before_layer_filtering_live_in_an_older_version_directory() {
         let current = physics_cache_dir("install/assets");
-        assert_eq!(current.file_name().unwrap(), "v6");
+        assert_eq!(current.file_name().unwrap(), "v9");
+        assert_ne!(current.file_name().unwrap(), "v8");
         assert_ne!(current.file_name().unwrap(), "v5");
+        assert_ne!(current.file_name().unwrap(), "v6");
+        assert_ne!(current.file_name().unwrap(), "v7");
     }
 
-    fn ragdoll_batch(sidecar: &Path) -> CellColliderBatch {
+    fn ragdoll_objects(sidecar: &Path) -> Vec<ObjectColliderGroup> {
         let mut group: ObjectColliderGroup = object_group(
             "meshes\\skeleton.glb",
             vec![placement("0B0001:Fallout4.esm", Vec3::ZERO)],
@@ -1613,10 +1932,7 @@ mod tests {
             Some(6.0),
         );
         group.ragdoll_sidecar = Some(sidecar.to_str().unwrap().to_owned());
-        CellColliderBatch {
-            terrain: TerrainCollision::Absent,
-            objects: vec![group],
-        }
+        vec![group]
     }
 
     fn one_bone_sidecar() -> Vec<u8> {
@@ -1638,13 +1954,13 @@ mod tests {
         let sidecar = sidecar_dir.path().join("skeleton.col.json");
         std::fs::write(&sidecar, one_bone_sidecar()).unwrap();
         let cache = ShapeBakeCache::new(cache_dir.path().to_owned());
-        let batch = ragdoll_batch(&sidecar);
-        let first = cache.bake_cell(&batch, |_| Arc::new(vec![]), |_| None, |_| None);
+        let objects = ragdoll_objects(&sidecar);
+        let first = cache.bake_cell(&objects, |_| Arc::new(vec![]), |_| None, |_| None);
         let baked = first.ragdolls[0].outcome.as_ref().unwrap();
         assert_eq!(baked.spec.bodies.len(), 1);
         assert_eq!(baked.body_shapes[0].len(), 1);
         std::fs::remove_file(&sidecar).unwrap();
-        let second = cache.bake_cell(&batch, |_| Arc::new(vec![]), |_| None, |_| None);
+        let second = cache.bake_cell(&objects, |_| Arc::new(vec![]), |_| None, |_| None);
         assert!(
             second.ragdolls[0].outcome.is_ok(),
             "served from memory, the file is not read again"
@@ -1658,12 +1974,12 @@ mod tests {
         let sidecar = sidecar_dir.path().join("skeleton.col.json");
         std::fs::write(&sidecar, b"{ broken").unwrap();
         let cache = ShapeBakeCache::new(cache_dir.path().to_owned());
-        let batch = ragdoll_batch(&sidecar);
-        let first = cache.bake_cell(&batch, |_| Arc::new(vec![]), |_| None, |_| None);
+        let objects = ragdoll_objects(&sidecar);
+        let first = cache.bake_cell(&objects, |_| Arc::new(vec![]), |_| None, |_| None);
         let reason = first.ragdolls[0].outcome.as_ref().err().unwrap();
         assert!(reason.contains("skeleton.col.json"), "{reason}");
         std::fs::write(&sidecar, one_bone_sidecar()).unwrap();
-        let second = cache.bake_cell(&batch, |_| Arc::new(vec![]), |_| None, |_| None);
+        let second = cache.bake_cell(&objects, |_| Arc::new(vec![]), |_| None, |_| None);
         assert!(
             second.ragdolls[0].outcome.is_err(),
             "failures are cached so the file is read and logged once"

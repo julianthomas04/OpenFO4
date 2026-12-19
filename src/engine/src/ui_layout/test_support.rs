@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use super::faces::{BOLD_FACE, REGULAR_FACE};
 use super::layout::UiLayout;
 use super::scaleform_text::FontMetrics;
-use super::values::{Align, ColorTransform, LocalPlacement, Matrix, Placement, TextField, World};
+use super::values::{
+    Align, ColorTransform, LocalPlacement, Matrix, Placement, RecordFormat, TextField, World,
+};
 
 pub fn assert_all_close(actual: &[f32], expected: &[f32]) {
     assert_eq!(actual.len(), expected.len());
@@ -36,7 +38,11 @@ pub const FIXTURE_BOLD_CLASS: &str = "$FIXTURE_Regular_Bold";
 pub fn translate_json() -> String {
     json!({
         "format": 1, "extractor": 1, "kind": "translate", "language": "en",
-        "entries": {"$FIXTURE_A": "Fixture alpha", "$FIXTURE_B": "Fixture beta"},
+        "entries": {
+            "$FIXTURE_A": "Fixture alpha",
+            "$FIXTURE_B": "Fixture beta",
+            "$STEAL": "Fixture steal"
+        },
         "unresolved": {"$DOUBLE": "stated with 2 different texts"},
     })
     .to_string()
@@ -79,6 +85,11 @@ pub fn font_config_json() -> String {
         "validNameChars": null, "validBookChars": null,
     })
     .to_string()
+}
+
+/// A literal list of one value, as the layout documents write it.
+pub fn literal(value: &Value) -> Value {
+    json!({"values": [value]})
 }
 
 pub fn identity_color() -> Value {
@@ -202,6 +213,13 @@ pub fn text_field(bounds: [f32; 4], size: f32) -> TextField {
         html: false,
         initial_text: None,
         placement: placement(0.0, 0.0),
+        record: RecordFormat {
+            align: Align::Left,
+            left_margin: 0.0,
+            right_margin: 0.0,
+            indent: 0.0,
+            leading: 0.0,
+        },
     }
 }
 
@@ -297,6 +315,9 @@ pub fn synthesized_documents(
                     ScalarKind::Flag => json!(true),
                 };
                 movie["literals"][path] = json!({"values": vec![value; count]});
+            }
+            DeclaredKind::References { count } => {
+                movie["referenceLists"][path] = json!(vec![path; count]);
             }
             DeclaredKind::MainTimeline
             | DeclaredKind::Stage

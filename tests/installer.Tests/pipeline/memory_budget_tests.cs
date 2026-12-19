@@ -15,7 +15,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task ReservationThatFitsIsGrantedImmediatelyAndCounted()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
 
             using var lease = await budget.ReserveAsync(40, Ct);
 
@@ -26,7 +26,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task DisposingTheLeaseReleasesItsBytes()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             var lease = await budget.ReserveAsync(40, Ct);
 
             lease.Dispose();
@@ -37,7 +37,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task DisposingTheLeaseTwiceReleasesOnlyOnce()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             var first = await budget.ReserveAsync(40, Ct);
             using var second = await budget.ReserveAsync(30, Ct);
 
@@ -50,7 +50,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task RequestThatDoesNotFitWaitsUntilBytesAreReleased()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             var held = await budget.ReserveAsync(70, Ct);
 
             var waiting = budget.ReserveAsync(50, Ct);
@@ -66,7 +66,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task BlockingReserveWaitsUntilBytesAreReleased()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             var held = await budget.ReserveAsync(70, Ct);
             var blocked = Task.Run(() => budget.Reserve(50, Ct), Ct);
             Assert.True(SpinWait.SpinUntil(() => budget.WaitingCount == 1, Guard));
@@ -80,7 +80,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task SmallRequestIsGrantedWhileAnEarlierLargerOneWaits()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             var held = await budget.ReserveAsync(60, Ct);
             var large = budget.ReserveAsync(80, Ct);
 
@@ -99,7 +99,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task WaitersThatFitAreGrantedInArrivalOrderAndOthersAreSkipped()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             var held = await budget.ReserveAsync(100, Ct);
             var first = budget.ReserveAsync(40, Ct);
             var tooLarge = budget.ReserveAsync(90, Ct);
@@ -122,7 +122,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task LargeWaiterIsGrantedOnceEverythingElseIsReleased()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             var held = await budget.ReserveAsync(30, Ct);
             var large = budget.ReserveAsync(80, Ct);
             Assert.False(large.IsCompleted);
@@ -136,7 +136,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task RequestLargerThanCapacityIsClampedAndRunsAlone()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
 
             var oversized = await budget.ReserveAsync(Capacity * 5, Ct);
             var next = budget.ReserveAsync(1, Ct);
@@ -154,7 +154,7 @@ namespace InstallerTests.Pipeline
         [InlineData(-1)]
         public void NonPositiveReservationIsRejected(long bytes)
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
 
             Assert.Throws<ArgumentOutOfRangeException>(() => { _ = budget.ReserveAsync(bytes, Ct); });
             Assert.Throws<ArgumentOutOfRangeException>(() => budget.Reserve(bytes, Ct));
@@ -171,7 +171,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task CancelledWaiterLeavesTheQueueWithoutBlockingOthers()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             var held = await budget.ReserveAsync(60, Ct);
             using var cancel = new CancellationTokenSource();
             var cancelled = budget.ReserveAsync(80, cancel.Token);
@@ -190,7 +190,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task AlreadyCancelledTokenThrowsWithoutReserving()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             using var cancel = new CancellationTokenSource();
             await cancel.CancelAsync();
 
@@ -203,7 +203,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task CancellingAfterTheGrantKeepsTheLease()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             using var cancel = new CancellationTokenSource();
             using var lease = await budget.ReserveAsync(40, cancel.Token);
 
@@ -516,7 +516,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task CancelledWaiterFaultsWithItsToken()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             using var held = await budget.ReserveAsync(60, Ct);
             using var cancel = new CancellationTokenSource();
             var waiting = budget.ReserveAsync(80, cancel.Token);
@@ -545,7 +545,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public void ReservationThatFitsAllocatesOnlyTheLease()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             const int Iterations = 1000;
             for (int i = 0; i < Iterations; i++)
                 budget.Reserve(10, Ct).Dispose();
@@ -576,7 +576,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task RequestIsClampedToWhatTheLongLivedLeasesLeaveAndRunsAloneAmongTransientWork()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             using var pool = budget.ReserveLongLived(25, Ct);
 
             var oversized = await budget.ReserveAsync(Capacity * 5, Ct);
@@ -592,7 +592,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task DisposingALongLivedLeaseRestoresTheFullCapacity()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             budget.ReserveLongLived(25, Ct).Dispose();
 
             using var oversized = await budget.ReserveAsync(Capacity * 5, Ct);
@@ -603,7 +603,7 @@ namespace InstallerTests.Pipeline
         [Fact]
         public async Task LongLivedLeaseWaitsForTransientWorkLikeAnyOtherRequest()
         {
-            var budget = new MemoryBudget(Capacity);
+            var budget = QuietMemoryBudget.OfCapacity(Capacity);
             var held = await budget.ReserveAsync(90, Ct);
 
             var pool = Task.Run(() => budget.ReserveLongLived(25, Ct), Ct);

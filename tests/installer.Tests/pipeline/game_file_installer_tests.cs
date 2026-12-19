@@ -1,6 +1,7 @@
 using AssetConverter;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -138,23 +139,23 @@ namespace InstallerTests.Pipeline
     [Collection("Console redirection")]
     public sealed class InstallGameStageTests : IDisposable
     {
-        private readonly TextWriter _originalOut = Console.Out;
-        private readonly TextWriter _originalError = Console.Error;
+        private readonly IDisposable _redirectOut;
+        private readonly IDisposable _redirectError;
         private readonly StringWriter _output = new();
         private readonly StringWriter _errors = new();
         private readonly TempDirectory _root = new();
 
         public InstallGameStageTests()
         {
-            Console.SetOut(_output);
-            Console.SetError(_errors);
+            _redirectOut = FlowConsole.RedirectOut(_output);
+            _redirectError = FlowConsole.RedirectError(_errors);
             InstallProgress.Start([new StepDefinition(InstallSteps.InstallGame, "files")]);
         }
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
-            Console.SetError(_originalError);
+            _redirectOut.Dispose();
+            _redirectError.Dispose();
             InstallProgress.Stop();
             _root.Dispose();
         }

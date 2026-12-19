@@ -3,14 +3,14 @@
 use egui::{Pos2, Rect, Shape, Stroke, Vec2};
 
 use super::radio_wave::{self, WaveParams, Waveform};
-use crate::rendering::pipboy::paint::{self, BLACK, fill};
-use crate::rendering::pipboy::scrolling_list::{
+use crate::rendering::pipboy::tab::{BottomBar, InputResult, Tab, TabContext};
+use crate::rendering::scaleform::hint_bar::{ButtonHint, HintKey};
+use crate::rendering::scaleform::nav_input::NavInput;
+use crate::rendering::scaleform::paint::{self, BLACK, fill};
+use crate::rendering::scaleform::scrolling_list::{
     ListEvent, ListKeys, ListLayout, ListState, ListView, Row, brightness, list_keys,
 };
-use crate::rendering::pipboy::shapes::{OutlinedShape, Shade, rect_of};
-use crate::rendering::pipboy::tab::{
-    BottomBar, ButtonHint, HintKey, InputResult, NavInput, Tab, TabContext,
-};
+use crate::rendering::scaleform::shapes::{OutlinedShape, Shade, rect_of};
 use crate::sim::pipboy::radio::RadioStation;
 use crate::sim::pipboy::{PipBoyAction, PipBoySnapshot, StationId};
 use crate::ui_layout::{

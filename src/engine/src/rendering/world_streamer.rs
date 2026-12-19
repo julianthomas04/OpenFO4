@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -17,7 +18,8 @@ use crate::assets::db::landscapes::Landscape;
 use crate::assets::db::lights::Light;
 use crate::assets::db::material_swaps::SwapEntry;
 use crate::assets::db::placed_objects::PlacedObject;
-use crate::assets::layout::{MESHES_DIR, TEXTURES_DIR, below_meshes, texture_key};
+use crate::assets::layout::{TEXTURES_DIR, below_meshes, collision_manifest_path, texture_key};
+use crate::assets::script_files::{InstalledScripts, ScriptPrefetch};
 use crate::assets::types::animated_mesh::{AnimatedModel, LoadedModel, ModelAsset, ModelLoadError};
 use crate::assets::types::effect_params::{EffectBlend, EffectParams, EnvParams};
 use crate::assets::types::glb_key::glb_key;
@@ -26,19 +28,26 @@ use crate::assets::types::grass_placement::GrassSettings;
 use crate::assets::types::material_name::MaterialName;
 use crate::assets::types::mesh::CpuMesh;
 use crate::assets::types::model_extras::ModelExtras;
+use crate::assets::types::model_repose::{
+    NodeRepose, adjustments_by_name, file_of, parse_variant_path,
+};
 use crate::assets::types::terrain;
 use crate::assets::types::texture::{self, TexturePayload};
 use crate::assets::types::water_shader::WaterShaderToken;
 use crate::assets::types::weapon_assembly::ModRow;
 use crate::assets::world_settings::LoadedGrid;
 use crate::audio::place::PlaceSnapshot;
+use crate::audio::world_music_loader::seed_from_clock;
 use crate::bethesda_space;
+use crate::leveled_items::LeveledLists;
 use crate::navmesh::{CellNavmeshes, NavMesh, NavResidency, NavWorld, build_meshes};
-use crate::rendering::animated_objects::{AnimatedObjectEvent, AnimatedRefr};
+use crate::rendering::animated_objects::{ActivatorKind, AnimatedObjectEvent, AnimatedRefr};
 use crate::rendering::broken_asset::{BrokenAsset, BrokenAssetSink, BrokenAssets};
 use crate::rendering::cube_array::CubeArray;
+use crate::rendering::drop_log::drop_in_world_line;
 use crate::rendering::effects::geometry::{EffectInstance, EffectMeshData, RefractionInstance};
 use crate::rendering::frustum::Aabb;
+use crate::rendering::game_text::non_blank;
 use crate::rendering::gpu_driven::{
     DRAW_BUCKET_COUNT, FALLBACK_MATERIAL_ID, FALLBACK_SLOT, GpuInstance, GpuTerrainInstance,
     INSTANCE_FLAGS_BLEND, INSTANCE_FLAGS_DECAL, INSTANCE_FLAGS_EFFECT, INSTANCE_FLAGS_HIDDEN_FX,
@@ -67,7 +76,7 @@ use crate::rendering::texture_streaming::demand::{
 };
 use crate::rendering::texture_streaming::material::{MaterialSource, build_gpu_material};
 use crate::rendering::texture_streaming::read_failure::ReadFailure;
-use crate::rendering::texture_streaming::readiness::TextureReadiness;
+use crate::rendering::texture_streaming::readiness::{TextureReadiness, unready_textures, verdict};
 use crate::rendering::texture_streaming::role::{Admission, admit_texture};
 use crate::rendering::texture_streaming::{
     ResidencyPolicy, TextureResidency, residency, uv_density,
@@ -77,16 +86,30 @@ use crate::rendering::water::PlacedWater;
 
 mod one_shot;
 mod staging;
+use crate::assets::pipboy_catalog::item_kind_of;
 use crate::shared_cache::SharedCache;
 use crate::sim::collision::{
-    CellColliderBatch, CollisionMeta, ObjectColliderGroup, PartShape, Placement, SidecarData,
-    TerrainColliderSpec, TerrainCollision, load_manifest, load_sidecar_file, manifest_key,
+    CellColliderBatch, CollisionMeta, PartLocal, PartShape, SidecarData, TerrainColliderSpec,
+    TerrainCollision, load_manifest, load_sidecar_file, manifest_key,
 };
-use crate::sim::{EntityId, SimCommand, refr_entity_id};
+use crate::sim::collision_box::CollisionBox;
+use crate::sim::collision_repose::repose_shapes;
+use crate::sim::inventory::ItemKind;
+use crate::sim::{EntityId, PlayerPlace, SimCommand, refr_entity_id};
+use crate::utils::{drop_off_thread, warn_once};
 use crate::water_world::{LoadedCell, VolumeShapes};
 use one_shot::OneShot;
 use staging::{DeferredSpawn, Ring, StagedCell, Staging};
 
+mod cell_collision;
+mod cell_scripts;
+use cell_collision::{CollisionGroups, CollisionPlacements, RefCollision, mesh_ref_collision};
+pub(crate) use cell_scripts::ScriptData;
+pub(crate) use cell_scripts::{
+    BaseForm, CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead,
+    ScriptCellEvent, ScriptPlacement, native_type_of,
+};
+pub(crate) use script_visibility::VisibilityError;
 mod effect_shapes;
 pub(crate) use effect_shapes::{AddonAttachment, AttachmentKey};
 use effect_shapes::{
@@ -94,19 +117,53 @@ use effect_shapes::{
     classify,
 };
 mod fire_hooks;
+mod item_boxes;
 use fire_hooks::{
     AddonLightSources, LightModelRef, LightSink, StoredParticleHost, particle_hosts_of,
     place_addon_lights,
 };
 pub(crate) use fire_hooks::{LightKey, ModelLight, ParticleHost};
+use item_boxes::ItemBoxes;
 mod load_pacing;
+mod physics_prebake;
+#[cfg(test)]
+pub(crate) use physics_prebake::test_install;
+pub(crate) use physics_prebake::{PrebakeProgress, prebake_install};
+mod placeholders;
+mod ref_model;
 mod row_poses;
+mod script_visibility;
 mod weapons;
+mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
+use placeholders::{Placeholders, ROLL_SEED_VAR, RollState, read_leveled_lists, session_roll_seed};
+use ref_model::{MeshRef, RefModel, Rolls, spawns, walk_refs};
 use weapons::{
-    WeaponAssemblies, WeaponBase, WeaponRecords, WeaponRefr, WeaponSinks, add_weapon_parts,
-    trace_enabled,
+    BodyKind, WeaponAssemblies, WeaponBase, WeaponRecords, WeaponRefr, WeaponSinks,
+    add_weapon_parts, trace_enabled,
 };
+pub(crate) use world_edits::{
+    AbandonedDrop, DroppedItemSpec, ItemBoxError, LockData, PlacedContainer, PlacedItem,
+    SpawnItemError, WorldItemError, dropped_item_rotation,
+};
+use world_edits::{
+    CellEdits, ContainerCells, ItemBaseRole, PendingHide, PendingHides, RuntimeRefKeys,
+    checked_drop, drop_admission, drop_owner, item_base_role, join_drop, placed_item,
+    register_command, rotation_z_from_yaw, take_item,
+};
+
+/// The registration of a full cell's colliders with the cell's edits; `None` for a cell that
+/// has no colliders.
+fn cell_registration(grid: (i32, i32), res: &mut CellResources) -> Option<SimCommand> {
+    let CellResources {
+        collider_payload,
+        edits,
+        ..
+    } = res;
+    collider_payload
+        .as_ref()
+        .map(|authored| register_command(grid, authored, edits))
+}
 
 const CELL_SIZE_BETH: f32 = 4096.0;
 pub(crate) const SCALE: f32 = bethesda_space::UNITS_TO_ENGINE;
@@ -198,11 +255,16 @@ struct BaseObjectInfo {
     has_distant_lod: bool,
     /// Door, container, activator or furniture base: activatable once its model animates.
     interactable: bool,
+    kind: ActivatorKind,
     /// WATR form key of a water activator (`ACTI.WNAM`): its water shapes draw with it.
     water_type: Option<Arc<str>>,
     /// Set for a weapon: the REFR draws and collides as the assembly of its
     /// default mods instead of the single model at `model_path`.
     weapon: Option<Arc<WeaponBase>>,
+    /// An item base the player can take: its placed references become `PlacedItem`s.
+    pickable: bool,
+    /// A container base: its placed references become `PlacedContainer`s.
+    container: bool,
 }
 
 /// The texture cache key of a terrain layer diffuse, which is also its path below the
@@ -233,6 +295,31 @@ enum CellRequest {
         grid: (i32, i32),
         epoch: u64,
     },
+    /// One object that exists only at runtime (a dropped item), built as a one-object payload
+    /// for the resident cell that owns it.
+    RuntimeObject(RuntimeObjectRequest),
+}
+
+struct RuntimeObjectRequest {
+    spec: DroppedItemSpec,
+    ref_key: String,
+    /// The owning cell, and its residency when the request was made.
+    grid: (i32, i32),
+    residency: u64,
+    epoch: u64,
+}
+
+/// A dropped stack the cell workers are still building.
+struct PendingDrop {
+    ref_key: String,
+    spec: DroppedItemSpec,
+}
+
+/// The one-object payload of a `RuntimeObjectRequest`, to be appended to its owning cell.
+struct RuntimeObjectResult {
+    entity: EntityId,
+    residency: u64,
+    payload: CellLoadResult,
 }
 
 /// The interior cell request could not reach the cell workers: their request channel is closed.
@@ -274,6 +361,7 @@ impl CellRequest {
             CellRequest::Full { epoch, .. }
             | CellRequest::Lod { epoch, .. }
             | CellRequest::Interior { epoch, .. } => *epoch,
+            CellRequest::RuntimeObject(request) => request.epoch,
         }
     }
 }
@@ -281,6 +369,7 @@ impl CellRequest {
 enum WorkerResponse {
     Full(CellLoadResult),
     Lod(CellLoadResult),
+    RuntimeObject(RuntimeObjectResult),
 }
 
 /// A GLB submesh parsed and ready for upload, with its local-space AABB and
@@ -593,9 +682,10 @@ struct PreparedMeshGroup {
     /// The mesh's sidecar describes a ragdoll: its rows are tracked per entity
     /// so the skinned replacement can hide and restore them.
     ragdoll: bool,
-    /// Per-transform REFR entity id (parallel to `transforms`), populated only
-    /// when `dynamic` or the mesh is an animated model (empty otherwise). Keys
-    /// the dynamic-instance row map so a pose maps back to its instance slots.
+    /// Per-transform REFR entity id (parallel to `transforms`) of a full-detail cell, empty for
+    /// LOD cells. Keys the rows of every reference (`CellResources::ref_rows`) and, for
+    /// dynamic, ragdoll and animated meshes, the dynamic-instance row map so a pose maps back to
+    /// its instance slots.
     entities: Vec<Option<EntityId>>,
 }
 
@@ -649,6 +739,45 @@ struct CellLoadResult {
     /// Why a LOD cell's data could not be read; the main thread reports it as broken. Always
     /// `None` for full and interior cells, and for a grid the worldspace has no cell at.
     load_failure: Option<String>,
+    /// Pick-upable placed references that got a body. Always empty for LOD cells.
+    items: Vec<PlacedItem>,
+    /// The script data of the cell's references; `None` for LOD cells and without script tables.
+    scripts: Option<Arc<CellScripts>>,
+    /// Placed containers the player can look into. Always empty for LOD cells.
+    containers: Vec<PlacedContainer>,
+}
+
+impl CellLoadResult {
+    fn empty(grid: (i32, i32), epoch: u64) -> Self {
+        Self {
+            grid,
+            epoch,
+            terrain: None,
+            meshes: Vec::new(),
+            grass: Vec::new(),
+            grass_models: GrassModels::new(),
+            lights: Vec::new(),
+            shadow_lamps: Vec::new(),
+            light_models: Vec::new(),
+            addon_lights: 0,
+            colliders: None,
+            baked_colliders: None,
+            animated_refs: Vec::new(),
+            ragdoll_refs: Vec::new(),
+            textures: HashMap::new(),
+            navmeshes: Vec::new(),
+            load_failure: None,
+            items: Vec::new(),
+            scripts: None,
+            containers: Vec::new(),
+        }
+    }
+}
+
+/// Where the placements of a requested cell come from.
+enum CellSource<'a> {
+    Exterior { worldspace: &'a str },
+    Interior { cell_form_key: &'a str },
 }
 
 /// All placed instances of one mega-buffer slot within a cell. Keeping the
@@ -901,10 +1030,7 @@ struct CellResources {
     /// full-detail residency so the collision ring can register/deregister
     /// it any number of times without rebuilding shapes. `None` for LOD
     /// cells and cells whose load produced no colliders.
-    collider_payload: Option<(
-        Arc<CellColliderBatch>,
-        Option<crate::sim::bake::BakedCellColliders>,
-    )>,
+    collider_payload: Option<world_edits::AuthoredColliders>,
     /// Dynamic-clutter instance rows keyed by REFR entity id. Empty for cells
     /// with no Havok-dynamic placements. The per-frame pose readback writes
     /// through these into both the CPU mirror (`object_groups`) and the GPU
@@ -922,6 +1048,20 @@ struct CellResources {
     /// The navigation meshes this cell added to the nav world, withdrawn when it
     /// retires.
     nav_meshes: CellNavmeshes,
+    /// The placed items still in the world. Empty for LOD cells.
+    items: HashMap<EntityId, PlacedItem>,
+    /// The placed containers. Empty for LOD cells.
+    containers: HashMap<EntityId, PlacedContainer>,
+    /// What the player changed in this cell; forgotten with the cell.
+    edits: CellEdits,
+    /// The script data of a full-detail cell, handed to the scripts when the cell is drawn and
+    /// taken back when it leaves.
+    scripts: Option<Arc<CellScripts>>,
+    /// The instance rows of every placed reference of a full-detail cell, by entity, so scripts
+    /// can hide and show any of them.
+    ref_rows: HashMap<EntityId, Vec<script_visibility::RowSlot>>,
+    /// The references scripts hid while the cell is drawn, with what showing them puts back.
+    hidden: HashMap<EntityId, script_visibility::HiddenRef>,
 }
 
 /// Per-frame time budget for releasing cells that left the rings.
@@ -1194,9 +1334,12 @@ pub struct WorldStreamer {
     /// pose readback finds the cell's `dynamic_instances` in O(1). Staging adds, retiring or
     /// dropping a staged cell removes.
     entity_cell: HashMap<EntityId, (i32, i32)>,
+    container_cells: ContainerCells,
     /// Animated objects entering or leaving residency, drained each frame by
     /// the animation runtime.
     animated_events: Vec<AnimatedObjectEvent>,
+    /// Script cell events since the last `take_script_events`.
+    script_events: Vec<ScriptCellEvent>,
     ragdoll_events: Vec<RagdollEvent>,
     /// `(center, radius)` of the last `SetPhysicsCenter` pushed. The command is
     /// re-pushed only when the center/radius changes or the collision ring gains
@@ -1216,6 +1359,18 @@ pub struct WorldStreamer {
     /// Scratch for grouping this frame's poses by cell (cell, index into poses).
     pose_order: Vec<((i32, i32), usize)>,
     pose_run: Vec<GpuInstance>,
+    /// Items taken out of the world whose rows `apply_pending_hides` has not hidden yet.
+    pending_hides: PendingHides,
+    /// References scripts hid or showed whose slab rows `apply_pending_hides` has not written yet.
+    slot_writes: Vec<script_visibility::SlotWrite>,
+    /// Allocates the reference keys of dropped items.
+    runtime_ref_keys: RuntimeRefKeys,
+    /// Dropped items whose payload the workers are building, by entity.
+    pending_drops: HashMap<EntityId, PendingDrop>,
+    /// Built payloads of dropped items, waiting to join their cell.
+    buffered_runtime: VecDeque<RuntimeObjectResult>,
+    /// Drops that will never appear, until `take_abandoned_drops`.
+    abandoned_drops: Vec<AbandonedDrop>,
     /// A cell's slab allocation failed (instance buffer at the device cap):
     /// repack at the end of the update to recover it.
     needs_repack: bool,
@@ -1316,68 +1471,6 @@ impl WorldStreamer {
     ) -> anyhow::Result<Self> {
         let db = DbClient::new(db_path)?;
 
-        let lights = load_lights(&db);
-        let (base_object_lookup, weapon_mods) = build_base_object_lookup(&db, &lights);
-        let light_lookup = build_light_lookup(&lights, db.schema().light_columns_present);
-        let light_models = build_light_models(&lights);
-        let addon_nodes = db.get_addon_nodes()?;
-        let player_layers = db.get_player_collision_layers().unwrap_or_else(|error| {
-            error!("collision layers unreadable ({error:#}); every collision shape stays solid");
-            PlayerCollisionLayers::all_solid()
-        });
-
-        // Material swaps (FO4 MSWP): base-record swaps (MODS) + the
-        // pre-resolved substitution entries. A ref-level swap (XMSP) comes per
-        // row from placed_objects. Tolerate their absence so an engine built
-        // after the swap work still runs against an older database.
-        let base_material_swaps = db.get_base_material_swaps().unwrap_or_else(|e| {
-            warn!("base material swaps unavailable (pre-swap DB?): {e}");
-            HashMap::new()
-        });
-        let swap_entries = db.get_material_swap_entries().unwrap_or_else(|e| {
-            warn!("material swap entries unavailable (pre-swap DB?): {e}");
-            HashMap::new()
-        });
-        info!(
-            "Material swaps: {} swap-bearing bases, {} swaps with {} entries",
-            base_material_swaps.len(),
-            swap_entries.len(),
-            swap_entries.values().map(|v| v.len()).sum::<usize>()
-        );
-
-        let ltex_records = db.get_landscape_textures()?;
-        let mut ltex_to_diffuse: HashMap<String, String> = HashMap::new();
-        let mut ltex_missing = 0usize;
-        for r in &ltex_records {
-            if let Some(diffuse) = &r.texture_set_diffuse {
-                ltex_to_diffuse.insert(r.form_key.clone(), diffuse.clone());
-            } else {
-                ltex_missing += 1;
-                warn!(
-                    "LTEX {} ({}) has no diffuse path; terrain layers using it render fallback",
-                    r.form_key,
-                    r.editor_id.as_deref().unwrap_or("?")
-                );
-            }
-        }
-        if ltex_missing > 0 {
-            warn!(
-                "{}/{} landscape textures missing a diffuse path",
-                ltex_missing,
-                ltex_records.len()
-            );
-        }
-        if let Some(diffuse) = db.get_texture_set_diffuse(terrain::DEFAULT_LAND_TEXTURE_SET)? {
-            ltex_to_diffuse.insert(terrain::DEFAULT_LAND_TEXTURE_SET.to_string(), diffuse);
-        } else {
-            warn!(
-                "default land texture set {} has no diffuse path; quadrants without a base layer render fallback",
-                terrain::DEFAULT_LAND_TEXTURE_SET
-            );
-        }
-        let ltex_to_diffuse = Arc::new(ltex_to_diffuse);
-        let grass = GrassWorkerData::load(&db, asset_root, grass_settings);
-
         let starting_cell = Self::resolve_start_cell(&db, worldspace);
 
         // Loading mode wants everything the machine has; the -1 reserves the
@@ -1426,36 +1519,17 @@ impl WorldStreamer {
         let (tx_req, rx_req) = crossbeam_channel::unbounded::<CellRequest>();
         let (tx_res, rx_res) = mpsc::sync_channel::<WorkerResponse>(pool_size * 2);
 
-        let shared = Arc::new(WorkerShared {
-            base_object_lookup,
-            weapons: WeaponAssemblies::new(asset_root, weapon_mods),
-            light_lookup,
-            light_models,
-            addon_nodes,
-            base_material_swaps,
-            swap_entries,
-            ltex_to_diffuse,
-            grass,
-            grass_models: GrassModelCache::new(asset_root),
-            asset_root: asset_root.to_string(),
-            collision_manifest: load_manifest(&format!(
-                "{asset_root}/{MESHES_DIR}/collision_manifest.json"
-            )),
-            player_layers: player_layers.clone(),
+        // The game plays on with the fallbacks; each was logged where it was taken.
+        let (shared, _fallbacks) = WorkerShared::load(
+            &db,
+            asset_root,
             resident_textures,
             texture_policy,
-            demand_view: Mutex::new(DemandView::default()),
-            mesh_cache: SharedCache::new(MESH_CACHE_CAP),
-            collider_cache: SharedCache::new(COLLIDER_CACHE_CAP),
-            layout_cache: SharedCache::new(LAYOUT_CACHE_CAP),
-            dds_cache: SharedCache::new(DDS_CACHE_MAX_BYTES),
-            bake_cache: new_bake_cache(asset_root, &player_layers),
-            ws_editor_ids: Mutex::new(HashMap::new()),
-            tile_exists: Mutex::new(HashMap::new()),
-            persistent_by_grid: Mutex::new(HashMap::new()),
-            active_workers: active_workers.clone(),
-            epoch: epoch_arc.clone(),
-        });
+            grass_settings,
+            active_workers.clone(),
+            epoch_arc.clone(),
+        )?;
+        let shared = Arc::new(shared);
 
         for index in 0..pool_size {
             let rx = rx_req.clone();
@@ -1475,6 +1549,9 @@ impl WorldStreamer {
         // t=0 behind whichever worker runs the one-shot ~33k-row query (see
         // worldspace_persistents).
         Self::spawn_persistent_prefetch(db_path, &shared, worldspace);
+        if shared.scripts.available {
+            Self::spawn_script_data_read(db_path, &shared);
+        }
 
         Ok(Self {
             db_worker_tx: tx_req,
@@ -1506,7 +1583,9 @@ impl WorldStreamer {
             collision_radius: loaded_grid.radius(),
             physics_radius: loaded_grid.radius(),
             entity_cell: HashMap::new(),
+            container_cells: ContainerCells::default(),
             animated_events: Vec::new(),
+            script_events: Vec::new(),
             ragdoll_events: Vec::new(),
             last_physics_center: ((i32::MIN, i32::MIN), i32::MIN),
             collision_sync_key: None,
@@ -1515,6 +1594,12 @@ impl WorldStreamer {
             pose_writes: Vec::new(),
             pose_order: Vec::new(),
             pose_run: Vec::new(),
+            pending_hides: PendingHides::default(),
+            slot_writes: Vec::new(),
+            runtime_ref_keys: RuntimeRefKeys::new(),
+            pending_drops: HashMap::new(),
+            buffered_runtime: VecDeque::new(),
+            abandoned_drops: Vec::new(),
             needs_repack: false,
             shadow_invalidations: ShadowInvalidations::default(),
             integrated_since_rebind: Vec::new(),
@@ -1710,7 +1795,7 @@ impl WorldStreamer {
                 break;
             };
             let staged = self.stage_full(&mut result, targets);
-            crate::utils::drop_off_thread(result);
+            drop_off_thread(result);
             if staged {
                 integrated += 1;
             }
@@ -1732,13 +1817,14 @@ impl WorldStreamer {
                 break;
             };
             let staged = self.stage_lod(&mut result, targets);
-            crate::utils::drop_off_thread(result);
+            drop_off_thread(result);
             if staged {
                 integrated += 1;
             }
             self.drain_worker_responses();
         }
 
+        self.integrate_runtime_objects(targets);
         integrate_span.record("integrated", integrated);
         drop(integrate_span);
 
@@ -2421,7 +2507,9 @@ impl WorldStreamer {
             match response {
                 WorkerResponse::Full(r) if r.epoch == self.epoch => self.buffered_full.push_back(r),
                 WorkerResponse::Lod(r) if r.epoch == self.epoch => self.buffered_lod.push_back(r),
-                stale => crate::utils::drop_off_thread(stale),
+                // A stale one is abandoned when it is merged: its units go back.
+                WorkerResponse::RuntimeObject(r) => self.buffered_runtime.push_back(r),
+                stale => drop_off_thread(stale),
             }
         }
     }
@@ -2450,6 +2538,17 @@ impl WorldStreamer {
                 .colliders
                 .take()
                 .map(|batch| (batch, result.baked_colliders.take())),
+            items: result
+                .items
+                .drain(..)
+                .map(|item| (item.entity, item))
+                .collect(),
+            scripts: result.scripts.take(),
+            containers: result
+                .containers
+                .drain(..)
+                .map(|container| (container.entity, container))
+                .collect(),
             ..CellResources::default()
         };
 
@@ -2463,11 +2562,12 @@ impl WorldStreamer {
             }
         }
         Self::add_cell_grass(&mut res, &result.grass, &result.grass_models, targets);
-        // Index the dynamic REFRs now: their bodies simulate while the cell is staged, and the
-        // pose readback keeps its rows where the bodies are by the time it is drawn.
-        for entity in res.dynamic_instances.keys() {
+        // Index the REFRs now: dynamic bodies simulate while the cell is staged, and the pose
+        // readback keeps their rows where the bodies are by the time it is drawn.
+        for entity in res.ref_rows.keys() {
             self.entity_cell.insert(*entity, grid);
         }
+        self.container_cells.register(grid, res.containers.keys());
         let spawn = DeferredSpawn {
             mesh_groups: result.meshes.len(),
             lights: std::mem::take(&mut result.lights),
@@ -2571,7 +2671,7 @@ impl WorldStreamer {
             let array = &*targets.texture_array;
             let grass = &*targets.grass;
             self.staging.judge(|res, waited| {
-                staging::verdict(
+                verdict(
                     Self::cell_textures(res, grass)
                         .map(|handle| TextureReadiness::of_handle(residency, array, handle)),
                     waited,
@@ -2626,19 +2726,11 @@ impl WorldStreamer {
             .staging
             .get(ring, grid)
             .expect("an overdue cell is staged");
-        let waiting = Self::cell_textures(&cell.res, targets.grass)
-            .filter_map(|handle| {
-                match TextureReadiness::of_handle(targets.residency, targets.texture_array, handle)
-                {
-                    TextureReadiness::Ready => None,
-                    TextureReadiness::Unbound => Some(format!(
-                        "{} (loaded, not yet in the material bind group)",
-                        targets.residency.describe(handle)
-                    )),
-                    TextureReadiness::Loading => Some(targets.residency.describe(handle)),
-                }
-            })
-            .collect();
+        let waiting = unready_textures(
+            targets.residency,
+            targets.texture_array.view_binding(),
+            Self::cell_textures(&cell.res, targets.grass),
+        );
         BrokenAsset::TexturesOverdue {
             grid,
             lod: ring == Ring::Lod,
@@ -2689,6 +2781,10 @@ impl WorldStreamer {
         res.ragdoll_entities = spawn.ragdoll_refs.iter().map(|refr| refr.entity).collect();
         self.ragdoll_events
             .extend(spawn.ragdoll_refs.into_iter().map(RagdollEvent::Added));
+        if let Some(scripts) = &res.scripts {
+            self.script_events
+                .push(ScriptCellEvent::Loaded(Arc::clone(scripts)));
+        }
         self.loaded.insert(grid, res);
         self.mark_loaded_changed();
     }
@@ -2727,9 +2823,10 @@ impl WorldStreamer {
     /// so it holds no slab ranges or navigation meshes and is not in the tallies.
     fn drop_staged(&mut self, res: &CellResources, targets: &mut StreamTargets) {
         self.demand_stale = true;
-        for entity in res.dynamic_instances.keys() {
+        for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
         }
+        self.container_cells.forget(res.containers.keys());
         if res.has_grass {
             with_grass_gpu(targets, |grass, gpu| grass.remove_cell(res.residency, gpu));
         }
@@ -2770,6 +2867,276 @@ impl WorldStreamer {
         self.loaded
             .get(&grid)
             .or_else(|| self.staging.get(Ring::Full, grid).map(|cell| &cell.res))
+    }
+
+    fn full_cell_mut(&mut self, grid: (i32, i32)) -> Option<&mut CellResources> {
+        match self.loaded.get_mut(&grid) {
+            Some(res) => Some(res),
+            None => self
+                .staging
+                .get_mut(Ring::Full, grid)
+                .map(|cell| &mut cell.res),
+        }
+    }
+
+    /// Whether a drawn or staged full-detail cell holds the placed reference `entity`.
+    pub(crate) fn holds_reference(&self, entity: EntityId) -> bool {
+        self.entity_cell
+            .get(&entity)
+            .is_some_and(|&grid| self.full_cell(grid).is_some())
+    }
+
+    /// The placed item behind `entity`, in the drawn or staged full-detail cell that holds it.
+    pub(crate) fn world_item(&self, entity: EntityId) -> Option<&PlacedItem> {
+        let grid = self.entity_cell.get(&entity)?;
+        self.full_cell(*grid)?.items.get(&entity)
+    }
+
+    /// The placed container behind `entity`, in the drawn or staged full-detail cell that holds it.
+    pub(crate) fn world_container(&self, entity: EntityId) -> Option<&PlacedContainer> {
+        let grid = self.container_cells.cell_of(entity)?;
+        self.full_cell(grid)?.containers.get(&entity)
+    }
+
+    /// Takes the item out of the world: out of its cell's items, into the cell's removed set
+    /// (so a later registration of the cell never builds its body), and queues the hide of its
+    /// rows. The entity keeps its rows until `apply_pending_hides` has written them.
+    pub(crate) fn remove_world_item(
+        &mut self,
+        entity: EntityId,
+    ) -> Result<PlacedItem, WorldItemError> {
+        let not_an_item = || WorldItemError::NotAnItem(entity);
+        let grid = *self.entity_cell.get(&entity).ok_or_else(not_an_item)?;
+        let res = self.full_cell_mut(grid).ok_or_else(not_an_item)?;
+        let item = take_item(&mut res.items, &mut res.edits, entity).ok_or_else(not_an_item)?;
+        let residency = res.residency;
+        self.pending_hides.push(PendingHide {
+            entity,
+            grid,
+            residency,
+            at: item.position,
+        });
+        Ok(item)
+    }
+
+    /// The leveled item lists the linked references roll from; `None` when the database holds
+    /// none.
+    pub(crate) fn leveled_lists(&self) -> Option<Arc<LeveledLists>> {
+        self.worker_shared.placeholders.lists()
+    }
+
+    /// The seed every leveled roll of this session derives from.
+    pub(crate) fn session_seed(&self) -> u64 {
+        self.worker_shared.rolls.session_seed()
+    }
+
+    /// The player level linked references roll at; cells loaded afterwards use it.
+    pub(crate) fn set_player_level(&self, level: u32) {
+        self.worker_shared.rolls.set_player_level(level);
+    }
+
+    /// Puts a dropped stack into the world: allocates its reference key, picks the resident cell
+    /// that owns it and asks a worker for its one-object payload, which joins the cell when it
+    /// arrives (`integrate_runtime_objects`). `Err` means nothing was recorded; the caller returns
+    /// the units. A drop that later cannot join its cell comes back from `take_abandoned_drops`.
+    pub(crate) fn spawn_world_item(
+        &mut self,
+        spec: DroppedItemSpec,
+    ) -> Result<EntityId, SpawnItemError> {
+        let pickable = self
+            .worker_shared
+            .base_object_lookup
+            .get(&spec.base)
+            .is_some_and(|info| info.pickable);
+        let spec = checked_drop(spec, pickable)?;
+        let (grid, residency) = drop_owner(
+            Self::camera_to_grid(spec.position),
+            self.current_cell,
+            self.interior_cell.is_some(),
+            |grid| self.collision_registered.contains(&grid),
+            |grid| self.full_cell(grid).map(|res| res.residency),
+        )
+        .ok_or(SpawnItemError::NoOwnerCell(spec.position))?;
+        let ref_key = self.runtime_ref_keys.next_key()?;
+        let entity = refr_entity_id(&ref_key);
+        self.db_worker_tx
+            .send(CellRequest::RuntimeObject(RuntimeObjectRequest {
+                spec: spec.clone(),
+                ref_key: ref_key.clone(),
+                grid,
+                residency,
+                epoch: self.epoch,
+            }))
+            .map_err(|_| SpawnItemError::WorkerChannelClosed)?;
+        self.pending_drops
+            .insert(entity, PendingDrop { ref_key, spec });
+        Ok(entity)
+    }
+
+    /// Works out the collision box of `form_key` on the thread pool, so its drop finds it ready.
+    pub(crate) fn prepare_item_collision_box(&self, form_key: &str) {
+        if !self.worker_shared.item_boxes.claim_preparation(form_key) {
+            return;
+        }
+        let shared = Arc::clone(&self.worker_shared);
+        let form_key = form_key.to_owned();
+        rayon::spawn(move || {
+            if let Err(error) = item_collision_box(&shared, &form_key) {
+                tracing::debug!("item drop: {error}; a drop of it will be refused");
+            }
+        });
+    }
+
+    /// The box around the collision a dropped `form_key` gets, in its model space. Worked out here
+    /// when [`Self::prepare_item_collision_box`] has not finished it, which may read a sidecar.
+    pub(crate) fn item_collision_box(&self, form_key: &str) -> Result<CollisionBox, ItemBoxError> {
+        if !self.worker_shared.item_boxes.is_known(form_key) {
+            tracing::debug!("item drop: collision box of {form_key} worked out on the main thread");
+        }
+        item_collision_box(&self.worker_shared, form_key)
+    }
+
+    /// Drops that will never appear since the last call: the world changed or the owning cell
+    /// left before the payload arrived, or the payload holds no body.
+    pub(crate) fn take_abandoned_drops(&mut self) -> Vec<AbandonedDrop> {
+        std::mem::take(&mut self.abandoned_drops)
+    }
+
+    fn abandon_drop(&mut self, spec: DroppedItemSpec, reason: impl std::fmt::Display) {
+        let drop = AbandonedDrop::new(spec, reason);
+        self.abandoned_drops.push(drop);
+    }
+
+    /// Joins every built drop payload to its cell.
+    fn integrate_runtime_objects(&mut self, targets: &mut StreamTargets) {
+        while let Some(object) = self.buffered_runtime.pop_front() {
+            self.integrate_runtime_object(object, targets);
+        }
+    }
+
+    fn integrate_runtime_object(
+        &mut self,
+        object: RuntimeObjectResult,
+        targets: &mut StreamTargets,
+    ) {
+        let RuntimeObjectResult {
+            entity,
+            residency,
+            mut payload,
+        } = object;
+        let Some(PendingDrop { ref_key, spec }) = self.pending_drops.remove(&entity) else {
+            debug!("dropped item {entity:?} arrived after its drop was abandoned");
+            drop_off_thread(payload);
+            return;
+        };
+        let grid = payload.grid;
+        let cell_residency = self.full_cell(grid).map(|res| res.residency);
+        let item = payload.items.pop().filter(|item| item.entity == entity);
+        let item = match drop_admission(
+            payload.epoch == self.epoch,
+            cell_residency == Some(residency),
+            item,
+        ) {
+            Ok(item) => item,
+            Err(rejection) => {
+                self.abandon_drop(spec, rejection);
+                drop_off_thread(payload);
+                return;
+            }
+        };
+        let Some(slot) = self.full_cell_mut(grid) else {
+            error!("dropped item {entity:?}: its admitted cell {grid:?} is gone");
+            self.abandon_drop(spec, "its cell is gone");
+            return;
+        };
+        let mut res = std::mem::take(slot);
+        self.append_runtime_object(grid, &mut res, &payload, targets);
+        let colliders = payload
+            .colliders
+            .take()
+            .map(|batch| (batch, payload.baked_colliders.take()));
+        match join_drop(
+            item,
+            colliders,
+            res.dynamic_instances.contains_key(&entity),
+            self.collision_registered.contains(&grid).then_some(grid),
+            &mut res.items,
+            &mut res.edits,
+        ) {
+            Ok(command) => {
+                debug!("{}", drop_in_world_line(&ref_key, &spec));
+                self.entity_cell.insert(entity, grid);
+                self.sim_commands.extend(command);
+            }
+            Err(rejection) => self.abandon_drop(spec, rejection),
+        }
+        if let Some(slot) = self.full_cell_mut(grid) {
+            *slot = res;
+        } else {
+            error!("dropped item {entity:?}: cell {grid:?} vanished while it joined");
+        }
+        self.demand_stale = true;
+        self.mark_loaded_changed();
+        drop_off_thread(payload);
+    }
+
+    /// Builds the payload's meshes into the cell. A drawn cell gets a new slab range holding all
+    /// its instances (the old one is freed only once the new one is written; on failure the old
+    /// one stays and the repack places the cell) and its tallies follow; a staged cell uploads
+    /// at promotion. Lights, effects, animation and ragdolls of a dropped model are not placed.
+    fn append_runtime_object(
+        &mut self,
+        grid: (i32, i32),
+        res: &mut CellResources,
+        payload: &CellLoadResult,
+        targets: &mut StreamTargets,
+    ) {
+        let drawn = self.loaded.contains_key(&grid);
+        if drawn {
+            self.subtract_cell_tallies(res);
+        }
+        let (attachments, particle_hosts, effects, refractions) = (
+            res.addon_attachments.len(),
+            res.particle_hosts.len(),
+            res.effect_instances.len(),
+            res.refraction_instances.len(),
+        );
+        for group in &payload.meshes {
+            self.build_mesh_group(group, &payload.textures, res, targets);
+        }
+        let left_out = res.addon_attachments.len() - attachments + res.particle_hosts.len()
+            - particle_hosts
+            + res.effect_instances.len()
+            - effects
+            + res.refraction_instances.len()
+            - refractions
+            + payload.lights.len()
+            + payload.animated_refs.len()
+            + payload.ragdoll_refs.len();
+        res.addon_attachments.truncate(attachments);
+        res.particle_hosts.truncate(particle_hosts);
+        res.effect_instances.truncate(effects);
+        res.refraction_instances.truncate(refractions);
+        if left_out > 0 {
+            let models = payload
+                .meshes
+                .iter()
+                .map(|group| group.model_path.as_ref())
+                .collect::<Vec<_>>()
+                .join(", ");
+            warn_once(&format!("dropped-item-effects {models}"), || {
+                format!(
+                    "dropped {models} carries {left_out} lights, effects, animations or \
+                     ragdolls; it is placed without them"
+                )
+            });
+        }
+        if drawn {
+            self.upload_cell_instances(res, targets);
+            self.add_cell_tallies(res);
+        } else {
+            index_staged_rows(res);
+        }
     }
 
     /// Register/deregister cell colliders so exactly the resident full cells
@@ -2823,17 +3190,13 @@ impl WorldStreamer {
                 if self.collision_registered.contains(&grid) {
                     continue;
                 }
-                let Some(res) = self.full_cell(grid) else {
+                let Some(command) = self
+                    .full_cell_mut(grid)
+                    .and_then(|res| cell_registration(grid, res))
+                else {
                     continue;
                 };
-                let Some((batch, baked)) = &res.collider_payload else {
-                    continue;
-                };
-                self.sim_commands.push(SimCommand::AddCellColliders {
-                    grid,
-                    batch: batch.clone(),
-                    baked: baked.clone(),
-                });
+                self.sim_commands.push(command);
                 self.collision_registered.insert(grid);
                 ring_changed = true;
             }
@@ -2876,9 +3239,10 @@ impl WorldStreamer {
 
     fn forget_cell_entities(&mut self, res: &CellResources) {
         self.nav.retire(&res.nav_meshes);
-        for entity in res.dynamic_instances.keys() {
+        for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
         }
+        self.container_cells.forget(res.containers.keys());
         self.animated_events.extend(
             res.animated_entities
                 .iter()
@@ -2889,6 +3253,10 @@ impl WorldStreamer {
                 .iter()
                 .map(|entity| RagdollEvent::Removed(*entity)),
         );
+        if let Some(scripts) = &res.scripts {
+            self.script_events
+                .push(ScriptCellEvent::Unloaded(Arc::clone(scripts)));
+        }
     }
 
     /// Ragdoll-capable objects that entered or left residency since the last call.
@@ -2899,6 +3267,41 @@ impl WorldStreamer {
     /// Animated objects that entered or left residency since the last call.
     pub(crate) fn take_animated_events(&mut self) -> Vec<AnimatedObjectEvent> {
         std::mem::take(&mut self.animated_events)
+    }
+
+    /// Full-detail cells with script data that were drawn or left since the last call.
+    pub(crate) fn take_script_events(&mut self) -> Vec<ScriptCellEvent> {
+        std::mem::take(&mut self.script_events)
+    }
+
+    /// Whether the database holds the script data; without it scripts stay off.
+    pub(crate) fn scripts_available(&self) -> bool {
+        self.worker_shared.scripts.available
+    }
+
+    /// The compiled scripts the cell workers read ahead, the source of the script machine.
+    pub(crate) fn script_files(&self) -> Arc<ScriptPrefetch<InstalledScripts>> {
+        Arc::clone(&self.worker_shared.scripts.prefetch)
+    }
+
+    /// Every enable-parent relation, once its background read finished.
+    pub(crate) fn enable_index(&self) -> EnableIndex {
+        Arc::clone(&self.worker_shared.scripts.enable_index)
+    }
+
+    /// The persistent references' script data, once its background read finished.
+    pub(crate) fn persistent_scripts(&self) -> PersistentScripts {
+        Arc::clone(&self.worker_shared.scripts.persistent)
+    }
+
+    /// Whether the quest and alias scripts are read ahead, once the background read is done.
+    pub(crate) fn quest_scripts_read(&self) -> QuestScriptsRead {
+        Arc::clone(&self.worker_shared.scripts.quest_scripts_read)
+    }
+
+    /// The enable state scripts set this session, which every later cell load honours.
+    pub(crate) fn enable_overlay(&self) -> EnableOverlay {
+        self.worker_shared.scripts.overlay.clone()
     }
 
     /// Release queued cells oldest-first until `budget` is spent (at least one
@@ -2923,6 +3326,12 @@ impl WorldStreamer {
         if res.has_grass {
             with_grass_gpu(targets, |grass, gpu| grass.remove_cell(res.residency, gpu));
         }
+        self.subtract_cell_tallies(res);
+        Self::release_cell(res, targets);
+    }
+
+    /// Roll a drawn cell out of the resident tallies: the inverse of `add_cell_tallies`.
+    fn subtract_cell_tallies(&mut self, res: &CellResources) {
         self.marker_instance_count -= res.marker_count;
         self.fx_instance_count -= res.fx_count;
         for bucket in 0..DRAW_BUCKET_COUNT {
@@ -2935,7 +3344,6 @@ impl WorldStreamer {
             self.bucket_potential_total[bucket] =
                 self.bucket_potential_total[bucket].saturating_sub(res.bucket_potential[bucket]);
         }
-        Self::release_cell(res, targets);
     }
 
     /// Hands the cell's grass to the grass stage, keyed by the cell's residency id, hidden until
@@ -2999,7 +3407,9 @@ impl WorldStreamer {
     /// O(total instances) vec rebuild + 48 MB re-upload per membership
     /// change. On allocation failure (instance buffer at the device cap) the
     /// cell's objects stay invisible until the scheduled repack assigns them
-    /// a range.
+    /// a range. A cell that already has a range (an object joined it) gets a
+    /// new one; the old one is freed once the new one is written and kept,
+    /// still drawing what it held, when allocation fails.
     fn upload_cell_instances(&mut self, res: &mut CellResources, targets: &mut StreamTargets) {
         let _span = info_span!("upload_cell_instances").entered();
         res.group_base = group_base_offsets(&res.object_groups);
@@ -3029,7 +3439,13 @@ impl WorldStreamer {
                 targets
                     .upload_budget
                     .add((total * std::mem::size_of::<GpuInstance>()) as u64);
-                res.instance_range = Some((offset, total as u32));
+                if let Some((old_offset, old_count)) =
+                    res.instance_range.replace((offset, total as u32))
+                {
+                    targets
+                        .object_instances
+                        .free(old_offset, old_count, targets.queue);
+                }
             }
             None => {
                 self.needs_repack = true;
@@ -3548,6 +3964,14 @@ impl WorldStreamer {
             // instance); recorded after the push so group_idx is final and a
             // submesh skipped on mega-allocation failure contributes none.
             let group_idx = res.object_groups.len();
+            for (instance_idx, entity) in group.entities.iter().enumerate() {
+                if let Some(entity) = entity {
+                    res.ref_rows
+                        .entry(*entity)
+                        .or_default()
+                        .push((group_idx, instance_idx));
+                }
+            }
             let moving_joint = prepared
                 .anim
                 .as_ref()
@@ -3745,6 +4169,15 @@ impl WorldStreamer {
         Self::place_snapshot(&self.worldspace, self.interior_cell.as_deref(), eye)
     }
 
+    /// Where the player is for the quests: the worldspace or loaded interior and the grid cell.
+    pub(crate) fn player_place(&self, eye: Vec3) -> PlayerPlace {
+        PlayerPlace {
+            worldspace: self.worldspace.clone(),
+            interior_cell: self.interior_cell.clone(),
+            grid: Self::camera_to_grid(eye),
+        }
+    }
+
     fn place_snapshot(worldspace: &str, interior_cell: Option<&str>, eye: Vec3) -> PlaceSnapshot {
         let point = bethesda_space::position_from_engine(eye);
         PlaceSnapshot {
@@ -3931,10 +4364,19 @@ impl WorldStreamer {
         // despawns the bodies via the RemoveCellColliders pushed above. Reset the
         // physics-center tracker so the new content's first ring sync re-pushes.
         self.entity_cell.clear();
+        self.container_cells.clear();
+        self.pending_hides.clear();
+        self.slot_writes.clear();
+        self.buffered_runtime.clear();
+        for (_, PendingDrop { spec, .. }) in std::mem::take(&mut self.pending_drops) {
+            self.abandon_drop(spec, "the world was torn down");
+        }
         self.animated_events.clear();
         self.animated_events.push(AnimatedObjectEvent::Cleared);
         self.ragdoll_events.clear();
         self.ragdoll_events.push(RagdollEvent::Cleared);
+        self.script_events.clear();
+        self.script_events.push(ScriptCellEvent::Cleared);
         self.last_physics_center = ((i32::MIN, i32::MIN), i32::MIN);
 
         // Supersede the in-flight pipeline: bump the generation, then purge the
@@ -4260,6 +4702,35 @@ impl WorldStreamer {
         }
     }
 
+    /// On a background thread, reads ahead the scripts every placed reference's scripts extend,
+    /// then the enable-parent index (see `EnableIndex`), then the persistent references' script
+    /// data (see `PersistentScripts`). Opens its own read-only connection from the path; a spawn
+    /// or open failure leaves both empty: Enable and Disable then reach no children, and
+    /// persistent references attach only when their cell is drawn.
+    fn spawn_script_data_read(db_path: &str, shared: &Arc<WorkerShared>) {
+        let thread_shared = shared.clone();
+        let db_path = db_path.to_string();
+        let spawned = thread::Builder::new()
+            .name("script_data".into())
+            .spawn(move || {
+                crate::utils::lower_thread_priority();
+                let _quest_scripts_mark = thread_shared.scripts.mark_quest_scripts_read_on_exit();
+                thread_shared.scripts.read_reference_scripts_ahead();
+                match DbClient::new(&db_path) {
+                    Ok(db) => {
+                        thread_shared.scripts.read_quest_scripts_ahead(&db);
+                        thread_shared.scripts.load_enable_index(&db);
+                        thread_shared.scripts.load_persistent(&db);
+                    }
+                    Err(e) => error!("script data: failed to open DB: {e}"),
+                }
+            });
+        if let Err(e) = spawned {
+            error!("script data: failed to spawn thread: {e}");
+            shared.scripts.mark_quest_scripts_read();
+        }
+    }
+
     /// Take the collider commands accumulated so far this frame. The switch
     /// path uses this to apply its `RemoveCellColliders` to the sim *before*
     /// the player is teleported (see the caller); `update_gpu_driven` drains
@@ -4490,6 +4961,11 @@ fn with_grass_gpu<R>(
 /// the small maps are Mutex'd one-shot/memoized lookups.
 struct WorkerShared {
     base_object_lookup: HashMap<String, BaseObjectInfo>,
+    /// The leveled lists linked references roll at full-detail cell loads, and the items they
+    /// keep for the session.
+    placeholders: Placeholders,
+    /// The player level and load count those rolls draw from.
+    rolls: RollState,
     /// Assembled weapons of the WEAP bases in `base_object_lookup`.
     weapons: WeaponAssemblies,
     /// LIGH `form_key` -> validated light parameters (lights whose row failed
@@ -4533,6 +5009,8 @@ struct WorkerShared {
     /// `.colbin` miss forces a bake; `None` records missing/unreadable sidecars
     /// so absent files aren't re-probed.
     collider_cache: SharedCache<String, Option<SidecarData>>,
+    /// Item base -> the box around the collision a drop of it gets.
+    item_boxes: ItemBoxes,
     /// (Texture path, first mip) -> the mips from there down; a failure records
     /// a missing or broken file — it weighs zero bytes and never evicts.
     ///
@@ -4558,6 +5036,162 @@ struct WorkerShared {
     /// discards a pulled request whose epoch no longer matches, draining the
     /// superseded backlog at pull cost instead of fully processing it.
     epoch: Arc<AtomicU64>,
+    /// The script data full-detail cells read, and the enable state scripts set.
+    scripts: ScriptData,
+}
+
+/// The parts of an install the cell workers could not read and replaced with a fallback, each
+/// logged where it was replaced. The game plays on with the fallbacks; an offline bake must not.
+#[derive(Debug, Default)]
+pub(super) struct Fallbacks(Vec<String>);
+
+impl Fallbacks {
+    fn note(&mut self, part: &str, error: &dyn std::fmt::Display) {
+        self.0.push(format!("{part} ({error:#})"));
+    }
+
+    fn extend(&mut self, other: Fallbacks) {
+        self.0.extend(other.0);
+    }
+
+    /// An error naming every fallback, if there is any.
+    pub(super) fn into_result(self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.0.is_empty(),
+            "parts of the install could not be read: {}",
+            self.0.join("; ")
+        );
+        Ok(())
+    }
+}
+
+impl WorkerShared {
+    /// The lookups and caches of the cell workers for the install at `asset_root`, read from `db`.
+    fn load(
+        db: &DbClient,
+        asset_root: &str,
+        resident_textures: Arc<Mutex<HashSet<String>>>,
+        texture_policy: ResidencyPolicy,
+        grass_settings: GrassSettings,
+        active_workers: Arc<AtomicUsize>,
+        epoch: Arc<AtomicU64>,
+    ) -> anyhow::Result<(Self, Fallbacks)> {
+        let mut fallbacks = Fallbacks::default();
+        let lights = load_lights(db, &mut fallbacks);
+        let BaseLookup {
+            bases: base_object_lookup,
+            weapon_mods,
+            marker_bases,
+            fallbacks: base_fallbacks,
+        } = build_base_object_lookup(db, &lights);
+        fallbacks.extend(base_fallbacks);
+        let placeholders = Placeholders::new(marker_bases, read_leveled_lists(db)?);
+        let light_lookup = build_light_lookup(&lights, db.schema().light_columns_present);
+        let light_models = build_light_models(&lights);
+        let addon_nodes = db.get_addon_nodes()?;
+        let player_layers = db.get_player_collision_layers().unwrap_or_else(|error| {
+            error!("collision layers unreadable ({error:#}); every collision shape stays solid");
+            fallbacks.note("the collision layers", &error);
+            PlayerCollisionLayers::all_solid()
+        });
+
+        // Material swaps (FO4 MSWP): base-record swaps (MODS) + the
+        // pre-resolved substitution entries. A ref-level swap (XMSP) comes per
+        // row from placed_objects. Tolerate their absence so an engine built
+        // after the swap work still runs against an older database.
+        let base_material_swaps = db.get_base_material_swaps().unwrap_or_else(|e| {
+            warn!("base material swaps unavailable (pre-swap DB?): {e}");
+            fallbacks.note("the base material swaps", &e);
+            HashMap::new()
+        });
+        let swap_entries = db.get_material_swap_entries().unwrap_or_else(|e| {
+            warn!("material swap entries unavailable (pre-swap DB?): {e}");
+            fallbacks.note("the material swap entries", &e);
+            HashMap::new()
+        });
+        info!(
+            "Material swaps: {} swap-bearing bases, {} swaps with {} entries",
+            base_material_swaps.len(),
+            swap_entries.len(),
+            swap_entries.values().map(|v| v.len()).sum::<usize>()
+        );
+
+        let ltex_records = db.get_landscape_textures()?;
+        let mut ltex_to_diffuse: HashMap<String, String> = HashMap::new();
+        let mut ltex_missing = 0usize;
+        for r in &ltex_records {
+            if let Some(diffuse) = &r.texture_set_diffuse {
+                ltex_to_diffuse.insert(r.form_key.clone(), diffuse.clone());
+            } else {
+                ltex_missing += 1;
+                warn!(
+                    "LTEX {} ({}) has no diffuse path; terrain layers using it render fallback",
+                    r.form_key,
+                    r.editor_id.as_deref().unwrap_or("?")
+                );
+            }
+        }
+        if ltex_missing > 0 {
+            warn!(
+                "{}/{} landscape textures missing a diffuse path",
+                ltex_missing,
+                ltex_records.len()
+            );
+        }
+        if let Some(diffuse) = db.get_texture_set_diffuse(terrain::DEFAULT_LAND_TEXTURE_SET)? {
+            ltex_to_diffuse.insert(terrain::DEFAULT_LAND_TEXTURE_SET.to_string(), diffuse);
+        } else {
+            warn!(
+                "default land texture set {} has no diffuse path; quadrants without a base layer render fallback",
+                terrain::DEFAULT_LAND_TEXTURE_SET
+            );
+        }
+        let ltex_to_diffuse = Arc::new(ltex_to_diffuse);
+        let grass = GrassWorkerData::load(db, asset_root, grass_settings);
+        let collision_manifest = load_manifest(&collision_manifest_path(asset_root))
+            .unwrap_or_else(|error| {
+                error!("collision: {error:#}; ALL object collision disabled");
+                fallbacks.note("the collision manifest", &error);
+                HashMap::new()
+            });
+        let roll_seed = session_roll_seed(std::env::var(ROLL_SEED_VAR), seed_from_clock());
+        info!(
+            "leveled roll seed {roll_seed}; set {ROLL_SEED_VAR}={roll_seed} to roll the same items again"
+        );
+        let shared = Self {
+            base_object_lookup,
+            placeholders,
+            rolls: RollState::new(roll_seed),
+            weapons: WeaponAssemblies::new(asset_root, weapon_mods),
+            light_lookup,
+            light_models,
+            addon_nodes,
+            base_material_swaps,
+            swap_entries,
+            ltex_to_diffuse,
+            grass,
+            grass_models: GrassModelCache::new(asset_root),
+            asset_root: asset_root.to_string(),
+            collision_manifest,
+            player_layers: player_layers.clone(),
+            resident_textures,
+            texture_policy,
+            demand_view: Mutex::new(DemandView::default()),
+            mesh_cache: SharedCache::new(MESH_CACHE_CAP),
+            collider_cache: SharedCache::new(COLLIDER_CACHE_CAP),
+            item_boxes: ItemBoxes::default(),
+            layout_cache: SharedCache::new(LAYOUT_CACHE_CAP),
+            dds_cache: SharedCache::new(DDS_CACHE_MAX_BYTES),
+            bake_cache: new_bake_cache(asset_root, &player_layers),
+            ws_editor_ids: Mutex::new(HashMap::new()),
+            tile_exists: Mutex::new(HashMap::new()),
+            persistent_by_grid: Mutex::new(HashMap::new()),
+            active_workers,
+            epoch,
+            scripts: ScriptData::new(db, Path::new(asset_root)),
+        };
+        Ok((shared, fallbacks))
+    }
 }
 
 /// The full-detail square and the LOD square around it, as plain arithmetic.
@@ -4659,7 +5293,7 @@ fn retain_deferred_drop(
         std::mem::take(queue).into_iter().partition(|r| keep(r));
     *queue = kept;
     if !stale.is_empty() {
-        crate::utils::drop_off_thread(stale);
+        drop_off_thread(stale);
     }
 }
 
@@ -4667,8 +5301,24 @@ fn retain_deferred_drop(
 /// decode, once per path — never per placed instance or per cell). An animated
 /// model yields one part per mesh node, vertices kept in the node's space.
 fn parse_glb_submeshes(shared: &WorkerShared, path: &str) -> Arc<PreparedModel> {
-    let full_path = format!("{}/{}", shared.asset_root, path);
-    let model = match load_model(&full_path, path, is_havok_dynamic(shared, path)) {
+    let (file, reposes) = match parse_variant_path(path) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::utils::warn_once(&format!("model-path:{path}"), || {
+                format!("model path {path:?} is unusable ({error}); refs using it render nothing")
+            });
+            return Arc::new(PreparedModel::of_submeshes(Vec::new()));
+        }
+    };
+    let full_path = format!("{}/{}", shared.asset_root, file);
+    let loaded = load_posed_model(
+        &shared.asset_root,
+        file,
+        path,
+        reposes,
+        is_havok_dynamic(shared, path),
+    );
+    let model = match loaded {
         Ok(ModelAsset {
             model: LoadedModel::Static(meshes),
             extras,
@@ -4734,6 +5384,17 @@ fn load_model(
 
 fn load_static_model(full_path: &str) -> Result<ModelAsset, ModelLoadError> {
     let model = CpuMesh::load_model(full_path)?;
+    Ok(ModelAsset {
+        model: LoadedModel::Static(model.meshes),
+        extras: model.extras,
+    })
+}
+
+fn load_static_model_reposed(
+    full_path: &str,
+    reposes: &[NodeRepose],
+) -> Result<ModelAsset, ModelLoadError> {
+    let model = CpuMesh::load_model_reposed(full_path, reposes)?;
     Ok(ModelAsset {
         model: LoadedModel::Static(model.meshes),
         extras: model.extras,
@@ -4815,13 +5476,124 @@ fn load_collider_sidecar(
     path: &str,
     layers: &PlayerCollisionLayers,
 ) -> Option<SidecarData> {
-    let stem = path.strip_suffix(".glb")?;
-    load_sidecar_file(&format!("{asset_root}/{stem}.col.json"), layers)
+    let (file, reposes) = match parse_variant_path(path) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::utils::warn_once(&format!("collision-model-path:{path}"), || {
+                format!("collision: model path {path:?} is unusable ({error}); no collider")
+            });
+            return None;
+        }
+    };
+    let stem = file.strip_suffix(".glb")?;
+    let mut sidecar = load_sidecar_file(&format!("{asset_root}/{stem}.col.json"), layers)?;
+    let applied = applied_reposes(asset_root, file, reposes);
+    if !applied.reposes.is_empty() {
+        sidecar.shapes = Arc::new(repose_shapes(&sidecar.shapes, &applied.shape_deltas));
+    }
+    Some(sidecar)
+}
+
+/// The reposes of a model path that its model can take.
+struct AppliedReposes {
+    reposes: Vec<NodeRepose>,
+    /// The delta of each model node whose collision shapes follow a repose.
+    shape_deltas: HashMap<String, Mat4>,
+}
+
+/// `reposes` when the model can take all of them, else none: the mesh and the colliders of a
+/// model that cannot take them (a node it lacks, an unreadable file) both stay where the file
+/// keeps them, and one warning per model says why.
+fn applied_reposes(asset_root: &str, file: &str, reposes: Vec<NodeRepose>) -> AppliedReposes {
+    let none = || AppliedReposes {
+        reposes: Vec::new(),
+        shape_deltas: HashMap::new(),
+    };
+    if reposes.is_empty() {
+        return none();
+    }
+    let document = match gltf::Gltf::open(format!("{asset_root}/{file}")) {
+        Ok(gltf) => gltf.document,
+        Err(error) => {
+            crate::utils::warn_once(&format!("repose-unreadable:{file}"), || {
+                format!(
+                    "model {file} is unreadable ({error}); its moved nodes stay where it keeps them"
+                )
+            });
+            return none();
+        }
+    };
+    match adjustments_by_name(&document, &reposes) {
+        Ok(shape_deltas) => AppliedReposes {
+            reposes,
+            shape_deltas,
+        },
+        Err(error) => {
+            crate::utils::warn_once(&format!("repose-node:{file}"), || {
+                format!("model {file}: {error}; its moved nodes stay where it keeps them")
+            });
+            none()
+        }
+    }
+}
+
+/// The model of `file` with the reposes it can take; the plain model when it can take none.
+fn load_posed_model(
+    asset_root: &str,
+    file: &str,
+    path: &str,
+    reposes: Vec<NodeRepose>,
+    havok_dynamic: bool,
+) -> Result<ModelAsset, ModelLoadError> {
+    let full_path = format!("{asset_root}/{file}");
+    let applied = applied_reposes(asset_root, file, reposes);
+    if applied.reposes.is_empty() {
+        load_model(&full_path, path, havok_dynamic)
+    } else {
+        load_static_model_reposed(&full_path, &applied.reposes)
+    }
+}
+
+/// The box around the collision a dropped `form_key` gets, in its model space: the base model's,
+/// or the parts of a weapon's default assembly posed as its body poses them.
+fn item_collision_box(shared: &WorkerShared, form_key: &str) -> Result<CollisionBox, ItemBoxError> {
+    shared.item_boxes.get_or_compute(form_key, || {
+        let info = shared
+            .base_object_lookup
+            .get(form_key)
+            .ok_or_else(|| ItemBoxError::UnknownBase(form_key.to_owned()))?;
+        let parts: Vec<(String, Option<PartLocal>)> = if let Some(weapon) = &info.weapon {
+            shared
+                .weapons
+                .placed(weapon, &info.model_path, &shared.collision_manifest)
+                .parts
+                .iter()
+                .filter(|part| part.collision.is_some())
+                .map(|part| (part.mesh_path.clone(), Some(part.collider_pose())))
+                .collect()
+        } else {
+            let mesh_path = glb_key(&info.model_path);
+            let has_collision = shared
+                .collision_manifest
+                .contains_key(&manifest_key(&mesh_path));
+            has_collision
+                .then_some((mesh_path, None))
+                .into_iter()
+                .collect()
+        };
+        parts
+            .iter()
+            .filter_map(|(path, pose)| {
+                CollisionBox::of_shapes(&load_collision_shapes(shared, path), *pose, path)
+            })
+            .reduce(CollisionBox::union)
+            .ok_or_else(|| ItemBoxError::NoCollision(form_key.to_owned()))
+    })
 }
 
 /// `foo.glb` -> `{asset_root}/foo.col.json`, the sidecar carrying the ragdoll bodies.
 fn ragdoll_sidecar_path(asset_root: &str, path: &str) -> Option<String> {
-    let stem = path.strip_suffix(".glb")?;
+    let stem = file_of(path).strip_suffix(".glb")?;
     Some(format!("{asset_root}/{stem}.col.json"))
 }
 
@@ -4853,7 +5625,7 @@ fn load_collision_shapes(shared: &WorkerShared, path: &str) -> Arc<Vec<PartShape
         .cloned()
         .flatten();
     let dropped_for_player = sidecar.as_ref().map_or(0, |sd| sd.dropped_for_player);
-    let shapes = sidecar.map(|sd| sd.shapes).unwrap_or_default();
+    let shapes = sidecar.map_or_default(|sd| sd.shapes);
     if shapes.is_empty() && dropped_for_player > 0 {
         tracing::debug!(
             "collision: every shape of {path} ({dropped_for_player}) sits on a layer that never touches the player; no collider"
@@ -4883,11 +5655,16 @@ fn bake_cell_colliders(
     batch: &CellColliderBatch,
 ) -> crate::sim::bake::BakedCellColliders {
     shared.bake_cache.bake_cell(
-        batch,
+        &batch.objects,
         |path| load_collision_shapes(shared, path),
-        |path| animation_rig_for(shared, path).and_then(|rig| rig.moving_joint_fingerprint()),
+        |path| joint_fingerprint(shared, path),
         |path| ragdoll_sidecar_path(&shared.asset_root, path),
     )
+}
+
+/// The joints an animated mesh's collider blobs are keyed by; `None` for a mesh nothing moves.
+fn joint_fingerprint(shared: &WorkerShared, path: &str) -> Option<u64> {
+    animation_rig_for(shared, path).and_then(|rig| rig.moving_joint_fingerprint())
 }
 
 /// The volume a water mesh's water fills, from its collision sidecar. `None`
@@ -4942,6 +5719,7 @@ struct InteractablePlacement<'a> {
     form_key: &'a str,
     transform: Mat4,
     activatable: bool,
+    kind: ActivatorKind,
 }
 
 /// The placements whose model animates, as activatable objects. A Havok-dynamic
@@ -4961,6 +5739,7 @@ fn animated_refs(
                 world: placement.transform,
                 rig: Arc::clone(rig),
                 activatable: placement.activatable,
+                kind: placement.kind,
             })
         })
         .filter(AnimatedRefr::is_runtime_object)
@@ -5013,35 +5792,47 @@ fn worldspace_persistents(
     db: &DbClient,
     shared: &WorkerShared,
     worldspace: &str,
-) -> Arc<HashMap<(i32, i32), Vec<PlacedObject>>> {
-    shared
-        .persistent_by_grid
-        .lock()
-        .unwrap()
-        .entry(worldspace.to_string())
-        .or_insert_with(|| match db.get_worldspace_persistent_objects(worldspace) {
-            Ok(objs) => {
-                let mut buckets: HashMap<(i32, i32), Vec<PlacedObject>> = HashMap::new();
-                let total = objs.len();
-                for obj in objs {
-                    // Same frame as the grid coords: Bethesda cell = floor(pos / 4096).
-                    let pgx = (obj.position_x / f64::from(CELL_SIZE_BETH)).floor() as i32;
-                    let pgy = (obj.position_y / f64::from(CELL_SIZE_BETH)).floor() as i32;
-                    buckets.entry((pgx, pgy)).or_default().push(obj);
-                }
-                info!(
-                    "Loaded {} worldspace persistent refs across {} grid cells",
-                    total,
-                    buckets.len()
-                );
-                Arc::new(buckets)
-            }
-            Err(e) => {
-                warn!("Failed to load worldspace persistent refs: {}", e);
-                Arc::new(HashMap::new())
-            }
-        })
-        .clone()
+) -> Arc<PersistentBuckets> {
+    try_worldspace_persistents(db, shared, worldspace).unwrap_or_else(|e| {
+        warn!("Failed to load worldspace persistent refs: {e:#}");
+        // Kept, so the other cells of the worldspace do not query again.
+        shared
+            .persistent_by_grid
+            .lock()
+            .unwrap()
+            .entry(worldspace.to_string())
+            .or_default()
+            .clone()
+    })
+}
+
+/// `worldspace_persistents` that returns a failed load and keeps nothing of it.
+fn try_worldspace_persistents(
+    db: &DbClient,
+    shared: &WorkerShared,
+    worldspace: &str,
+) -> anyhow::Result<Arc<PersistentBuckets>> {
+    let mut by_worldspace = shared.persistent_by_grid.lock().unwrap();
+    if let Some(buckets) = by_worldspace.get(worldspace) {
+        return Ok(Arc::clone(buckets));
+    }
+    let objs = db.get_worldspace_persistent_objects(worldspace)?;
+    let mut buckets = PersistentBuckets::new();
+    let total = objs.len();
+    for obj in objs {
+        // Same frame as the grid coords: Bethesda cell = floor(pos / 4096).
+        let pgx = (obj.position_x / f64::from(CELL_SIZE_BETH)).floor() as i32;
+        let pgy = (obj.position_y / f64::from(CELL_SIZE_BETH)).floor() as i32;
+        buckets.entry((pgx, pgy)).or_default().push(obj);
+    }
+    info!(
+        "Loaded {} worldspace persistent refs across {} grid cells",
+        total,
+        buckets.len()
+    );
+    let buckets = Arc::new(buckets);
+    by_worldspace.insert(worldspace.to_string(), Arc::clone(&buckets));
+    Ok(buckets)
 }
 
 /// One worker-pool thread: pull cell requests while the mode gate admits
@@ -5097,10 +5888,37 @@ fn db_worker(
 /// the request (plus caches): any worker can prepare any cell, and the main
 /// thread's pending-set gating already tolerates arbitrary response order.
 fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) -> WorkerResponse {
-    let (grid, is_lod, epoch) = match request {
-        CellRequest::Full { gx, gy, epoch, .. } => ((*gx, *gy), false, *epoch),
-        CellRequest::Lod { gx, gy, epoch, .. } => ((*gx, *gy), true, *epoch),
-        CellRequest::Interior { grid, epoch, .. } => (*grid, false, *epoch),
+    let (grid, is_lod, epoch, source) = match request {
+        CellRequest::Full {
+            gx,
+            gy,
+            worldspace,
+            epoch,
+        } => (
+            (*gx, *gy),
+            false,
+            *epoch,
+            CellSource::Exterior { worldspace },
+        ),
+        CellRequest::Lod {
+            gx,
+            gy,
+            worldspace,
+            epoch,
+        } => (
+            (*gx, *gy),
+            true,
+            *epoch,
+            CellSource::Exterior { worldspace },
+        ),
+        CellRequest::Interior {
+            cell_form_key,
+            grid,
+            epoch,
+        } => (*grid, false, *epoch, CellSource::Interior { cell_form_key }),
+        CellRequest::RuntimeObject(request) => {
+            return WorkerResponse::RuntimeObject(runtime_object_payload(request, shared));
+        }
     };
     let wrap = |result: CellLoadResult| {
         if is_lod {
@@ -5112,41 +5930,18 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
 
     let _span = info_span!("db_query_cell", gx = grid.0, gy = grid.1, is_lod).entered();
 
-    let mut result = CellLoadResult {
-        grid,
-        epoch,
-        terrain: None,
-        meshes: Vec::new(),
-        grass: Vec::new(),
-        grass_models: GrassModels::new(),
-        lights: Vec::new(),
-        shadow_lamps: Vec::new(),
-        light_models: Vec::new(),
-        addon_lights: 0,
-        colliders: None,
-        baked_colliders: None,
-        animated_refs: Vec::new(),
-        ragdoll_refs: Vec::new(),
-        textures: HashMap::new(),
-        navmeshes: Vec::new(),
-        load_failure: None,
-    };
+    let mut result = CellLoadResult::empty(grid, epoch);
     let fail_lod = |result: &mut CellLoadResult, reason: String| {
         if is_lod {
             result.load_failure = Some(reason);
         }
     };
 
-    match &request {
+    match source {
         // Exterior cell: resolved by grid + worldspace, with terrain and the
         // worldspace's persistent REFRs folded in.
-        CellRequest::Full {
-            gx, gy, worldspace, ..
-        }
-        | CellRequest::Lod {
-            gx, gy, worldspace, ..
-        } => {
-            let (gx, gy, worldspace) = (*gx, *gy, worldspace.as_str());
+        CellSource::Exterior { worldspace } => {
+            let (gx, gy) = grid;
             // Built alongside the render data for full cells, packed into
             // result.colliders before every send.
             let mut terrain_collider;
@@ -5193,14 +5988,7 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                         let collision = if is_lod {
                             TerrainCollision::Absent
                         } else {
-                            TerrainCollision::Present(TerrainColliderSpec {
-                                vertices: cpu
-                                    .vertices
-                                    .iter()
-                                    .map(|v| Vec3::from(v.position))
-                                    .collect(),
-                                indices: cpu.indices.as_chunks::<3>().0.to_vec(),
-                            })
+                            TerrainCollision::Present(terrain_collider_spec(&cpu))
                         };
                         Ok((cpu, collision))
                     },
@@ -5289,19 +6077,25 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                 .get(&(gx, gy))
                 .map_or(&[], std::vec::Vec::as_slice);
 
+            if !is_lod {
+                result.scripts = shared
+                    .scripts
+                    .cell(db, placed_objects.iter().chain(persistent_objs.iter()));
+            }
             assemble_cell_payload(
                 &mut result,
                 placed_objects.iter().chain(persistent_objs.iter()),
                 placed_objects.len() + persistent_objs.len(),
                 terrain_collider,
                 is_lod,
+                false,
                 shared,
             );
         }
         // Interior cell: resolved directly by form_key (no grid/worldspace).
         // No LAND terrain and no worldspace-persistent refs — the floor is the
         // placed object meshes themselves.
-        CellRequest::Interior { cell_form_key, .. } => {
+        CellSource::Interior { cell_form_key } => {
             let cell = match db.get_cell_by_form_key(cell_form_key) {
                 Ok(c) => c,
                 Err(e) => {
@@ -5327,11 +6121,13 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                     return wrap(result);
                 }
             };
+            result.scripts = shared.scripts.cell(db, placed_objects.iter());
             assemble_cell_payload(
                 &mut result,
                 placed_objects.iter(),
                 placed_objects.len(),
                 TerrainCollision::Absent,
+                false,
                 false,
                 shared,
             );
@@ -5339,6 +6135,83 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
     }
 
     wrap(result)
+}
+
+/// What decides whether a placed reference registers as a container.
+#[derive(Clone, Copy, Debug)]
+struct ContainerRefKind {
+    /// Its base is a container record.
+    container_base: bool,
+    /// It stands on an editor marker model.
+    is_marker: bool,
+    /// It is in a reduced-detail cell.
+    is_lod: bool,
+    /// It is a runtime object the player dropped.
+    dropped: bool,
+}
+
+/// The container a placed reference registers as: one that spawns (not initially hidden), on a
+/// container base, not a marker, in a full-detail cell and placed by the game data, with a form
+/// key to keep its contents under. It carries the reference's lock data as stored.
+fn placed_container_of(
+    obj: &PlacedObject,
+    base_key: &str,
+    kind: ContainerRefKind,
+    overlay: &HashMap<String, bool>,
+) -> Option<PlacedContainer> {
+    let registers = spawns(obj, overlay) && kind.container_base && !kind.is_marker && !kind.is_lod;
+    let form_key = obj
+        .form_key
+        .as_deref()
+        .filter(|_| registers && !kind.dropped)?;
+    Some(PlacedContainer {
+        entity: refr_entity_id(form_key),
+        ref_key: form_key.to_owned(),
+        base: base_key.to_owned(),
+        lock: obj.lock_level.map(|level| LockData {
+            level,
+            key: obj.lock_key.clone(),
+            flags: obj.lock_flags,
+        }),
+        owner: obj.owner.clone(),
+    })
+}
+
+/// Builds the one-object payload of a dropped item: the reference `PlacedObject::runtime`
+/// describes, assembled like a placed one but always as a moving body.
+/// The reference a dropped stack is built as.
+fn dropped_object(ref_key: &str, spec: &DroppedItemSpec) -> PlacedObject {
+    let position = bethesda_space::position_from_engine(spec.position);
+    PlacedObject::runtime(
+        ref_key.to_owned(),
+        spec.base.clone(),
+        [position.x, position.y, position.z].map(f64::from),
+        f64::from(rotation_z_from_yaw(spec.yaw)),
+        i64::from(spec.count),
+    )
+}
+
+fn runtime_object_payload(
+    request: &RuntimeObjectRequest,
+    shared: &WorkerShared,
+) -> RuntimeObjectResult {
+    let _span = info_span!("runtime_object", key = request.ref_key.as_str()).entered();
+    let object = dropped_object(&request.ref_key, &request.spec);
+    let mut payload = CellLoadResult::empty(request.grid, request.epoch);
+    assemble_cell_payload(
+        &mut payload,
+        std::iter::once(&object),
+        1,
+        TerrainCollision::Absent,
+        false,
+        true,
+        shared,
+    );
+    RuntimeObjectResult {
+        entity: refr_entity_id(&request.ref_key),
+        residency: request.residency,
+        payload,
+    }
 }
 
 /// Whether a query failed only because no row matched, as for a grid without a cell.
@@ -5359,6 +6232,14 @@ struct CellTerrain<C> {
     collision: TerrainCollision,
     /// Why the lookup or the build failed, when `collision` is `Failed`.
     failure: Option<String>,
+}
+
+/// The collider of a cell's full-detail terrain: the exact heights of the vertices the renderer
+/// uploads.
+fn terrain_collider_spec(cpu: &terrain::TerrainCellCpu) -> TerrainColliderSpec {
+    TerrainColliderSpec {
+        heights: cpu.vertices.iter().map(|v| v.position[1]).collect(),
+    }
 }
 
 /// Looks up and builds a cell's terrain. `Absent` means legitimately landless; a failed lookup or
@@ -5476,30 +6357,52 @@ fn load_cell_navmeshes(db: &DbClient, cell_form_key: &str) -> Vec<NavMesh> {
     outcome.meshes
 }
 
-/// The REFR's world matrix: position, rotation and uniform scale.
-fn refr_world(obj: &PlacedObject) -> Mat4 {
-    let position = bethesda_space::position_to_engine(
+/// The REFR origin in engine space.
+fn refr_position(obj: &PlacedObject) -> Vec3 {
+    bethesda_space::position_to_engine(
         obj.position_x as f32,
         obj.position_y as f32,
         obj.position_z as f32,
-    );
-    Mat4::from_translation(position)
+    )
+}
+
+/// The REFR's world matrix: position, rotation and uniform scale.
+fn refr_world(obj: &PlacedObject) -> Mat4 {
+    Mat4::from_translation(refr_position(obj))
         * placement_rotation(obj)
         * Mat4::from_scale(Vec3::splat(obj.scale as f32))
 }
 
+/// The item record of a placed reference of an item base; `count` is the reference's own or,
+/// for a linked reference, its roll's.
+fn placed_item_of(
+    obj: &PlacedObject,
+    form_key: &str,
+    base: &str,
+    count: Option<i64>,
+) -> PlacedItem {
+    placed_item(
+        refr_entity_id(form_key),
+        base,
+        count,
+        obj.owner.as_deref(),
+        refr_position(obj),
+    )
+}
+
 /// Expands a weapon REFR into one mesh group entry and one collision placement
 /// per assembled part. All parts carry the REFR's pose, scale and entity id,
-/// so they render and simulate as one object.
+/// so they render and simulate as one object. Returns the kind of body the
+/// REFR's collision makes (`None` when it was not expanded).
 fn expand_weapon_refr(
     obj: &PlacedObject,
     weapon: &WeaponBase,
     info: &BaseObjectInfo,
     shared: &WorkerShared,
     sinks: &mut WeaponSinks,
-) {
+) -> BodyKind {
     if !sinks.claim(obj.form_key.as_deref()) {
-        return;
+        return BodyKind::None;
     }
     let placed = shared
         .weapons
@@ -5511,7 +6414,7 @@ fn expand_weapon_refr(
         );
     }
     if placed.skip.is_some() {
-        return;
+        return BodyKind::None;
     }
     add_weapon_parts(
         &placed,
@@ -5522,6 +6425,7 @@ fn expand_weapon_refr(
         },
         sinks,
     );
+    placed.body_kind()
 }
 
 /// Resolve placements -> render mesh groups + collider batch + preloaded DDS,
@@ -5530,14 +6434,15 @@ fn expand_weapon_refr(
 /// the caller has already set `result.grid` and `result.terrain`; this fills
 /// `meshes`, `colliders`, `baked_colliders`, and `textures`. `is_lod` selects
 /// LOD mesh variants and suppresses collision (distant shells never collide);
-/// `terrain_collider` is the caller's prebuilt terrain trimesh state, packed into the
-/// collision batch (always `Absent` for interiors and LOD).
+/// `terrain_collider` is the cell's terrain collision, packed into the collision batch
+/// (always `Absent` for interiors and LOD).
 fn assemble_cell_payload<'a>(
     result: &mut CellLoadResult,
     placements: impl Iterator<Item = &'a PlacedObject>,
     placement_count: usize,
     terrain_collider: TerrainCollision,
     is_lod: bool,
+    dropped: bool,
     shared: &WorkerShared,
 ) {
     let (gx, gy) = result.grid;
@@ -5556,72 +6461,93 @@ fn assemble_cell_payload<'a>(
     // Collision placements per mesh path. Full cells only; marker REFRs
     // (and everything skipped before the transform is built) collide
     // exactly as much as they render: not at all.
-    let mut placements_by_path: HashMap<String, Vec<Placement>> = HashMap::new();
+    let mut collision = CollisionPlacements::default();
+    // Item records of those references with their mesh path; kept once the path collides.
+    let mut item_candidates: Vec<(String, PlacedItem)> = Vec::new();
     let mut expanded_weapon_refs: HashSet<String> = HashSet::new();
     // Full-detail placements of doors/containers/activators/furniture; the ones
     // whose model turns out animated become activatable objects.
     let mut interactables: Vec<InteractablePlacement<'a>> = Vec::new();
+    let rolls = if is_lod || dropped {
+        Rolls::Unrolled
+    } else {
+        Rolls::Load(shared.rolls.next_cell())
+    };
+    // Lights are never baked into precombined meshes, so they are
+    // placed before the precombined skip, in full-detail cells only.
+    let place_lights = |obj: &PlacedObject| {
+        if let (false, Some(base_key)) = (is_lod, obj.base_object.as_deref())
+            && let Some(light) = shared.light_lookup.get(base_key)
+        {
+            let light_index = result.lights.len() as u32;
+            if place_light(
+                light.place(obj),
+                base_key,
+                &mut result.lights,
+                &mut result.shadow_lamps,
+            ) && let Some(model) = shared.light_models.get(base_key)
+            {
+                result.light_models.push(LightModelRef {
+                    light_index,
+                    model: Arc::clone(model),
+                    frame: Mat3::from_mat4(placement_rotation(obj)) * obj.scale as f32,
+                });
+            }
+        }
+    };
     {
         let _span = info_span!("resolve_transforms", count = placement_count).entered();
-        for obj in placements {
-            // Installer-resolved initial enable state (InitiallyDisabled flag
-            // + XESP chains). Replaces the old per-field checks, which were
-            // wrong in both directions: a non-opposite child of an enabled
-            // parent is visible, an opposite child of an enabled parent
-            // (the XESP->PlayerRef trick) is permanently hidden.
-            if obj.initially_hidden {
-                continue;
-            }
-
-            let Some(base_key) = &obj.base_object else {
-                continue;
-            };
-
-            // Lights are never baked into precombined meshes, so they are
-            // placed before the precombined skip, in full-detail cells only.
-            if !is_lod && let Some(light) = shared.light_lookup.get(base_key) {
-                let light_index = result.lights.len() as u32;
-                if place_light(
-                    light.place(obj),
+        // The enable state the cell's script data was read with, so the scripts learn exactly
+        // which references this load built.
+        let overlay = result.scripts.as_ref().map_or_else(
+            || shared.scripts.overlay.snapshot(),
+            |scripts| Arc::clone(&scripts.enable_state),
+        );
+        for (obj, model) in walk_refs(
+            placements,
+            is_lod,
+            rolls,
+            shared,
+            Arc::clone(&overlay),
+            place_lights,
+        ) {
+            let MeshRef {
+                mesh_path,
+                info,
+                base_key,
+                item_count,
+                is_marker,
+                is_fx,
+            } = match model {
+                RefModel::Weapon {
+                    weapon,
+                    info,
                     base_key,
-                    &mut result.lights,
-                    &mut result.shadow_lamps,
-                ) && let Some(model) = shared.light_models.get(base_key)
-                {
-                    result.light_models.push(LightModelRef {
-                        light_index,
-                        model: Arc::clone(model),
-                        frame: Mat3::from_mat4(placement_rotation(obj)) * obj.scale as f32,
-                    });
-                }
-            }
-
-            if !is_lod && obj.is_in_precombined {
-                continue;
-            }
-
-            // A light base without a model has no entry here: its ref is only
-            // a light.
-            let Some(info) = shared.base_object_lookup.get(base_key) else {
-                continue;
-            };
-
-            if let Some(weapon) = &info.weapon {
-                if !is_lod {
-                    expand_weapon_refr(
+                    item_count,
+                } => {
+                    if expand_weapon_refr(
                         obj,
                         weapon,
                         info,
                         shared,
                         &mut WeaponSinks {
-                            placements_by_path: &mut placements_by_path,
+                            placements_by_path: &mut collision.plain,
                             groups_by_key: &mut groups_by_key,
                             expanded_refs: &mut expanded_weapon_refs,
                         },
-                    );
+                    )
+                    .holds_item_body(dropped)
+                        && info.pickable
+                        && let Some(form_key) = obj.form_key.as_deref()
+                    {
+                        result
+                            .items
+                            .push(placed_item_of(obj, form_key, base_key, item_count));
+                    }
+                    continue;
                 }
-                continue;
-            }
+                RefModel::Mesh(mesh) => mesh,
+            };
 
             // Effective material swap: the ref's XMSP overrides the base
             // record's MODS. Applies to LOD passes too — vanilla authors
@@ -5637,63 +6563,29 @@ fn assemble_cell_payload<'a>(
                 .or_else(|| shared.base_material_swaps.get(base_key).cloned())
                 .filter(|s| shared.swap_entries.contains_key(s));
 
-            // Record flag 0x800000 "Is Marker" (set on ACTI/DOOR/FURN/STAT)
-            // is the runtime hide signal — except Bethesda also sets it on
-            // LOD-only statics (meshes under LOD\) to suppress their
-            // full-detail render: those belong to the distant-LOD pass
-            // only and are not toggleable markers. XPRM primitives and
-            // filename heuristics are deliberately NOT used: vanilla
-            // renders refs with primitives normally (occlusion volumes on
-            // real geometry), and marker NIFs hide via their geometry
-            // (EditorMarker shapes / untextured effect shaders), which is
-            // handled at submesh level in build_mesh_group.
-            let lp = info.model_path.to_ascii_lowercase();
-            let is_lod_shell =
-                info.is_marker && (lp.starts_with("lod\\") || lp.starts_with("lod/"));
-            let is_marker = info.is_marker && !is_lod_shell;
-            // Marker semantics win when both apply.
-            let is_fx = info.is_fx && !is_marker;
-            if is_lod {
-                if is_marker {
-                    // True markers have no LOD representation.
-                    continue;
-                }
-            } else if is_lod_shell {
-                continue;
-            }
-
-            let mesh_path = if is_lod {
-                if let Some(lod_path) = &info.lod_model_path {
-                    glb_key(lod_path)
-                } else if info.has_distant_lod {
-                    glb_key(&info.model_path)
-                } else {
-                    continue;
-                }
-            } else {
-                glb_key(&info.model_path)
-            };
-
-            let scale = obj.scale as f32;
             let transform = refr_world(obj);
 
-            if !is_lod && !is_marker {
-                // Same matrix the renderer uses, decomposed: rapier poses
-                // carry no scale, so it travels separately and is baked
-                // into the shape data at collider build time.
-                let (_, rotation, translation) = transform.to_scale_rotation_translation();
-                placements_by_path
-                    .entry(mesh_path.clone())
-                    .or_default()
-                    .push(Placement {
-                        translation,
-                        rotation,
-                        scale,
-                        ref_key: obj.form_key.clone(),
-                        ragdoll_pose: obj.ragdoll_pose.as_deref().map(Arc::from),
-                        part_local: None,
-                    });
+            if !is_lod && let Some(role) = mesh_ref_collision(obj, is_marker, info) {
+                if let RefCollision::Item(form_key) = role {
+                    item_candidates.push((
+                        mesh_path.clone(),
+                        placed_item_of(obj, form_key, base_key, item_count),
+                    ));
+                }
+                collision.add_ref(obj, &mesh_path, transform, role);
             }
+
+            result.containers.extend(placed_container_of(
+                obj,
+                base_key,
+                ContainerRefKind {
+                    container_base: info.container,
+                    is_marker,
+                    is_lod,
+                    dropped,
+                },
+                &overlay,
+            ));
 
             if let (false, Some(form_key)) = (is_lod, obj.form_key.as_deref()) {
                 interactables.push(InteractablePlacement {
@@ -5701,6 +6593,7 @@ fn assemble_cell_payload<'a>(
                     form_key,
                     transform,
                     activatable: info.interactable,
+                    kind: info.kind.clone(),
                 });
             }
 
@@ -5735,55 +6628,20 @@ fn assemble_cell_payload<'a>(
                 .mesh_cache
                 .resolve(&paths, |path| parse_glb_submeshes(shared, path), |_| 1);
 
-        // Mesh paths whose sidecar marks them Havok-dynamic; their render
-        // instances become per-frame-updated rigid bodies. Built from the same
-        // sidecar resolve as the collision batch below (LOD cells stay empty).
-        let mut dynamic_paths: HashSet<String> = HashSet::new();
-        // Mesh paths whose sidecar describes a ragdoll: their placements track
-        // entities (row hiding, skinned replacement) like animated objects.
-        let mut ragdoll_paths: HashSet<String> = HashSet::new();
-
-        // Assemble the cell's collision batch from .col.json sidecars
-        // only. No sidecar means the vanilla NIF has no Havok collision
-        // (wires, vines, decals, FX) and the mesh is walk-through — a
-        // render-AABB fallback box here turns ~28% of Commonwealth
-        // placements into invisible walls.
+        // The render half reads which paths collide as which body; LOD
+        // cells have no collision and keep these empty.
+        let mut groups = CollisionGroups::default();
         if !is_lod {
-            let mut objects = Vec::new();
-            if !placements_by_path.is_empty() {
-                // Decide which meshes collide and which are dynamic from the
-                // in-memory manifest — no filesystem access. A manifest entry
-                // exists iff the mesh has a `.col.json` (the installer indexes
-                // only meshes with collision); the shapes themselves load lazily
-                // at bake time, only on a cold `.colbin` miss.
-                let _load_span =
-                    info_span!("load_collision", paths = placements_by_path.len()).entered();
-                for (path, placements) in placements_by_path.drain() {
-                    if let Some(meta) = shared.collision_manifest.get(&manifest_key(&path)) {
-                        if meta.dynamic {
-                            dynamic_paths.insert(path.clone());
-                        }
-                        let ragdoll_sidecar = meta
-                            .ragdoll
-                            .then(|| ragdoll_sidecar_path(&shared.asset_root, &path))
-                            .flatten();
-                        if meta.ragdoll {
-                            ragdoll_paths.insert(path.clone());
-                        }
-                        objects.push(ObjectColliderGroup {
-                            path,
-                            placements,
-                            dynamic: meta.dynamic,
-                            mass: meta.mass,
-                            ragdoll_sidecar,
-                            water: meta.water.clone(),
-                        });
-                    }
-                }
-            }
+            groups = collision.into_groups(shared, dropped);
+            result.items.extend(
+                item_candidates
+                    .drain(..)
+                    .filter(|(path, _)| groups.item_paths.contains(path))
+                    .map(|(_, item)| item),
+            );
             let batch = Arc::new(CellColliderBatch {
                 terrain: terrain_collider,
-                objects,
+                objects: std::mem::take(&mut groups.objects),
             });
             {
                 // Trimesh BVH builds happen here, off the main thread — add_cell
@@ -5806,17 +6664,16 @@ fn assemble_cell_payload<'a>(
             },
         ) in groups_by_key
         {
-            let dynamic = weapon_part || dynamic_paths.contains(&path);
+            let dynamic = weapon_part
+                || groups.dynamic_paths.contains(&path)
+                || groups.pinned_paths.contains(&path);
             if let Some(submeshes) = resolved.get(&path) {
                 if submeshes.has_content() {
-                    let ragdoll = ragdoll_paths.contains(&path);
-                    let tracks_entities =
-                        dynamic || ragdoll || (!is_lod && is_animated_model(submeshes));
+                    let ragdoll = groups.ragdoll_paths.contains(&path);
                     let overrides = swap
                         .as_ref()
                         .and_then(|s| shared.swap_entries.get(s))
-                        .map(|entries| compute_swap_overrides(submeshes, entries))
-                        .unwrap_or_default();
+                        .map_or_default(|entries| compute_swap_overrides(submeshes, entries));
                     if overrides.iter().any(std::option::Option::is_some) {
                         swapped_groups += 1;
                     }
@@ -5871,11 +6728,7 @@ fn assemble_cell_payload<'a>(
                         overrides,
                         dynamic,
                         ragdoll,
-                        entities: if tracks_entities {
-                            entities
-                        } else {
-                            Vec::new()
-                        },
+                        entities: if is_lod { Vec::new() } else { entities },
                     });
                 } else if is_marker {
                     // Marker NIFs whose shapes were all stripped at
@@ -6237,9 +7090,10 @@ fn swapped_material(original: &PreparedSubMesh, entry: &SwapEntry) -> SubMeshMat
 
 /// Lights that fail to load leave placed lamps dark; like the material-swap
 /// tables, that degrades the scene instead of blocking boot.
-fn load_lights(db: &DbClient) -> Vec<Light> {
+fn load_lights(db: &DbClient, fallbacks: &mut Fallbacks) -> Vec<Light> {
     db.get_lights().unwrap_or_else(|e| {
         warn!("light bases unavailable, placed lights will not render: {e}");
+        fallbacks.note("the light bases", &e);
         Vec::new()
     })
 }
@@ -6380,20 +7234,30 @@ fn place_light(
 
 /// A failed table read leaves that category of base objects unplaceable; say so
 /// instead of silently rendering a world without it.
-fn rows_or_warn<T>(query: &str, rows: anyhow::Result<Vec<T>>) -> Vec<T> {
+fn rows_or_warn<T>(query: &str, rows: anyhow::Result<Vec<T>>, fallbacks: &mut Fallbacks) -> Vec<T> {
     rows.unwrap_or_else(|e| {
         warn!("{query} failed, its objects will not be placed: {e:#}");
+        fallbacks.note(query, &e);
         Vec::new()
     })
 }
 
-/// The base-object lookup, and the mod rows the weapon assemblies read.
-fn build_base_object_lookup(
-    db: &DbClient,
-    lights: &[Light],
-) -> (HashMap<String, BaseObjectInfo>, HashMap<String, ModRow>) {
+/// What cell assembly knows about base objects.
+struct BaseLookup {
+    bases: HashMap<String, BaseObjectInfo>,
+    /// The mod rows the weapon assemblies read.
+    weapon_mods: HashMap<String, ModRow>,
+    /// The marker item bases: without a leveled link their references spawn nothing.
+    marker_bases: HashSet<String>,
+    fallbacks: Fallbacks,
+}
+
+fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
+    let mut fallbacks = Fallbacks::default();
     let mut map = HashMap::new();
     let mut water_activators: Vec<(String, Arc<str>)> = Vec::new();
+    let mut door_names: Vec<(String, Option<Arc<str>>)> = Vec::new();
+    let mut container_bases: Vec<String> = Vec::new();
     // `fx_filename`: whether the fx-filename half of `is_fx_model` applies
     // (movable statics only).
     let mut insert = |fk: &Option<String>,
@@ -6413,13 +7277,16 @@ fn build_base_object_lookup(
                     lod_model_path: lod,
                     has_distant_lod: distant,
                     interactable,
+                    kind: ActivatorKind::Other,
                     water_type: None,
                     weapon: None,
+                    pickable: false,
+                    container: false,
                 },
             );
         }
     };
-    for s in rows_or_warn("get_statics", db.get_statics()) {
+    for s in rows_or_warn("get_statics", db.get_statics(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6430,7 +7297,7 @@ fn build_base_object_lookup(
             false,
         );
     }
-    for s in rows_or_warn("get_furniture", db.get_furniture()) {
+    for s in rows_or_warn("get_furniture", db.get_furniture(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6441,10 +7308,11 @@ fn build_base_object_lookup(
             true,
         );
     }
-    for s in rows_or_warn("get_doors", db.get_doors()) {
+    for s in rows_or_warn("get_doors", db.get_doors(), &mut fallbacks) {
         // Automatic doors are walk-in triggers (see `rendering::walk_in`), not geometry.
         let automatic = s.is_automatic().unwrap_or_else(|error| {
             tracing::warn!("{error}; the door is placed as an ordinary door");
+            fallbacks.note("the door automatic flag", &error);
             false
         });
         insert(
@@ -6456,8 +7324,14 @@ fn build_base_object_lookup(
             false,
             true,
         );
+        if let Some(form_key) = &s.form_key {
+            door_names.push((
+                form_key.clone(),
+                non_blank(s.name.as_deref()).map(Arc::from),
+            ));
+        }
     }
-    for s in rows_or_warn("get_containers", db.get_containers()) {
+    for s in rows_or_warn("get_containers", db.get_containers(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6467,8 +7341,13 @@ fn build_base_object_lookup(
             false,
             true,
         );
+        container_bases.extend(s.form_key);
     }
-    for s in rows_or_warn("get_movable_statics", db.get_movable_statics()) {
+    for s in rows_or_warn(
+        "get_movable_statics",
+        db.get_movable_statics(),
+        &mut fallbacks,
+    ) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6479,7 +7358,7 @@ fn build_base_object_lookup(
             false,
         );
     }
-    for s in rows_or_warn("get_activators", db.get_activators()) {
+    for s in rows_or_warn("get_activators", db.get_activators(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6493,7 +7372,7 @@ fn build_base_object_lookup(
             water_activators.push((form_key.clone(), Arc::from(water_type.as_str())));
         }
     }
-    for s in rows_or_warn("get_flora", db.get_flora()) {
+    for s in rows_or_warn("get_flora", db.get_flora(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6504,7 +7383,7 @@ fn build_base_object_lookup(
             false,
         );
     }
-    for s in rows_or_warn("get_trees", db.get_trees()) {
+    for s in rows_or_warn("get_trees", db.get_trees(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6531,7 +7410,11 @@ fn build_base_object_lookup(
     // SCOL merged combo meshes (building facades, street assemblies, tree
     // clusters). No per-SCOL LOD model exists, so they only render inside the
     // full-detail ring.
-    for s in rows_or_warn("get_static_collections", db.get_static_collections()) {
+    for s in rows_or_warn(
+        "get_static_collections",
+        db.get_static_collections(),
+        &mut fallbacks,
+    ) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6542,13 +7425,120 @@ fn build_base_object_lookup(
             false,
         );
     }
+    for (form_key, name) in door_names {
+        if let Some(info) = map.get_mut(&form_key) {
+            info.kind = ActivatorKind::Door { name };
+        }
+    }
+    for form_key in container_bases {
+        if let Some(info) = map.get_mut(&form_key) {
+            info.container = true;
+        }
+    }
     for (form_key, water_type) in water_activators {
         if let Some(info) = map.get_mut(&form_key) {
             info.water_type = Some(water_type);
         }
     }
-    let weapon_mods = add_weapon_bases(db, &mut map);
-    (map, weapon_mods)
+    let (weapon_mods, marker_bases) = add_item_bases(db, &mut map, &mut fallbacks);
+    BaseLookup {
+        bases: map,
+        weapon_mods,
+        marker_bases,
+        fallbacks,
+    }
+}
+
+/// Registers the weapon bases (`add_weapon_bases`) and, on a database that knows which items
+/// are CK-only markers, every other item base with a model that is not one. Without that
+/// knowledge no other item base is registered (a marker would draw and get a body) and no
+/// weapon is pick-upable; weapons draw as before either way. Returns the weapon mod rows and
+/// the marker item bases.
+fn add_item_bases(
+    db: &DbClient,
+    map: &mut HashMap<String, BaseObjectInfo>,
+    fallbacks: &mut Fallbacks,
+) -> (HashMap<String, ModRow>, HashSet<String>) {
+    let weapon_mods = add_weapon_bases(db, map, fallbacks);
+    let mut markers = HashSet::new();
+    if !db.schema().item_marker_column_present {
+        warn!(
+            "the database has no items.is_marker column: placed items other than weapons are \
+             not drawn and nothing can be picked up; reconvert the database"
+        );
+        fallbacks.note("get_items", &"the items.is_marker column is missing");
+        return (weapon_mods, markers);
+    }
+    let rows = match db.get_items() {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!("get_items failed, placed items other than weapons will not be drawn: {e:#}");
+            fallbacks.note("get_items", &e);
+            return (weapon_mods, markers);
+        }
+    };
+    for row in rows {
+        if row.is_marker == Some(true) {
+            markers.insert(row.form_key.clone());
+        }
+        let Some(kind) = item_kind_of(&row.item_type) else {
+            continue;
+        };
+        let role = item_base_role(row.is_marker, row.name.as_deref());
+        if kind == ItemKind::Weapon {
+            register_weapon_role(map, &row.form_key, role);
+        } else if let Some(model_path) = row.model_path.filter(|path| !path.trim().is_empty()) {
+            register_item_base(map, row.form_key, model_path, role);
+        }
+    }
+    (weapon_mods, markers)
+}
+
+fn register_weapon_role(
+    map: &mut HashMap<String, BaseObjectInfo>,
+    form_key: &str,
+    role: ItemBaseRole,
+) {
+    match role {
+        ItemBaseRole::Marker => {
+            map.remove(form_key);
+        }
+        ItemBaseRole::Pickable => {
+            if let Some(info) = map.get_mut(form_key) {
+                info.pickable = true;
+            }
+        }
+        ItemBaseRole::UnknownMarker | ItemBaseRole::Loose => {}
+    }
+}
+
+fn register_item_base(
+    map: &mut HashMap<String, BaseObjectInfo>,
+    form_key: String,
+    model_path: String,
+    role: ItemBaseRole,
+) {
+    let pickable = match role {
+        ItemBaseRole::Pickable => true,
+        ItemBaseRole::Loose => false,
+        ItemBaseRole::Marker | ItemBaseRole::UnknownMarker => return,
+    };
+    map.insert(
+        form_key,
+        BaseObjectInfo {
+            is_fx: is_fx_model(&model_path, false),
+            model_path,
+            is_marker: false,
+            lod_model_path: None,
+            has_distant_lod: false,
+            interactable: false,
+            kind: ActivatorKind::Other,
+            water_type: None,
+            weapon: None,
+            pickable,
+            container: false,
+        },
+    );
 }
 
 /// Registers every weapon base that has a model. Returns the mod rows its
@@ -6557,12 +7547,20 @@ fn build_base_object_lookup(
 fn add_weapon_bases(
     db: &DbClient,
     map: &mut HashMap<String, BaseObjectInfo>,
+    fallbacks: &mut Fallbacks,
 ) -> HashMap<String, ModRow> {
     let rows = match db.get_weapons() {
         Ok(Some(rows)) => rows,
-        Ok(None) => return HashMap::new(),
+        Ok(None) => {
+            fallbacks.note(
+                "get_weapons",
+                &"the database was converted before weapon assembly",
+            );
+            return HashMap::new();
+        }
         Err(e) => {
             warn!("get_weapons failed, placed weapons will not be drawn: {e:#}");
+            fallbacks.note("get_weapons", &e);
             return HashMap::new();
         }
     };
@@ -6570,6 +7568,7 @@ fn add_weapon_bases(
         Ok(rows) => rows.unwrap_or_default(),
         Err(e) => {
             warn!("get_mod_models failed, weapon mods will not be drawn: {e:#}");
+            fallbacks.note("get_mod_models", &e);
             Vec::new()
         }
     });
@@ -6583,12 +7582,155 @@ fn add_weapon_bases(
                 lod_model_path: None,
                 has_distant_lod: false,
                 interactable: false,
+                kind: ActivatorKind::Other,
                 water_type: None,
                 weapon: Some(Arc::new(base)),
+                pickable: false,
+                container: false,
             },
         );
     }
     records.mods
+}
+
+/// A converted installation's cells, built by the streaming worker exactly as at runtime. For
+/// ignored real-install tests elsewhere in the crate.
+#[cfg(test)]
+pub(crate) mod real_install {
+    use std::collections::HashSet;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    use super::{
+        CellLoadResult, CellRequest, PlacedContainer, PlacedItem, WorkerResponse, WorldStreamer,
+        process_request,
+    };
+    use crate::assets::db::DbClient;
+    use crate::assets::db::test_support::installed_database_path;
+    use crate::assets::ini::GameIni;
+    use crate::assets::types::grass_placement::GrassSettings;
+    use crate::assets::world_settings::test_support::grid_of_side;
+    use crate::assets::{AssetRootEnv, resolve_asset_root};
+    use crate::game_flow::spawn_locations::COMMONWEALTH;
+    use crate::rendering::texture_streaming::policy::ResidencyPolicy;
+    use crate::sim::bake::BakedCellColliders;
+    use crate::sim::collision::CellColliderBatch;
+
+    /// A cell's collision batch and its baked shapes.
+    pub(crate) type CellCollision = (Arc<CellColliderBatch>, BakedCellColliders);
+
+    /// The collision of the interior cell `cell_form_key`.
+    pub(crate) fn interior_collision(cell_form_key: &str) -> CellCollision {
+        let cell = interior_cell(cell_form_key);
+        (cell.colliders, cell.baked_colliders)
+    }
+
+    /// What the streaming worker hands the game for one interior cell.
+    pub(crate) struct InstalledInterior {
+        pub(crate) colliders: Arc<CellColliderBatch>,
+        pub(crate) baked_colliders: BakedCellColliders,
+        pub(crate) containers: Vec<PlacedContainer>,
+        pub(crate) items: Vec<PlacedItem>,
+    }
+
+    /// The interior cell `cell_form_key` as the streaming worker builds it.
+    pub(crate) fn interior_cell(cell_form_key: &str) -> InstalledInterior {
+        let streamer = installed_streamer();
+        let result = built_cell(
+            &streamer,
+            &installed_db(),
+            &CellRequest::Interior {
+                cell_form_key: cell_form_key.to_owned(),
+                grid: (0, 0),
+                epoch: 0,
+            },
+        );
+        InstalledInterior {
+            colliders: result
+                .colliders
+                .expect("the interior has a collision batch"),
+            baked_colliders: result
+                .baked_colliders
+                .expect("the interior's collision is baked"),
+            containers: result.containers,
+            items: result.items,
+        }
+    }
+
+    /// The collision of each Commonwealth cell of `grids`, in order; `None` for a cell without
+    /// collision.
+    pub(crate) fn commonwealth_collision(grids: &[(i32, i32)]) -> Vec<Option<CellCollision>> {
+        let streamer = installed_streamer();
+        let db = installed_db();
+        grids
+            .iter()
+            .map(|&(gx, gy)| {
+                cell_collision(
+                    &streamer,
+                    &db,
+                    &CellRequest::Full {
+                        gx,
+                        gy,
+                        worldspace: COMMONWEALTH.to_owned(),
+                        epoch: 0,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn installed_streamer() -> WorldStreamer {
+        let db_path = installed_database_path();
+        let asset_root = resolve_asset_root(
+            &AssetRootEnv::from_process(),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+        let grass = GrassSettings::from_ini(&GameIni::from_texts(["[Grass]\niMinGrassSize=20\n"]))
+            .expect("the grass settings parse");
+        WorldStreamer::new(
+            &db_path,
+            asset_root.to_str().expect("the asset root is UTF-8"),
+            COMMONWEALTH,
+            Arc::new(Mutex::new(HashSet::new())),
+            ResidencyPolicy {
+                global_skip: 0,
+                max_anisotropy: 1,
+            },
+            grid_of_side(5),
+            grass,
+        )
+        .expect("the streamer starts on the installed database")
+    }
+
+    pub(super) fn installed_db() -> DbClient {
+        DbClient::new(&installed_database_path()).expect("the installed database opens")
+    }
+
+    fn built_cell(
+        streamer: &WorldStreamer,
+        db: &DbClient,
+        request: &CellRequest,
+    ) -> CellLoadResult {
+        let WorkerResponse::Full(result) = process_request(request, db, &streamer.worker_shared)
+        else {
+            panic!("a full or interior request answers with a full cell");
+        };
+        result
+    }
+
+    fn cell_collision(
+        streamer: &WorldStreamer,
+        db: &DbClient,
+        request: &CellRequest,
+    ) -> Option<CellCollision> {
+        let result = built_cell(streamer, db, request);
+        let batch = result.colliders?;
+        let baked = result
+            .baked_colliders
+            .expect("a cell's collision batch is baked");
+        Some((batch, baked))
+    }
 }
 
 #[cfg(test)]
@@ -6597,11 +7739,466 @@ fn add_weapon_bases(
     reason = "tests compare exact sentinels and copied values"
 )]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{BTreeSet, HashSet};
 
     use bytemuck::Zeroable;
 
+    use super::placeholders::Effective;
+    use super::world_edits::AddedObject;
     use super::*;
+    use crate::assets::types::model_repose::variant_path;
+    use crate::leveled_items::{LeveledLists, resolve};
+    use crate::random::SplitMix64;
+    use crate::sim::pipboy::character::STARTING_LEVEL;
+
+    const ROLLS_PER_LIST: u64 = 64;
+
+    #[test]
+    fn a_dropped_stack_is_built_with_the_rotation_its_placement_assumed() {
+        for yaw in [-2.9_f32, -1.0, 0.0, 0.6, 2.2] {
+            let spec = DroppedItemSpec {
+                base: "0F3B01:Test.esm".to_owned(),
+                count: 3,
+                position: Vec3::new(1.0, 2.0, 3.0),
+                yaw,
+            };
+            let built = placement_rotation(&dropped_object("000001:*dropped", &spec));
+            let assumed = Mat4::from_quat(dropped_item_rotation(yaw));
+            assert!(built.abs_diff_eq(assumed, 1e-5), "{yaw}");
+        }
+    }
+
+    #[test]
+    fn door_bases_are_doors_with_their_name_unless_it_is_blank_and_other_bases_are_not() {
+        let db = crate::assets::db::test_support::database_with(
+            "INSERT INTO doors (form_key, name, model_path, flags) VALUES
+                 ('DOOR_NAMED', 'Door', 'door.nif', '0'),
+                 ('DOOR_BLANK', '  ', 'door.nif', '0'),
+                 ('DOOR_NULL', NULL, 'door.nif', '0');
+             INSERT INTO containers (form_key, name, model_path) VALUES
+                 ('CHEST', 'Chest', 'chest.nif');",
+        );
+
+        let lookup = build_base_object_lookup(&db, &[]).bases;
+
+        let named = ActivatorKind::Door {
+            name: Some(Arc::from("Door")),
+        };
+        let nameless = ActivatorKind::Door { name: None };
+        assert_eq!(lookup["DOOR_NAMED"].kind, named);
+        assert_eq!(lookup["DOOR_BLANK"].kind, nameless);
+        assert_eq!(lookup["DOOR_NULL"].kind, nameless);
+        assert_eq!(lookup["CHEST"].kind, ActivatorKind::Other);
+    }
+
+    const CHEST_REF: &str = "0C0F01:Test.esm";
+    const CHEST_BASE: &str = "0C0001:Test.esm";
+    const PLACED_CHEST: ContainerRefKind = ContainerRefKind {
+        container_base: true,
+        is_marker: false,
+        is_lod: false,
+        dropped: false,
+    };
+
+    fn chest_ref() -> PlacedObject {
+        PlacedObject::runtime(
+            CHEST_REF.to_owned(),
+            CHEST_BASE.to_owned(),
+            [0.0; 3],
+            0.0,
+            1,
+        )
+    }
+
+    #[test]
+    fn a_placed_container_registers_under_its_ref_key_with_its_base() {
+        assert_eq!(
+            placed_container_of(&chest_ref(), CHEST_BASE, PLACED_CHEST, &HashMap::new()),
+            Some(PlacedContainer {
+                entity: refr_entity_id(CHEST_REF),
+                ref_key: CHEST_REF.to_owned(),
+                base: CHEST_BASE.to_owned(),
+                lock: None,
+                owner: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_placed_container_carries_its_effective_owner() {
+        let owned = PlacedObject {
+            owner: Some("0D0001:Test.esm".to_owned()),
+            ..chest_ref()
+        };
+
+        let container =
+            placed_container_of(&owned, CHEST_BASE, PLACED_CHEST, &HashMap::new()).unwrap();
+
+        assert_eq!(container.owner.as_deref(), Some("0D0001:Test.esm"));
+    }
+
+    #[test]
+    fn a_locked_container_carries_its_lock_level_key_and_flags() {
+        let locked = PlacedObject {
+            lock_level: Some(75),
+            lock_key: Some("0C0FFF:Test.esm".to_owned()),
+            lock_flags: Some(4),
+            ..chest_ref()
+        };
+
+        let container =
+            placed_container_of(&locked, CHEST_BASE, PLACED_CHEST, &HashMap::new()).unwrap();
+
+        assert_eq!(
+            container.lock,
+            Some(LockData {
+                level: 75,
+                key: Some("0C0FFF:Test.esm".to_owned()),
+                flags: Some(4),
+            })
+        );
+    }
+
+    #[test]
+    fn markers_reduced_detail_dropped_and_non_container_refs_do_not_register() {
+        let cases = [
+            ContainerRefKind {
+                container_base: false,
+                ..PLACED_CHEST
+            },
+            ContainerRefKind {
+                is_marker: true,
+                ..PLACED_CHEST
+            },
+            ContainerRefKind {
+                is_lod: true,
+                ..PLACED_CHEST
+            },
+            ContainerRefKind {
+                dropped: true,
+                ..PLACED_CHEST
+            },
+        ];
+        for kind in cases {
+            assert_eq!(
+                placed_container_of(&chest_ref(), CHEST_BASE, kind, &HashMap::new()),
+                None,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hidden_container_or_one_without_a_form_key_does_not_register() {
+        let hidden = PlacedObject {
+            initially_hidden: true,
+            ..chest_ref()
+        };
+        let unkeyed = PlacedObject {
+            form_key: None,
+            ..chest_ref()
+        };
+        assert_eq!(
+            placed_container_of(&hidden, CHEST_BASE, PLACED_CHEST, &HashMap::new()),
+            None
+        );
+        assert_eq!(
+            placed_container_of(&unkeyed, CHEST_BASE, PLACED_CHEST, &HashMap::new()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_container_the_scripts_disabled_does_not_register_and_one_they_enabled_does() {
+        let hidden = PlacedObject {
+            initially_hidden: true,
+            ..chest_ref()
+        };
+        let enabled = HashMap::from([(CHEST_REF.to_owned(), true)]);
+        let disabled = HashMap::from([(CHEST_REF.to_owned(), false)]);
+
+        assert!(placed_container_of(&hidden, CHEST_BASE, PLACED_CHEST, &enabled).is_some());
+        assert_eq!(
+            placed_container_of(&chest_ref(), CHEST_BASE, PLACED_CHEST, &disabled),
+            None
+        );
+    }
+
+    #[test]
+    fn container_bases_and_only_they_place_containers() {
+        let db = crate::assets::db::test_support::database_with(
+            "INSERT INTO containers (form_key, name, model_path) VALUES
+                 ('CHEST', 'Chest', 'chest.nif');
+             INSERT INTO doors (form_key, name, model_path, flags) VALUES
+                 ('DOOR', 'Door', 'door.nif', '0');
+             INSERT INTO furniture (form_key, model_path) VALUES
+                 ('BENCH', 'bench.nif');",
+        );
+
+        let lookup = build_base_object_lookup(&db, &[]).bases;
+
+        assert!(lookup["CHEST"].container && lookup["CHEST"].interactable);
+        assert!(!lookup["DOOR"].container);
+        assert!(!lookup["BENCH"].container);
+    }
+
+    const ITEM_BASES: &str =
+        "INSERT INTO items (form_key, item_type, name, model_path, is_marker) VALUES
+             ('MUG', 'MISC', 'Mug', 'clutter\\mug.nif', 0),
+             ('PROP', 'MISC', ' ', 'clutter\\prop.nif', 0),
+             ('XMARK', 'MISC', 'Marker', 'markers\\dummy.nif', 1),
+             ('NOMODEL', 'MISC', 'Ghost', NULL, 0),
+             ('STIM', 'ALCH', 'Stim', 'aid\\stim.nif', 0),
+             ('NOTE', 'BOOK', 'Note', 'paper\\note.nif', 0),
+             ('TAPE', 'HOLT', 'Tape', 'tape.nif', 0),
+             ('KEY', 'KEYM', 'Key', 'key.nif', 0),
+             ('SHELL', 'AMMO', 'Shell', 'shell.nif', 0),
+             ('HAT', 'ARMO', 'Hat', 'hat.nif', 0),
+             ('RECIPE', 'COBJ', 'Recipe', 'recipe.nif', 0),
+             ('GUN', 'WEAP', 'Gun', 'gun.nif', 0),
+             ('NAMELESSGUN', 'WEAP', NULL, 'gun.nif', 0),
+             ('MARKERGUN', 'WEAP', 'Dummy', 'markers\\gun.nif', 1);
+         INSERT INTO weapons (form_key) VALUES ('GUN'), ('NAMELESSGUN'), ('MARKERGUN');";
+
+    fn registered(lookup: &HashMap<String, BaseObjectInfo>) -> Vec<(&str, bool)> {
+        let mut bases: Vec<(&str, bool)> = lookup
+            .iter()
+            .map(|(form_key, info)| (form_key.as_str(), info.pickable))
+            .collect();
+        bases.sort_unstable();
+        bases
+    }
+
+    #[test]
+    fn item_bases_known_not_to_be_markers_draw_and_only_named_ones_are_pickable() {
+        let db = crate::assets::db::test_support::database_with(ITEM_BASES);
+
+        let lookup = build_base_object_lookup(&db, &[]).bases;
+
+        assert_eq!(
+            registered(&lookup),
+            vec![
+                ("GUN", true),
+                ("HAT", true),
+                ("KEY", true),
+                ("MUG", true),
+                ("NAMELESSGUN", false),
+                ("NOTE", true),
+                ("PROP", false),
+                ("SHELL", true),
+                ("STIM", true),
+                ("TAPE", true),
+            ]
+        );
+        let mug = &lookup["MUG"];
+        assert_eq!(mug.model_path, "clutter\\mug.nif");
+        assert!(!mug.is_marker && mug.weapon.is_none() && !mug.interactable);
+        assert!(lookup["GUN"].weapon.is_some());
+    }
+
+    #[test]
+    fn without_the_marker_column_only_weapons_draw_and_nothing_is_pickable() {
+        let db = crate::assets::db::test_support::database_with(&format!(
+            "{ITEM_BASES} ALTER TABLE items DROP COLUMN is_marker;"
+        ));
+
+        let lookup = build_base_object_lookup(&db, &[]);
+
+        assert_eq!(
+            registered(&lookup.bases),
+            vec![("GUN", false), ("MARKERGUN", false), ("NAMELESSGUN", false)]
+        );
+        let error = lookup.fallbacks.into_result().unwrap_err().to_string();
+        assert!(
+            error.contains("items.is_marker column is missing"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    #[ignore = "reads the converted installation's database (OPENFO4_INSTALL_DIR)"]
+    fn the_installed_database_registers_3424_item_bases_3553_pickable_bases_and_no_marker() {
+        let db = crate::assets::db::test_support::installed_database();
+        let items = db.get_items().unwrap();
+
+        let lookup = build_base_object_lookup(&db, &[]).bases;
+
+        let markers: Vec<&str> = items
+            .iter()
+            .filter(|row| row.is_marker == Some(true))
+            .map(|row| row.form_key.as_str())
+            .collect();
+        assert_eq!(markers.len(), 116);
+        assert!(
+            markers
+                .iter()
+                .all(|form_key| !lookup.contains_key(*form_key))
+        );
+        let non_weapon_item_bases = items
+            .iter()
+            .filter(|row| {
+                item_kind_of(&row.item_type).is_some_and(|kind| kind != ItemKind::Weapon)
+                    && lookup.contains_key(&row.form_key)
+            })
+            .count();
+        assert_eq!(non_weapon_item_bases, 3424);
+        assert_eq!(lookup.values().filter(|info| info.pickable).count(), 3553);
+    }
+
+    #[test]
+    fn marker_item_bases_are_the_placeholder_bases() {
+        let db = crate::assets::db::test_support::database_with(ITEM_BASES);
+
+        let marker_bases = build_base_object_lookup(&db, &[]).marker_bases;
+
+        assert_eq!(
+            marker_bases,
+            HashSet::from(["XMARK".to_owned(), "MARKERGUN".to_owned()])
+        );
+    }
+
+    fn every_installed_reference(db: &DbClient) -> Vec<PlacedObject> {
+        let mut cells = db.get_interior_cells().unwrap();
+        let mut refs = Vec::new();
+        for worldspace in db.get_worldspaces().unwrap() {
+            let Some(form_key) = worldspace.form_key.as_deref() else {
+                continue;
+            };
+            cells.extend(db.get_cells(form_key).unwrap());
+            refs.extend(db.get_worldspace_persistent_objects(form_key).unwrap());
+        }
+        for chunk in cells.chunks(500) {
+            refs.extend(db.get_placed_objects_batched(chunk).unwrap());
+        }
+        refs
+    }
+
+    #[test]
+    #[ignore = "reads the converted installation's database (OPENFO4_INSTALL_DIR)"]
+    fn every_linked_reference_rolls_a_registered_item_or_nothing_from_a_chance_none() {
+        let db = crate::assets::db::test_support::installed_database();
+        let lookup = build_base_object_lookup(&db, &[]);
+        let rows = db.get_leveled_items().unwrap();
+        let chance_none: HashMap<String, u8> = rows
+            .iter()
+            .map(|row| (row.form_key.clone(), row.chance_none))
+            .collect();
+        let lists = LeveledLists::from_rows(rows.clone());
+        let placeholders = Placeholders::new(lookup.marker_bases.clone(), rows);
+        let rolls = RollState::new(0x5EED);
+        let is_item = |key: &str| lookup.bases.contains_key(key);
+        let linked: Vec<PlacedObject> = every_installed_reference(&db)
+            .into_iter()
+            .filter(|obj| obj.leveled_item.is_some() && !obj.initially_hidden)
+            .collect();
+
+        let linked_lists: BTreeSet<&str> = linked
+            .iter()
+            .filter_map(|obj| obj.leveled_item.as_deref())
+            .collect();
+        for list in linked_lists {
+            for seed in 0..ROLLS_PER_LIST {
+                let mut rng = SplitMix64::new(seed);
+                match resolve(&lists, &is_item, list, STARTING_LEVEL, &mut rng) {
+                    Ok(Some(stack)) => assert!(
+                        lookup.bases.contains_key(&stack.base),
+                        "{list} rolled {}, which is not registered",
+                        stack.base
+                    ),
+                    Ok(None) => assert!(
+                        chance_none[list] > 0,
+                        "{list} rolled nothing and has no chance none"
+                    ),
+                    Err(error) => panic!("{list} does not resolve: {error}"),
+                }
+            }
+        }
+
+        let mut resolved = 0;
+        let mut linked_real_items = 0;
+        for obj in &linked {
+            let list = obj.leveled_item.as_deref().unwrap_or_default();
+            if obj
+                .base_object
+                .as_ref()
+                .is_some_and(|base| lookup.bases.contains_key(base))
+            {
+                linked_real_items += 1;
+            }
+            match placeholders.effective(obj, &rolls.next_cell(), &is_item) {
+                Effective::Resolved(stack) => {
+                    assert!(
+                        lookup.bases.contains_key(&stack.base),
+                        "{:?} rolled {} from {list}, which is not registered",
+                        obj.form_key,
+                        stack.base
+                    );
+                    resolved += 1;
+                }
+                Effective::Vacant => assert!(
+                    chance_none[list] > 0,
+                    "{:?} rolled nothing from {list}, which has no chance none",
+                    obj.form_key
+                ),
+                Effective::Own => panic!("{:?} has a link and kept its own base", obj.form_key),
+            }
+        }
+        assert_eq!(
+            linked_real_items, 5,
+            "linked references on a real item base"
+        );
+        assert!(resolved > 0, "no linked reference resolved");
+    }
+
+    fn cell_with_colliders() -> CellResources {
+        CellResources {
+            collider_payload: Some((Arc::new(CellColliderBatch::default()), None)),
+            ..CellResources::default()
+        }
+    }
+
+    #[test]
+    fn a_cell_registers_with_the_items_taken_from_it() {
+        let mut res = cell_with_colliders();
+        Arc::make_mut(&mut res.edits.removed).insert(EntityId(31));
+
+        let Some(SimCommand::AddCellCollidersSkipping { grid, skip, .. }) =
+            cell_registration((4, -5), &mut res)
+        else {
+            panic!("an edited cell registers with its skip set");
+        };
+
+        assert_eq!(grid, (4, -5));
+        assert_eq!(*skip, HashSet::from([EntityId(31)]));
+    }
+
+    #[test]
+    fn a_cell_registers_the_items_dropped_into_it() {
+        let mut res = cell_with_colliders();
+        let dropped = Arc::new(CellColliderBatch::default());
+        res.edits.added.push(AddedObject {
+            entity: EntityId(32),
+            batch: Arc::clone(&dropped),
+            baked: None,
+        });
+
+        let Some(SimCommand::AddCellCollidersSkipping { added, .. }) =
+            cell_registration((0, 0), &mut res)
+        else {
+            panic!("a cell with a dropped item registers it");
+        };
+
+        assert_eq!(added.len(), 1);
+        assert!(Arc::ptr_eq(&added[0].batch, &dropped));
+    }
+
+    #[test]
+    fn a_cell_without_colliders_registers_nothing() {
+        let mut res = CellResources::default();
+        Arc::make_mut(&mut res.edits.removed).insert(EntityId(31));
+
+        assert!(cell_registration((0, 0), &mut res).is_none());
+    }
 
     #[test]
     fn the_bake_cache_is_keyed_by_the_players_layer_table() {
@@ -6725,11 +8322,29 @@ mod tests {
     fn present() -> ((), TerrainCollision) {
         (
             (),
-            TerrainCollision::Present(TerrainColliderSpec {
-                vertices: Vec::new(),
-                indices: Vec::new(),
-            }),
+            TerrainCollision::Present(TerrainColliderSpec::flat(0.0)),
         )
+    }
+
+    #[test]
+    fn the_terrain_collider_takes_the_heights_of_the_rendered_vertices() {
+        let mut blob = 2.0f32.to_le_bytes().to_vec();
+        blob.extend((0..terrain::TERRAIN_VERTS * terrain::TERRAIN_VERTS).map(|i| (i % 7) as u8));
+        let record = Landscape {
+            vertex_height_map: Some(blob),
+            ..landscape()
+        };
+        let cpu = terrain::build_cell_cpu(&record, &HashMap::new()).unwrap();
+
+        let spec = terrain_collider_spec(&cpu);
+
+        assert!(spec.validate().is_ok());
+        assert!(
+            spec.heights
+                .iter()
+                .zip(&cpu.vertices)
+                .all(|(height, vertex)| height.to_bits() == vertex.position[1].to_bits())
+        );
     }
 
     #[test]
@@ -7427,5 +9042,361 @@ mod tests {
     fn placements_demand_without_placements_is_no_demand() {
         let view = DemandView::default();
         assert_eq!(placements_demand(&view, 1.0, std::iter::empty()), NO_DEMAND);
+    }
+
+    struct ReposedModel {
+        root: tempfile::TempDir,
+    }
+
+    impl ReposedModel {
+        const FILE: &'static str = "meshes/x.glb";
+
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("meshes")).unwrap();
+            std::fs::write(
+                root.path().join(Self::FILE),
+                r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[
+                    {"name":"Root","children":[1,3]},
+                    {"name":"CSight","children":[2]},
+                    {"name":"Post","mesh":0},
+                    {"name":"Body","mesh":0}],
+                    "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+                    "buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+                    "bufferViews":[{"buffer":0,"byteLength":36}],
+                    "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                root.path().join("meshes/x.col.json"),
+                r#"{"shapes":[
+                    {"type":"sphere","radius":1.0,"center":[0,0,-4],"node":"Post"},
+                    {"type":"sphere","radius":1.0,"center":[0,0,0],"node":"Body"},
+                    {"type":"sphere","radius":1.0,"center":[1,2,3]}]}"#,
+            )
+            .unwrap();
+            Self { root }
+        }
+
+        fn shapes(&self, path: &str) -> Vec<String> {
+            let root = self.root.path().to_str().unwrap();
+            load_collider_sidecar(root, path, &PlayerCollisionLayers::all_solid())
+                .unwrap()
+                .shapes
+                .iter()
+                .map(|part| format!("{:?}", part.shape))
+                .collect()
+        }
+    }
+
+    fn sight_repose(node: &str) -> Vec<NodeRepose> {
+        vec![NodeRepose {
+            node: node.to_owned(),
+            delta: Mat4::from_translation(Vec3::new(0.0, 0.0, 2.5)),
+        }]
+    }
+
+    #[test]
+    fn a_path_without_reposes_loads_its_sidecar_shapes_as_the_file_has_them() {
+        let model = ReposedModel::new();
+        let root = model.root.path().to_str().unwrap();
+        let direct = load_sidecar_file(
+            &format!("{root}/meshes/x.col.json"),
+            &PlayerCollisionLayers::all_solid(),
+        )
+        .unwrap();
+        let direct: Vec<String> = direct
+            .shapes
+            .iter()
+            .map(|part| format!("{:?}", part.shape))
+            .collect();
+
+        assert_eq!(model.shapes(ReposedModel::FILE), direct);
+    }
+
+    #[test]
+    fn a_reposed_path_moves_the_shapes_under_the_node_and_no_other_shape() {
+        let model = ReposedModel::new();
+        let plain = model.shapes(ReposedModel::FILE);
+
+        let reposed = model.shapes(&variant_path(ReposedModel::FILE, &sight_repose("CSight")));
+
+        assert_eq!(reposed.len(), plain.len());
+        assert_ne!(reposed[0], plain[0]);
+        assert!(reposed[0].contains("-1.5"), "{}", reposed[0]);
+        assert_eq!(reposed[1], plain[1]);
+        assert_eq!(reposed[2], plain[2]);
+    }
+
+    fn node_positions(model: &ReposedModel, reposes: Vec<NodeRepose>) -> Vec<Vec<[f32; 3]>> {
+        let root = model.root.path().to_str().unwrap();
+        let path = variant_path(ReposedModel::FILE, &reposes);
+        let LoadedModel::Static(meshes) =
+            load_posed_model(root, ReposedModel::FILE, &path, reposes, false)
+                .unwrap()
+                .model
+        else {
+            unreachable!("the test model has no skeleton")
+        };
+        meshes
+            .iter()
+            .map(|mesh| mesh.vertices.iter().map(|vertex| vertex.position).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_reposed_model_moves_the_mesh_under_the_node_and_no_other_mesh() {
+        let model = ReposedModel::new();
+        let plain = node_positions(&model, vec![]);
+
+        let reposed = node_positions(&model, sight_repose("CSight"));
+
+        assert_eq!(reposed.len(), plain.len());
+        assert_ne!(reposed[0], plain[0]);
+        assert_eq!(reposed[1], plain[1]);
+    }
+
+    #[test]
+    fn a_repose_of_a_node_the_model_lacks_leaves_mesh_and_shapes_both_where_they_were() {
+        let model = ReposedModel::new();
+        let path = variant_path(ReposedModel::FILE, &sight_repose("CGone"));
+
+        assert_eq!(
+            node_positions(&model, sight_repose("CGone")),
+            node_positions(&model, vec![])
+        );
+        assert_eq!(model.shapes(&path), model.shapes(ReposedModel::FILE));
+    }
+
+    #[test]
+    fn an_unreadable_model_takes_no_repose() {
+        let applied = applied_reposes("no/such/root", "meshes/x.glb", sight_repose("CSight"));
+
+        assert_eq!(applied.reposes, Vec::<NodeRepose>::new());
+        assert_eq!(applied.shape_deltas, HashMap::new());
+    }
+
+    #[test]
+    fn a_reposed_path_has_the_sidecar_path_of_its_file() {
+        let reposed = variant_path(ReposedModel::FILE, &sight_repose("CSight"));
+
+        assert_eq!(
+            ragdoll_sidecar_path("root", &reposed),
+            Some("root/meshes/x.col.json".to_owned())
+        );
+        assert_eq!(
+            ragdoll_sidecar_path("root", &reposed),
+            ragdoll_sidecar_path("root", ReposedModel::FILE)
+        );
+    }
+    #[test]
+    fn a_repose_of_a_node_the_model_lacks_leaves_every_shape_where_it_was() {
+        let model = ReposedModel::new();
+        let plain = model.shapes(ReposedModel::FILE);
+
+        let reposed = model.shapes(&variant_path(ReposedModel::FILE, &sight_repose("CGone")));
+
+        assert_eq!(reposed, plain);
+    }
+
+    /// Where the sights of the placed Hunting Rifle `1D2C50` stand in Bethesda world units, from
+    /// the assembly and the REFR matrix the streamer uses.
+    #[test]
+    #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+    #[allow(
+        clippy::unreadable_literal,
+        clippy::excessive_precision,
+        reason = "the reference poses are copied verbatim from the database"
+    )]
+    fn the_placed_hunting_rifle_shows_its_sights_in_bethesda_world_units() {
+        use crate::assets::db::test_support::installed_database_path;
+        use crate::assets::types::model_repose::adjustments_by_name;
+        use crate::assets::types::weapon_assembly::assemble;
+        use crate::assets::types::weapon_model::read_connect_info;
+        use crate::assets::{AssetRootEnv, resolve_asset_root};
+
+        let db = DbClient::new(&installed_database_path()).unwrap();
+        let root = resolve_asset_root(
+            &AssetRootEnv::from_process(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .unwrap();
+        let weapon = db.get_weapon_model("04F46A:Fallout4.esm").unwrap().unwrap();
+        let mods: HashMap<String, ModRow> = db
+            .get_mod_models(&weapon.default_mods)
+            .unwrap()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| (row.form_key, row.row))
+            .collect();
+        let base_model = weapon.model_path.as_deref().unwrap();
+        let assembly = assemble(
+            base_model,
+            Arc::new(read_connect_info(&root, base_model).unwrap()),
+            &weapon.default_mods,
+            |key| mods.get(key).cloned(),
+            |path| read_connect_info(&root, path).ok().map(Arc::new),
+        );
+
+        let refs = [
+            (
+                "1D2C50:Fallout4.esm",
+                [-94129.5234375, 11610.43359375, 6065.98974609375],
+                [1.9569785594940186, 0.4081871509552002, 4.9825639724731445],
+            ),
+            (
+                "14BFE5:Fallout4.esm",
+                [5494.80712890625, 1102.7833251953125, 7050.7685546875],
+                [-1.5703288316726685, -1.147631049156189, 4.712162971496582],
+            ),
+        ];
+        for (ref_key, position, rotation) in refs {
+            let mut object = PlacedObject::runtime(
+                ref_key.to_owned(),
+                "04F46A:Fallout4.esm".to_owned(),
+                position,
+                0.0,
+                1,
+            );
+            object.rotation_x = rotation[0];
+            object.rotation_y = rotation[1];
+            object.rotation_z = rotation[2];
+            let world = refr_world(&object);
+            let at = |weapon_space: Mat4| {
+                bethesda_space::position_from_engine(
+                    world.transform_point3(weapon_space.transform_point3(Vec3::ZERO)),
+                )
+            };
+            let point = |name: &str| {
+                assembly
+                    .parts()
+                    .find_map(|part| {
+                        part.connect
+                            .parents
+                            .iter()
+                            .find(|point| point.name.eq_ignore_ascii_case(name))
+                            .map(|point| part.part_to_weapon * point.node_world * point.local)
+                    })
+                    .unwrap_or_else(|| panic!("no point {name}"))
+            };
+            let front_sight = assembly
+                .mods
+                .iter()
+                .flat_map(|part| &part.moved_nodes)
+                .find(|node| node.name == "CFrontSight")
+                .unwrap()
+                .node_to_weapon;
+            let (receiver, rear_sight, muzzle) =
+                (Mat4::IDENTITY, point("P-Scope"), point("P-Muzzle"));
+
+            let direction = (at(muzzle) - at(receiver)).normalize();
+            println!("{ref_key} front sight (CFrontSight) {}", at(front_sight));
+            println!("{ref_key} muzzle (P-Muzzle) {}", at(muzzle));
+            println!("{ref_key} rear sight (P-Scope) {}", at(rear_sight));
+            println!("{ref_key} receiver origin {}", at(receiver));
+            println!("{ref_key} barrel direction receiver->muzzle {direction}");
+            assert!((direction.length() - 1.0).abs() < 1e-5);
+
+            for part in assembly
+                .mods
+                .iter()
+                .filter(|part| !part.moved_nodes.is_empty())
+            {
+                let file = crate::assets::types::glb_key::glb_key(&part.model_path);
+                let stem = file.strip_suffix(".glb").unwrap();
+                let Some(sidecar) = crate::sim::collision::load_sidecar_file(
+                    &format!("{}/{stem}.col.json", root.to_str().unwrap()),
+                    &PlayerCollisionLayers::all_solid(),
+                ) else {
+                    continue;
+                };
+                let document = gltf::Gltf::open(root.join(&file)).unwrap().document;
+                let reposes = part.reposes();
+                let deltas = adjustments_by_name(&document, &reposes).unwrap();
+                let moved = crate::sim::collision_repose::repose_shapes(&sidecar.shapes, &deltas);
+                for (plain, moved) in sidecar.shapes.iter().zip(&moved) {
+                    for (label, shape) in [("plain", plain), ("reposed", moved)] {
+                        let crate::sim::collision::ColShape::Convex {
+                            center,
+                            rotation,
+                            vertices,
+                            ..
+                        } = &shape.shape
+                        else {
+                            continue;
+                        };
+                        let corners: Vec<Vec3> = vertices
+                            .iter()
+                            .map(|vertex| {
+                                bethesda_space::position_from_engine(
+                                    world.transform_point3(
+                                        part.part_to_weapon
+                                            .transform_point3(*center + *rotation * *vertex),
+                                    ),
+                                )
+                            })
+                            .collect();
+                        let min = corners.iter().copied().reduce(Vec3::min).unwrap();
+                        let max = corners.iter().copied().reduce(Vec3::max).unwrap();
+                        println!(
+                            "{ref_key} {label} shape of node {:?}: world {min} .. {max}",
+                            shape.node
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The parts of a placed weapon, taken through the streamer's own assembly and loaders, draw
+    /// and collide as the plain files do: a repose never empties a part.
+    #[test]
+    #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+    fn every_part_of_the_placed_hunting_rifle_draws_and_collides_as_its_plain_file_does() {
+        let streamer = real_install::installed_streamer();
+        let shared = &streamer.worker_shared;
+        let info = shared
+            .base_object_lookup
+            .get("04F46A:Fallout4.esm")
+            .expect("the Hunting Rifle is a base object");
+        let weapon = info.weapon.as_ref().expect("the Hunting Rifle is a weapon");
+        let placed = shared
+            .weapons
+            .placed(weapon, &info.model_path, &shared.collision_manifest);
+        assert_eq!(placed.skip, None);
+
+        for part in &placed.parts {
+            let plain_path = file_of(&part.mesh_path);
+            let (posed, plain) = (
+                parse_glb_submeshes(shared, &part.mesh_path),
+                parse_glb_submeshes(shared, plain_path),
+            );
+            let (posed_shapes, plain_shapes) = (
+                load_collision_shapes(shared, &part.mesh_path),
+                load_collision_shapes(shared, plain_path),
+            );
+            println!(
+                "{plain_path}: draw {} collision {} | submeshes {} / {} | shapes {} / {}",
+                part.draw,
+                part.collision.is_some(),
+                posed.len(),
+                plain.len(),
+                posed_shapes.len(),
+                plain_shapes.len()
+            );
+            assert_eq!(posed.len(), plain.len(), "{plain_path}: meshes");
+            assert_eq!(posed.has_content(), plain.has_content(), "{plain_path}");
+            assert_eq!(
+                posed_shapes.len(),
+                plain_shapes.len(),
+                "{plain_path}: shapes"
+            );
+            if part.draw {
+                assert!(posed.has_content(), "{plain_path} draws nothing");
+            }
+            if part.collision.is_some() {
+                assert!(!posed_shapes.is_empty(), "{plain_path} has no collider");
+            }
+        }
     }
 }

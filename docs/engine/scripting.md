@@ -1,0 +1,125 @@
+# Scripting
+
+The game's scripts are Papyrus programs, compiled to `.pex` files. The engine
+runs them as the original does: records and placed references attach scripts,
+the engine tells them what happens, and what they ask for becomes engine
+actions.
+
+## Modules
+
+| Module | Responsibility |
+|---|---|
+| `papyrus/` | Reading and linking `.pex` files, the virtual machine, the native functions and the boundary to the host |
+| `rendering/script_link/` | `ScriptLink`, the seam between the engine and the machine |
+| `assets/script_files.rs` | Reading compiled scripts from `assets/scripts/`, ahead of need |
+| `assets/db/scripts.rs` | The script tables of the database |
+
+`papyrus/` does not depend on engine state. It asks the world through the
+read-only `HostView` and the quest functions of `QuestHost`, and it answers with
+`ScriptEffect`s (`papyrus/effects.rs`). The tests of the machine run against
+fakes of these.
+
+## Machine
+
+`ScriptVm` loads a script by name with its parents on first use and keeps every
+outcome. The `.pex` loader reads format version 3.9. A script runs on a stack
+of its own per event or call. Latent calls (`Utility.Wait`, timers, calls that
+wait for the host) park their stack until the machine or the host completes
+them.
+
+An error ends the stack it happened on and is logged, never raised into the
+frame. Safety limits on call depth, string length and array length end a runaway
+stack the same way.
+
+A native function is bound by the declaring script and function name
+(`papyrus/natives/`). A call of a native the engine does not implement warns
+once, counts the call, and returns the default of the function's return type.
+
+## Frame budget
+
+Everything the engine tells the scripts waits in the link's queue (the
+foreground queue). The update feeds the queue into the machine and runs the
+scripts together within one budget: `fUpdateBudgetMS` from `[Papyrus]` in the
+game INI, 1.2 ms where no INI sets it (`rendering/script_link/budget.rs`).
+Work left over waits for the next frame.
+
+Scripts of persistent references attach in a second, start-up queue that is
+served only while the foreground queue is empty. Work that addresses such a
+reference first moves its attach into the foreground queue, so `OnInit` always
+comes before anything else it hears.
+
+## Data
+
+Scripts are off when the install has no script tables. The script data comes
+from three readers:
+
+- The cell worker reads, with every full-detail cell, the scripts of its
+  references (the base form's and the reference's own), their linked references
+  and the base record types.
+- The start-up thread reads the scripts of the persistent references and of
+  every quest, alias and stage fragment.
+- Both read the compiled scripts ahead: the scripts an attach names, their
+  parents and the scripts their code names, a bounded number of steps deep. The
+  main thread only links and attaches. A script nobody read ahead is read on the
+  frame thread and logged; a read or link that takes long is logged as a warning.
+
+## Lifecycle
+
+Scripts attach the first time their reference is known and stay attached for the
+session. A reference's cell being drawn sends `OnCellAttach` and `OnLoad`;
+leaving sends `OnUnload` and `OnCellDetach`; `OnInit` runs once, at the attach.
+`OnLoad` and `OnUnload` follow whether the reference's 3D is in the world: its
+cell is drawn and it is enabled.
+
+Quest and alias scripts attach when the quest system lists its quests. The new
+game begins once they ran `OnInit`, so the quest conditions that read script
+variables can be answered (`rendering/new_game.rs`).
+
+## Events
+
+| Event | Sent when |
+|---|---|
+| `OnActivate` | The player activates a reference. The scripts of an alias that holds the reference hear it as well. |
+| `OnOpen`, `OnClose` | An activated door or lever finishes its motion. |
+| `OnTriggerEnter`, `OnTriggerLeave` | The player's capsule crosses into or out of a trigger volume of a drawn scripted reference. |
+| `OnAnimationEvent` | A clip of a reference reaches a text key, for scripts that registered for it with `RegisterForAnimationEvent`. |
+| `OnContainerChanged` | The player takes a scripted item. |
+| Quest and alias events | The quest system reports them (`OnQuestInit`, `OnAliasInit`, `OnReset` and the like). A stage that is set runs the fragment functions of its log entries. |
+
+Activation goes through the scripts first. A script that blocks activation
+stops the engine's own action (teleport, clip). A destroyed or disabled
+reference is no target: nothing hears of it and the crosshair shows no prompt.
+Scripts never change what a reference is: a scripted item is still taken and a
+scripted movable static still grabbed. Of scripted references, those whose base
+record is a type the player activates (activators, furniture, doors,
+containers, actors, terminals, flora) are activation targets.
+
+Trigger volumes come from the reference's `XPRM` primitive (`placed_primitives`)
+and from shapes of its model on a collision layer flagged as trigger volume that
+the player sets off. The cell worker builds them in world space.
+A database without the `placed_primitives` table logs a warning naming it when the database opens, and no primitive becomes a
+trigger volume; the volumes of model shapes are unaffected.
+
+## Effects
+
+`ScriptEffect`s become `EngineAction`s in `ScriptLink::tick`:
+
+- Notifications and message boxes become HUD lines; `Debug.Trace` goes to the log.
+- `Enable` and `Disable` hide and show a reference of a drawn cell with its
+  bodies and colliders, children of its enable parent included. The state
+  lasts the session and is applied again when the reference's cell loads.
+- `PlayAnimation` plays the clip of that name on the reference and holds its
+  last pose. `PlayAnimationAndWait` waits for the reference's text key of the
+  given name; it ends with false when the clip or the key is missing, when the
+  reference leaves the world, or after the clip's length plus one second.
+- `Activate` runs the engine's default activation of the target, as the player
+  would.
+
+## Developer tools
+
+The "Scripts" section of the developer menu shows the machine's statistics:
+budget, instances, live stacks, errors by class, the references the link knows,
+and every unbound native with its call count. Everything the machine and the
+link report is logged under the target `openfo4::papyrus`.
+`OPENFO4_AUTO_ACTIVATE` activates references without input, see
+[debugging](debugging.md#scripts).

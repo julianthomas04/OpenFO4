@@ -1,9 +1,9 @@
 //! The button hint bar: its place and backdrop, what each hint says and which key it shows.
 
 use super::{Words, local_origin, translate_key_of, unresolved};
-use crate::rendering::pipboy::hint_bar::{HintBarLayout, MoviePlacement};
-use crate::rendering::pipboy::shapes::{Shade, code_colour};
-use crate::rendering::pipboy::tab::HintKey;
+use crate::rendering::scaleform::hint_bar::HintKey;
+use crate::rendering::scaleform::hint_bar::{HintBarLayout, MoviePlacement};
+use crate::rendering::scaleform::shapes::{Shade, code_colour};
 use crate::ui_layout::values::Scalar;
 use crate::ui_layout::{KeyGroup, LiteralKey, PlacementKey, UiLayout, UiLayoutError};
 
@@ -33,7 +33,7 @@ text_literal!(HINT_TEXTS, "LevelUpMenu.<init>#new BSButtonHintData(0)", 4);
 text_literal!(HINT_KEYS, "LevelUpMenu.<init>#new BSButtonHintData(1)", 4);
 
 pub(crate) static KEYS: KeyGroup = KeyGroup(&[
-    &crate::rendering::pipboy::hint_bar::LAYOUT_KEYS,
+    &crate::rendering::scaleform::hint_bar::LAYOUT_KEYS,
     &HINT_BAR,
     &BACKGROUND_COLOUR,
     &BACKGROUND_ALPHA,
@@ -96,6 +96,9 @@ pub fn load(layout: &UiLayout, words: &Words<'_>) -> Result<HintsLayout, UiLayou
         placement: MoviePlacement {
             origin: local_origin(layout, &HINT_BAR)?.to_pos2(),
             backdrop: backdrop(layout)?,
+            // The chart's bar has no text shadow: measured in `perk_chart_1` and `perk_chart_2` of job
+            // `20261217-2032-world_rifle` (1920x1080: 1.00 right of 25 stems, background below 4).
+            text_shadow: None,
         },
         labels: HintLabels {
             accept: text(0)?,
@@ -128,6 +131,7 @@ mod tests {
         assert_eq!(placement.origin, egui::Pos2::new(111.0, 222.0));
         assert_close(placement.backdrop.grey, f32::from(0x30_u8) / 255.0);
         assert_close(placement.backdrop.alpha, 0.5);
+        assert_eq!(placement.text_shadow, None);
     }
 
     #[test]

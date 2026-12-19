@@ -2,6 +2,14 @@ use winit::window::{CursorGrabMode, Window};
 
 use super::camera::CameraController;
 
+/// Who the mouse belongs to: gameplay while the capture is locked, else the desktop pointer that
+/// the developer UI and the menus use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseOwner {
+    Game,
+    Desktop,
+}
+
 /// Mouse capture: while locked the cursor is hidden and confined to the window
 /// and raw mouse motion steers the camera. Esc toggles it.
 ///
@@ -21,6 +29,14 @@ impl MouseCapture {
 
     pub fn is_locked(self) -> bool {
         self.locked
+    }
+
+    pub fn owner(self) -> MouseOwner {
+        if self.locked {
+            MouseOwner::Game
+        } else {
+            MouseOwner::Desktop
+        }
     }
 
     pub fn toggle(&mut self) {
@@ -104,6 +120,14 @@ mod tests {
         assert_eq!(controller.yaw(), spawn_yaw);
         assert_eq!(controller.forward(), spawn_forward);
         assert!(spawn_forward.abs_diff_eq(direction(30.0, -25.0), 1e-6));
+    }
+
+    #[test]
+    fn the_game_owns_the_mouse_exactly_while_the_capture_is_locked() {
+        let mut capture = MouseCapture::new(false);
+        assert_eq!(capture.owner(), MouseOwner::Game);
+        capture.toggle();
+        assert_eq!(capture.owner(), MouseOwner::Desktop);
     }
 
     #[test]

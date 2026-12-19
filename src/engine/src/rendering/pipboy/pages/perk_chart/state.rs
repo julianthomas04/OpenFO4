@@ -4,12 +4,14 @@
 use egui::{Pos2, Rect, Vec2};
 
 use super::layout::CellLayout;
-use crate::rendering::pipboy::input::WHEEL_DELTA_PER_NOTCH;
+use crate::rendering::pipboy::input::WHEEL_DELTA_PER_LINE;
 use crate::rendering::pipboy::pages::perk_chart_layout::{
     Cell, GridConstants, GridView, can_view_next, can_view_previous, initial_offset, perk_in_cell,
     shown_rank,
 };
-use crate::rendering::pipboy::tab::{HintKey, InputResult, NavInput, PointerButton, ShellRequest};
+use crate::rendering::pipboy::tab::{InputResult, ShellRequest};
+use crate::rendering::scaleform::hint_bar::HintKey;
+use crate::rendering::scaleform::nav_input::{NavInput, PointerButton};
 use crate::sim::pipboy::perks::PerkDefinition;
 use crate::sim::pipboy::{PipBoyAction, PipBoyModel};
 
@@ -253,8 +255,8 @@ impl ChartState {
         let (false, Some(pointer)) = (self.confirming, self.pointer) else {
             return;
         };
-        let notches = scrolled / WHEEL_DELTA_PER_NOTCH;
-        let delta = notches * env.constants.zoom_per_notch();
+        let lines = scrolled / WHEEL_DELTA_PER_LINE;
+        let delta = lines * env.constants.zoom_per_notch();
         if self.view.zoom(env.constants, delta, pointer) {
             self.reselect(env.cells);
         }

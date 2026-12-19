@@ -64,14 +64,14 @@
       "sourcePath": null,
       "sourceReview": "source-rebuild required; source and license present",
       "sourceArchive": {
-        "sha256": "33003a3cb5ce352c587e18b788ecd82442b7995c6964e412dcf9a19fd75b1bc8",
-        "url": "https://codeload.github.com/jindrapetrik/flacomdoc/tar.gz/8ed4fbf1c6e63a65d54ab97842a16b1883971063",
+        "sha256": "88ec4db8e33ce422cd3bb12f50bae0e0f97f660cc42b17c0a032514a1ed48843",
+        "url": "https://codeload.github.com/jindrapetrik/jpexs-fla-convert/tar.gz/8ed4fbf1c6e63a65d54ab97842a16b1883971063",
         "name": "flacomdoc",
-        "file": "flacomdoc-8ed4fbf1c6e63a65d54ab97842a16b1883971063.tar.gz"
+        "file": "jpexs-fla-convert-8ed4fbf1c6e63a65d54ab97842a16b1883971063.tar.gz"
       },
-      "sourceRoot": "flacomdoc-8ed4fbf1c6e63a65d54ab97842a16b1883971063/src",
+      "sourceRoot": "jpexs-fla-convert-8ed4fbf1c6e63a65d54ab97842a16b1883971063/src",
       "licenseExpression": "LGPL-2.1-or-later",
-      "notice": "flacomdoc-8ed4fbf1c6e63a65d54ab97842a16b1883971063/LICENSE.md"
+      "notice": "jpexs-fla-convert-8ed4fbf1c6e63a65d54ab97842a16b1883971063/LICENSE.md"
     },
     {
       "file": "gif.jar",

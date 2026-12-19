@@ -10,7 +10,7 @@
     reason = "outline coordinates are twips divided by 20, equal exactly when they coincide"
 )]
 
-use super::values::{Edge, Line, Shape, ShapePath};
+use super::values::{Edge, Line, Matrix, Shape, ShapePath};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartKind {
@@ -43,6 +43,13 @@ pub enum OutlineError {
 
 /// The widest mitre a right-angled corner needs, as a ratio of the stroke width.
 const RIGHT_ANGLE_MITRE: f32 = std::f32::consts::SQRT_2;
+
+/// The size of one stage pixel in the pixels of a shape placed by `matrix`, which a hairline
+/// stroke measures.
+pub fn stage_pixel(matrix: &Matrix) -> [f32; 2] {
+    let size = |scale: f32| if scale == 0.0 { 1.0 } else { 1.0 / scale.abs() };
+    [size(matrix.a), size(matrix.d)]
+}
 
 /// The boxes of every fill and stroke of `shape`: fills in style order, then strokes in the
 /// order their line styles first appear. `pixel` is the size of one stage pixel in the shape's
@@ -376,6 +383,7 @@ mod tests {
                 .map(|index| crate::ui_layout::values::Fill {
                     kind: "solid".to_owned(),
                     color: Some([index as u8, 0, 0, 255]),
+                    ..Default::default()
                 })
                 .collect(),
             lines,

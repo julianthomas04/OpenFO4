@@ -4,10 +4,10 @@
 use egui::{Color32, Painter, Pos2, Rect, Vec2};
 
 use crate::assets::pipboy_art::FixedArt;
-use crate::rendering::pipboy::paint::fill;
-use crate::rendering::pipboy::scaleform_text::{FieldSpec, PaintedField, TextAutoSize};
-use crate::rendering::pipboy::shapes::{OutlinedShape, Shade, rect_of};
 use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::paint::fill;
+use crate::rendering::scaleform::scaleform_text::{FieldSpec, PaintedField, TextAutoSize};
+use crate::rendering::scaleform::shapes::{OutlinedShape, Shade, rect_of};
 use crate::ui_layout::{
     LiteralKey, PlacementKey, ShapeKey, TextKey, UiLayout, UiLayoutError, key_check_fields,
 };

@@ -2,8 +2,7 @@
 //! of the worn apparel, per damage type, in the order and numbering the game's widgets use.
 
 use crate::assets::pipboy_art::Icon;
-use crate::sim::pipboy::inventory::{ApparelStats, ItemDetails, WeaponStats};
-use crate::sim::pipboy::{DamageType, Inventory};
+use crate::sim::inventory::{ApparelStats, DamageType, Inventory, ItemDetails, WeaponStats};
 
 pub fn damage_icon(kind: DamageType) -> Icon {
     match kind {
@@ -77,7 +76,7 @@ pub struct TypeTotal {
 /// Sums `values` per type and lists the types with a positive total in the game's numbering.
 /// Stand-in for the list the game hands its widgets, which it builds natively.
 fn totals<'a>(
-    values: impl Iterator<Item = &'a crate::sim::pipboy::inventory::DamageValue>,
+    values: impl Iterator<Item = &'a crate::sim::inventory::DamageValue>,
 ) -> Vec<TypeTotal> {
     let mut sums = [0.0_f32; DamageType::ALL.len()];
     for value in values {
@@ -136,7 +135,7 @@ pub fn floored(value: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::pipboy::inventory::{
+    use crate::sim::inventory::{
         DamageValue, InventoryCategory, InventoryItem, ItemId, WeaponStats,
     };
 

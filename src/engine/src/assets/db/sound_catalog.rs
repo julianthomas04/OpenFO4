@@ -163,6 +163,23 @@ struct DescriptorRow {
     sound_files: Option<String>,
 }
 
+/// The form key of the sound descriptor whose editor id is `editor_id`, `None` when there is none.
+pub(crate) fn descriptor_key(conn: &Connection, editor_id: &str) -> anyhow::Result<Option<String>> {
+    let mut statement =
+        conn.prepare("SELECT form_key FROM sound_descriptors WHERE editor_id = ?1")?;
+    let keys = statement
+        .query_map([editor_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    match keys.as_slice() {
+        [] => Ok(None),
+        [key] => Ok(Some(key.clone())),
+        _ => anyhow::bail!(
+            "{} sound descriptors have the editor id {editor_id}",
+            keys.len()
+        ),
+    }
+}
+
 fn load_descriptors(conn: &Connection) -> anyhow::Result<HashMap<String, SoundDescriptor>> {
     let mut children: HashMap<String, Vec<String>> = HashMap::new();
     for (descriptor, child) in collect_rows(
@@ -172,7 +189,7 @@ fn load_descriptors(conn: &Connection) -> anyhow::Result<HashMap<String, SoundDe
     )? {
         children.entry(descriptor).or_default().push(child);
     }
-    let mut conditions = load_conditions(
+    let mut conditions = load_conditions::<String>(
         conn,
         "sound_descriptor_conditions",
         "descriptor",
@@ -462,6 +479,31 @@ mod tests {
         let mut keys: Vec<&str> = catalog.descriptors.keys().map(String::as_str).collect();
         keys.sort_unstable();
         keys
+    }
+
+    #[test]
+    fn a_descriptor_is_found_by_its_editor_id_and_an_unknown_one_is_none() {
+        let conn = connection();
+        conn.execute(
+            "UPDATE sound_descriptors SET editor_id = 'TestMenuFocus' WHERE form_key = ?1",
+            [BASE],
+        )
+        .unwrap();
+
+        assert_eq!(
+            descriptor_key(&conn, "TestMenuFocus").unwrap().as_deref(),
+            Some(BASE)
+        );
+        assert_eq!(descriptor_key(&conn, "TestNoSuchSound").unwrap(), None);
+    }
+
+    #[test]
+    fn an_editor_id_two_descriptors_share_is_an_error() {
+        let conn = connection();
+        conn.execute("UPDATE sound_descriptors SET editor_id = 'TestTwice'", [])
+            .unwrap();
+
+        assert!(descriptor_key(&conn, "TestTwice").is_err());
     }
 
     #[test]

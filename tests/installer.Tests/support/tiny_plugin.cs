@@ -26,7 +26,7 @@ namespace InstallerTests
 
         readonly Fallout4Mod _mod = new(ModKey.FromNameAndExtension(PluginFileName), Fallout4Release.Fallout4);
         readonly Dictionary<string, string> _formKeys = new();
-        readonly List<(FunctionConditionData Data, string ActorValueEditorId)> _pendingRecordParameters = new();
+        readonly List<(FunctionConditionData Data, string RecordEditorId)> _pendingRecordParameters = new();
         readonly Cell _exterior;
         readonly Cell _interior;
         readonly Cell _persistentCell;
@@ -112,6 +112,113 @@ namespace InstallerTests
             return record;
         }
 
+        public Faction AddFaction(string editorId)
+        {
+            var record = _mod.Factions.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Npc AddNpc(string editorId, Action<Npc>? configure = null)
+        {
+            var record = _mod.Npcs.AddNew(editorId);
+            configure?.Invoke(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public MiscItem AddMiscItem(string editorId, string? model, Action<MiscItem>? configure = null)
+        {
+            var record = _mod.MiscItems.AddNew(editorId);
+            if (model != null) record.Model = new Model { File = model };
+            configure?.Invoke(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Armor AddArmor(string editorId, Action<Armor>? configure = null)
+        {
+            var record = _mod.Armors.AddNew(editorId);
+            configure?.Invoke(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Race AddRace(string editorId, Action<Race>? configure = null)
+        {
+            var record = _mod.Races.AddNew(editorId);
+            configure?.Invoke(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public ArmorAddon AddArmorAddon(string editorId, Action<ArmorAddon>? configure = null)
+        {
+            var record = _mod.ArmorAddons.AddNew(editorId);
+            configure?.Invoke(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public MovementType AddMovementType(string editorId)
+        {
+            var record = _mod.MovementTypes.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public TextureSet AddTextureSet(string editorId)
+        {
+            var record = _mod.TextureSets.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Component AddComponent(string editorId)
+        {
+            var record = _mod.Components.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public LeveledNpc AddLeveledNpc(string editorId, Action<LeveledNpc>? configure = null)
+        {
+            var record = _mod.LeveledNpcs.AddNew(editorId);
+            configure?.Invoke(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Container AddContainer(string editorId, Action<Container>? configure = null)
+        {
+            var record = _mod.Containers.AddNew(editorId);
+            configure?.Invoke(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public FormList AddFormList(string editorId)
+        {
+            var record = _mod.FormLists.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Key AddKey(string editorId)
+        {
+            var record = _mod.Keys.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public LeveledItem AddLeveledItem(string editorId, Action<LeveledItem>? configure = null)
+        {
+            var record = _mod.LeveledItems.AddNew(editorId);
+            configure?.Invoke(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         public WeaponModification AddWeaponModification(string editorId, Action<WeaponModification>? configure = null)
         {
             var record = new WeaponModification(_mod) { EditorID = editorId };
@@ -172,14 +279,18 @@ namespace InstallerTests
             return record;
         }
 
+        /// <summary>A perk condition comparing the base value of an actor value with a constant.</summary>
+        public Condition ActorValueCondition(string actorValueEditorId, CompareOperator compare, float value) =>
+            RecordParameterCondition(Condition.Function.GetBaseValue, actorValueEditorId, compare, value);
+
         /// <summary>
-        /// A perk condition comparing the base value of an actor value with a constant. Mutagen writes a generic function
-        /// condition's record parameter from its raw number, which holds the master index, so it is set when the plugin is written.
+        /// A condition whose first parameter names a record. Mutagen writes a generic function condition's record parameter
+        /// from its raw number, which holds the master index, so it is set when the plugin is written.
         /// </summary>
-        public Condition ActorValueCondition(string actorValueEditorId, CompareOperator compare, float value)
+        public Condition RecordParameterCondition(Condition.Function function, string recordEditorId, CompareOperator compare, float value)
         {
-            var data = new FunctionConditionData { Function = Condition.Function.GetBaseValue };
-            _pendingRecordParameters.Add((data, actorValueEditorId));
+            var data = new FunctionConditionData { Function = function };
+            _pendingRecordParameters.Add((data, recordEditorId));
             return new ConditionFloat { CompareOperator = compare, ComparisonValue = value, Data = data };
         }
 
@@ -188,6 +299,13 @@ namespace InstallerTests
             uint ownIndex = (uint)_mod.EnumerateFormLinks().Select(link => link.FormKey.ModKey).Where(modKey => modKey != _mod.ModKey).Distinct().Count();
             foreach (var (data, editorId) in _pendingRecordParameters)
                 data.ParameterOneNumber = (int)((ownIndex << 24) | FormKeyOf(editorId).ID);
+        }
+
+        public EquipType AddEquipType(string editorId)
+        {
+            var record = _mod.EquipTypes.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
         }
 
         public Climate AddClimate(string editorId, Action<Climate>? configure = null)
@@ -251,6 +369,16 @@ namespace InstallerTests
         {
             var record = new PlacedNpc(_mod) { EditorID = editorId };
             record.Base.FormKey = npcBase;
+            configure?.Invoke(record);
+            _exterior.Temporary.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        /// <summary>A trap-kind ref: it names a hazard where an object ref names a base.</summary>
+        public PlacedHazard PlaceHazardInExterior(string editorId, Action<PlacedHazard>? configure = null)
+        {
+            var record = new PlacedHazard(_mod) { EditorID = editorId };
             configure?.Invoke(record);
             _exterior.Temporary.Add(record);
             Register(editorId, record.FormKey);
@@ -401,6 +529,87 @@ namespace InstallerTests
         {
             var record = _mod.Locations.AddNew(editorId);
             configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Quest AddQuest(string editorId, Action<Quest> configure)
+        {
+            var record = _mod.Quests.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Scene AddScene(Quest owner, string editorId, Action<Scene>? configure = null)
+        {
+            var record = new Scene(_mod) { EditorID = editorId };
+            configure?.Invoke(record);
+            owner.Scenes.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public DialogTopic AddDialogTopic(Quest owner, string editorId, Action<DialogTopic>? configure = null)
+        {
+            var record = new DialogTopic(_mod) { EditorID = editorId };
+            configure?.Invoke(record);
+            owner.DialogTopics.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public DialogResponses AddDialogResponses(DialogTopic owner, string editorId)
+        {
+            var record = new DialogResponses(_mod) { EditorID = editorId };
+            owner.Responses.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Package AddPackage(string editorId, Action<Package> configure)
+        {
+            var record = _mod.Packages.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public StoryManagerEventNode AddStoryEventNode(string editorId, Action<StoryManagerEventNode> configure)
+        {
+            var record = _mod.StoryManagerEventNodes.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public StoryManagerBranchNode AddStoryBranchNode(string editorId, Action<StoryManagerBranchNode> configure)
+        {
+            var record = _mod.StoryManagerBranchNodes.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public StoryManagerQuestNode AddStoryQuestNode(string editorId, Action<StoryManagerQuestNode> configure)
+        {
+            var record = _mod.StoryManagerQuestNodes.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Message AddMessage(string editorId, Action<Message> configure)
+        {
+            var record = _mod.Messages.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public LocationReferenceType AddLocationReferenceType(string editorId)
+        {
+            var record = _mod.LocationReferenceTypes.AddNew(editorId);
             Register(editorId, record.FormKey);
             return record;
         }

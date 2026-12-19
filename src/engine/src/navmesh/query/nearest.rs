@@ -1,6 +1,6 @@
 use glam::{Vec2, Vec3};
 
-use crate::navmesh::geometry::{closest_point_on_triangle, point_in_triangle, xz};
+use crate::navmesh::geometry::{INSIDE_EPSILON, closest_point_on_triangle, point_in_triangle, xz};
 use crate::navmesh::{NavRef, NavWorld, QueryFilter, ResidentMesh};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,20 +62,26 @@ fn find_under(
     filter: &QueryFilter,
 ) -> Option<NearestResult> {
     let point = xz(pos);
+    // Triangles accept points up to `INSIDE_EPSILON` outside, so the broad phase must too.
+    let slack = Vec2::splat(INSIDE_EPSILON);
     let (floor, ceiling) = (pos.y - params.below, pos.y + params.above);
     let step_limit = pos.y + params.step_tolerance;
     let mut best_at_or_below: Option<(f32, NavRef)> = None;
     let mut best_above: Option<(f32, NavRef)> = None;
     for resident in world.resident() {
         let bounds = resident.mesh.bounds();
-        let outside_footprint = point.x < bounds.min.x
-            || point.x > bounds.max.x
-            || point.y < bounds.min.z
-            || point.y > bounds.max.z;
+        let outside_footprint = point.x < bounds.min.x - INSIDE_EPSILON
+            || point.x > bounds.max.x + INSIDE_EPSILON
+            || point.y < bounds.min.z - INSIDE_EPSILON
+            || point.y > bounds.max.z + INSIDE_EPSILON;
         if outside_footprint || bounds.min.y > ceiling || bounds.max.y < floor {
             continue;
         }
-        for tri in resident.mesh.grid().candidates(point, point) {
+        for tri in resident
+            .mesh
+            .grid()
+            .candidates(point - slack, point + slack)
+        {
             let Some(height) = surface_height(&resident, tri, point, filter) else {
                 continue;
             };

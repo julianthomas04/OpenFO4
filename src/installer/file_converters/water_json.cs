@@ -15,9 +15,9 @@ namespace AssetConverter
     /// </summary>
     public static class WaterJson
     {
-        public static JsonObject Project(IWaterGetter w)
+        internal static JsonObject Project(IWaterGetter w, ReadFailureTally tally)
         {
-            var o = new Fields("WATR", w.EditorID ?? w.FormKey.ToString());
+            var o = new Fields(tally, "WATR", w.EditorID ?? w.FormKey.ToString());
             o.Set("Name", () => w.Name?.String);
             o.Set("Opacity", () => (JsonNode?)w.Opacity);
             o.Set("Flags", () => FlagNames(w.Flags));
@@ -63,9 +63,9 @@ namespace AssetConverter
             o.Set("SiltLightColor", () => Rgba(w.SiltLightColor));
             o.Set("SiltDarkColor", () => Rgba(w.SiltDarkColor));
             o.Set("ScreenSpaceReflections", () => (JsonNode?)w.ScreenSpaceReflections);
-            o.Set("NoiseLayerOne", () => NoiseLayer(w.NoiseLayerOne));
-            o.Set("NoiseLayerTwo", () => NoiseLayer(w.NoiseLayerTwo));
-            o.Set("NoiseLayerThree", () => NoiseLayer(w.NoiseLayerThree));
+            o.Set("NoiseLayerOne", () => NoiseLayer(w.NoiseLayerOne, tally));
+            o.Set("NoiseLayerTwo", () => NoiseLayer(w.NoiseLayerTwo, tally));
+            o.Set("NoiseLayerThree", () => NoiseLayer(w.NoiseLayerThree, tally));
             o.Set("GNAM", () => Bytes(w.GNAM));
             o.Set("LinearVelocity", () => Vector(w.LinearVelocity));
             o.Set("AngularVelocity", () => Vector(w.AngularVelocity));
@@ -73,9 +73,9 @@ namespace AssetConverter
             return o.Json;
         }
 
-        static JsonObject NoiseLayer(IWaterNoisePropertiesGetter n)
+        static JsonObject NoiseLayer(IWaterNoisePropertiesGetter n, ReadFailureTally tally)
         {
-            var o = new Fields("WATR noise layer", "");
+            var o = new Fields(tally, "WATR noise layer", "");
             o.SetFloat("WindDirection", () => n.WindDirection);
             o.SetFloat("WindSpeed", () => n.WindSpeed);
             o.SetFloat("AmplitudeScale", () => n.AmplitudeScale);
@@ -117,13 +117,13 @@ namespace AssetConverter
         }
 
         /// <summary>Collects projected fields of one record; a read failure is tallied against "<record> <field>".</summary>
-        sealed class Fields(string record, string subject)
+        sealed class Fields(ReadFailureTally tally, string record, string subject)
         {
             public JsonObject Json { get; } = new();
 
             public void Set(string name, Func<JsonNode?> read)
             {
-                JsonNode? value = ReadFailureTally.Shared.Read($"{record} {name}", subject, read, null);
+                JsonNode? value = tally.Read($"{record} {name}", subject, read, null);
                 if (value != null) Json[name] = value;
             }
 
@@ -131,10 +131,10 @@ namespace AssetConverter
             public void SetFloat(string name, Func<float> read)
             {
                 string site = $"{record} {name}";
-                float? value = ReadFailureTally.Shared.Read<float?>(site, subject, () => read(), null);
+                float? value = tally.Read<float?>(site, subject, () => read(), null);
                 if (value is not { } v) return;
                 if (float.IsFinite(v)) Json[name] = v;
-                else ReadFailureTally.Shared.Record(site, new InvalidDataException($"not a finite float ({v})"), subject);
+                else tally.Record(site, new InvalidDataException($"not a finite float ({v})"), subject);
             }
         }
     }

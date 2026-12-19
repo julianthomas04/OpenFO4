@@ -1,21 +1,18 @@
-//! The Pip-Boy screen: a full-screen 2D overlay painted with its own egui context over the paused
-//! world. Reads `sim::pipboy::PipBoySnapshot`, emits `PipBoyAction`s.
+//! The Pip-Boy screen, painted with its own egui context onto the wrist model's screen texture, or
+//! over the window for the perk chart, without a wrist model and when asked for
+//! (`OPENFO4_PIPBOY_OVERLAY`, the screenshot mode). The hint bar always lies over the window.
+//! Reads `sim::pipboy::PipBoySnapshot`, emits `PipBoyAction`s.
 
-pub mod art;
 pub mod bottom_bar;
-pub mod fonts;
 pub mod grid_view;
 pub mod header;
-pub mod hint_bar;
 pub mod input;
 pub mod nav;
 pub mod notice;
 pub mod pages;
-pub mod paint;
 pub mod perk_grid;
-pub mod scaleform_text;
-pub mod scrolling_list;
-pub mod shapes;
+pub mod screen_mapping;
+pub mod screen_texture;
 pub mod stage;
 pub mod summary;
 pub mod tab;
@@ -30,33 +27,43 @@ use std::time::Instant;
 use egui::emath::TSTransform;
 use egui::{Color32, Id, LayerId, Order, Pos2, RawInput, Rect, Vec2};
 use winit::event::WindowEvent;
+use winit::keyboard::KeyCode;
 
-use self::art::ArtCache;
 use self::bottom_bar::{BarInputs, BottomBarLayout};
-use self::fonts::PipBoyFonts;
 use self::grid_view::GridViewHint;
 use self::header::{Chrome, ChromeHit, HeaderLayout};
-use self::hint_bar::HintBarLayout;
 use self::input::{InputTranslator, ShellInput};
 use self::nav::{Nav, Screen, Step};
 use self::notice::{NoticeLine, PERK_CHART_LINE_TOP, SHELL_LINE_TOP};
 use self::pages::Pages;
 use self::perk_grid::{PerkGridError, PerkGridTextures};
+use self::screen_mapping::{ProjectedScreen, ScreenMapping};
+use self::screen_texture::{ScreenTexture, ScreenTextureError};
 use self::stage::{StageFit, Stages};
-use self::tab::{HintKey, InputResult, NavInput, ShellRequest, Tab, TabContext};
+use self::tab::{InputResult, ShellRequest, Tab, TabContext};
 use self::world_map_texture::{WorldMapImage, WorldMapTextureError};
 use crate::assets::layout;
 use crate::assets::pipboy_art::{ArtLibrary, ArtManifestError};
 use crate::rendering::egui_pass::{EguiPass, EguiTarget};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
+use crate::rendering::hud::DisplayView;
+use crate::rendering::scaleform::art::ArtCache;
+use crate::rendering::scaleform::fonts::PipBoyFonts;
+use crate::rendering::scaleform::hint_bar::{self, ButtonHint, HintBarLayout, HintKey, ScreenFit};
+use crate::rendering::scaleform::nav_input::NavInput;
+use crate::rendering::skinning::materials::CharacterGpuContext;
+use crate::rendering::texture_streaming::residency::TextureResidency;
 use crate::rendering::ui_colour::{UiColourSet, UiColours};
-use crate::sim::pipboy::{PipBoyAction, PipBoyActionError, PipBoySnapshot};
+use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyAction, PipBoyActionError, PipBoySnapshot};
 use crate::ui_layout::set_text::SetTextKeys;
 use crate::ui_layout::{KeyGroup, TranslateKey, UiLayout, UiLayoutError};
 
 const OPEN_ENV: &str = "OPENFO4_PIPBOY_OPEN";
 const SELECT_ENV: &str = "OPENFO4_PIPBOY_SELECT";
+const MARKER_DISCOVERY_ENV: &str = "OPENFO4_MAP_MARKERS";
+const PLAYER_MARKER_ENV: &str = "OPENFO4_PLAYER_MARKER";
+const OVERLAY_ENV: &str = "OPENFO4_PIPBOY_OVERLAY";
 const LAYER_NAME: &str = "pipboy";
 const HINT_LAYER_NAME: &str = "pipboy-hints";
 
@@ -78,6 +85,59 @@ impl PipBoyEnv {
             .transpose()
             .map_err(|error| anyhow::anyhow!("{SELECT_ENV}: not a row number ({error})"))?;
         Ok(Self { open, select_row })
+    }
+}
+
+/// Which map markers are known at the start: `OPENFO4_MAP_MARKERS=all` (the default) or
+/// `authored`, the markers the data authors as visible.
+pub fn marker_discovery_from_env() -> anyhow::Result<MarkerDiscoveryStart> {
+    crate::utils::optional_env_var(MARKER_DISCOVERY_ENV)
+        .map_or(Ok(MarkerDiscoveryStart::default()), |text| {
+            parse_marker_discovery(&text)
+        })
+}
+
+fn parse_marker_discovery(text: &str) -> anyhow::Result<MarkerDiscoveryStart> {
+    MarkerDiscoveryStart::parse(text).ok_or_else(|| {
+        anyhow::anyhow!("{MARKER_DISCOVERY_ENV}: '{text}' is neither 'all' nor 'authored'")
+    })
+}
+
+/// Where the player-set map marker starts: `OPENFO4_PLAYER_MARKER=x,y`, Bethesda world units in the
+/// starting exterior worldspace; unset places none. The marker is placed once the player has
+/// spawned, through the action the map places one with, so the map and the compass show it. Like
+/// the map's placement it takes the player's height, so there is no z to give.
+pub fn player_marker_from_env() -> anyhow::Result<Option<(f32, f32)>> {
+    crate::utils::optional_env_var(PLAYER_MARKER_ENV)
+        .map(|text| parse_player_marker(&text))
+        .transpose()
+}
+
+fn parse_player_marker(text: &str) -> anyhow::Result<(f32, f32)> {
+    let invalid = || anyhow::anyhow!("{PLAYER_MARKER_ENV}: '{text}' is not 'x,y' in game units");
+    let (x, y) = text.split_once(',').ok_or_else(invalid)?;
+    let parse = |part: &str| {
+        part.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or_else(invalid)
+    };
+    Ok((parse(x)?, parse(y)?))
+}
+
+/// Whether `OPENFO4_PIPBOY_OVERLAY` asks for the shell over the window instead of on the wrist.
+fn overlay_from_env() -> anyhow::Result<bool> {
+    crate::utils::optional_env_var(OVERLAY_ENV)
+        .map_or(Ok(false), |text| parse_switch(&text))
+        .map_err(|error| anyhow::anyhow!("{OVERLAY_ENV}: {error}"))
+}
+
+fn parse_switch(text: &str) -> anyhow::Result<bool> {
+    match text.trim() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        other => Err(anyhow::anyhow!("'{other}' is not 1, 0, true or false")),
     }
 }
 
@@ -127,12 +187,85 @@ macro_rules! tab_context {
 pub struct PaintedFrame {
     pub output: egui::FullOutput,
     pub fit: StageFit,
+    /// The stage was laid out on the wrist screen's texture rather than the window.
+    pub on_wrist: bool,
+    /// The screen-space hint bar; `None` when no hint shows.
+    pub hints: Option<HintFrame>,
+}
+
+/// The hint bar's frame, painted with a context of its own so it stays on the window while the
+/// stage is on the wrist.
+pub struct HintFrame {
+    pub output: egui::FullOutput,
+    pub pixels_per_point: f32,
+}
+
+/// The shell's drawn extent on its stage, from the `PipboyMenu` layout: across, the header's borders
+/// and the bottom bar's boxes (38.1 to 837.8); down, the capitals of the page titles (36 px bold
+/// at y 15) to the bottom of the bottom bar's boxes (675). The same on every shell page.
+const SHELL_CONTENT: Rect = Rect {
+    min: Pos2::new(38.1, 25.0),
+    max: Pos2::new(837.8, 675.0),
+};
+
+/// Fractions of the glass between its edges and the shell's drawn extent.
+struct Margins {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+/// The original's margins, measured on its screenshots (1920 x 1080, STAT > STATUS, the Pip-Boy
+/// raised): the shell sits centred in the glass. Measured, not read from the game's data.
+const GLASS_MARGINS: Margins = Margins {
+    left: 0.056,
+    right: 0.056,
+    top: 0.048,
+    bottom: 0.044,
+};
+
+/// The wrist model's screen as this frame shows it.
+#[derive(Clone, Debug)]
+pub struct WristScreen {
+    pub texture_px: Vec2,
+    pub projected: ProjectedScreen,
+}
+
+impl WristScreen {
+    /// Where the shell's drawn extent belongs, in texture pixels: the part of the texture in sight
+    /// on the model, less the original's margins.
+    fn content_px(&self) -> Rect {
+        let glass = self.projected.glass();
+        let content = Rect::from_min_max(
+            glass.min + glass.size() * Vec2::new(GLASS_MARGINS.left, GLASS_MARGINS.top),
+            glass.max - glass.size() * Vec2::new(GLASS_MARGINS.right, GLASS_MARGINS.bottom),
+        );
+        Rect::from_min_max(
+            (content.min.to_vec2() * self.texture_px).to_pos2(),
+            (content.max.to_vec2() * self.texture_px).to_pos2(),
+        )
+    }
+
+    fn mapping(&self, texture_fit: StageFit) -> ScreenMapping<'_> {
+        ScreenMapping {
+            projected: &self.projected,
+            texture_fit,
+            texture_px: self.texture_px,
+        }
+    }
 }
 
 /// Everything about the Pip-Boy that needs no GPU: navigation, pages, input, painting into an
 /// egui context.
 pub struct PipBoyScreen {
     ctx: egui::Context,
+    /// The hint bar's context.
+    hint_ctx: egui::Context,
+    /// The hints the shell asked for this frame, painted after it.
+    hints: Vec<ButtonHint>,
+    /// Where the wrist screen is; `None` shows the stage over the window.
+    wrist: Option<WristScreen>,
     /// Full white in the Pip-Boy colour: the pages, header, bottom bar and message line.
     tint: Color32,
     /// Full white in the HUD colour: the perk chart and the screen-space hint bar.
@@ -154,7 +287,8 @@ pub struct PipBoyScreen {
     actions: Vec<PipBoyAction>,
     requests: Vec<ShellRequest>,
     notice: NoticeLine,
-    shown_rejection: Option<PipBoyActionError>,
+    /// `PipBoyModel::rejection_count` as of the last rejection shown.
+    shown_rejection_count: u64,
     pointer_sync_pending: bool,
     window_px: Vec2,
     seconds_open: f64,
@@ -168,12 +302,18 @@ impl PipBoyScreen {
         colours: &UiColours,
         safe_zone: SafeZone,
     ) -> Result<Self, UiLayoutError> {
+        let definitions = fonts.definitions();
         let ctx = egui::Context::default();
-        ctx.set_fonts(fonts.definitions());
+        ctx.set_fonts(definitions.clone());
+        let hint_ctx = egui::Context::default();
+        hint_ctx.set_fonts(definitions);
         let stages = Stages::resolve(&layout)?;
         let pages = Pages::new(&layout)?;
         Ok(Self {
             ctx,
+            hint_ctx,
+            hints: Vec::new(),
+            wrist: None,
             tint: colours.tint_for(UiColourSet::Pipboy).srgb_color32(),
             hud_tint: colours.tint_for(UiColourSet::Hud).srgb_color32(),
             nav: Nav::default(),
@@ -193,7 +333,7 @@ impl PipBoyScreen {
             actions: Vec::new(),
             requests: Vec::new(),
             notice: NoticeLine::default(),
-            shown_rejection: None,
+            shown_rejection_count: 0,
             pointer_sync_pending: false,
             window_px: stages.shell(),
             seconds_open: 0.0,
@@ -204,13 +344,38 @@ impl PipBoyScreen {
         &self.nav
     }
 
+    /// The stage's fit onto the wrist screen's texture or onto the window.
     pub fn fit(&self) -> StageFit {
         let (stage, window_fraction) = self.stages.of(self.nav.screen());
-        StageFit::new(stage, self.window_px, window_fraction)
+        match self.wrist_of_screen() {
+            Some(wrist) => StageFit::content_within(SHELL_CONTENT, wrist.content_px()),
+            None => StageFit::new(stage, self.window_px, window_fraction),
+        }
     }
 
     pub fn set_window_size(&mut self, window_px: Vec2) {
         self.window_px = window_px;
+    }
+
+    /// Shows the shell on the wrist screen from now on, or over the window with `None`.
+    pub fn set_wrist_screen(&mut self, wrist: Option<WristScreen>) {
+        self.wrist = wrist;
+    }
+
+    /// The wrist screen while the current screen shows on it; the perk chart fills the window.
+    fn wrist_of_screen(&self) -> Option<&WristScreen> {
+        self.wrist
+            .as_ref()
+            .filter(|_| matches!(self.nav.screen(), Screen::Shell(_)))
+    }
+
+    /// The pointer in stage pixels, while the cursor is on the stage.
+    fn pointer(&self) -> Option<Pos2> {
+        let fit = self.fit();
+        match self.wrist_of_screen() {
+            Some(wrist) => self.input.pointer(&wrist.mapping(fit)),
+            None => self.input.pointer(&fit),
+        }
     }
 
     /// Shows `screen`, optionally with list row `select_row` selected on it.
@@ -261,11 +426,25 @@ impl PipBoyScreen {
         event: &WindowEvent,
         snapshot: &PipBoySnapshot<'_>,
     ) -> bool {
-        let translated = self.input.translate(event, self.fit());
+        let fit = self.fit();
+        let wrist = self
+            .wrist
+            .as_ref()
+            .filter(|_| matches!(self.nav.screen(), Screen::Shell(_)));
+        let translated = match wrist {
+            Some(wrist) => self.input.translate(event, &wrist.mapping(fit)),
+            None => self.input.translate(event, &fit),
+        };
         for input in translated.inputs {
             self.dispatch(input, snapshot);
         }
         translated.consumed
+    }
+
+    pub fn handle_key(&mut self, code: KeyCode, pressed: bool, snapshot: &PipBoySnapshot<'_>) {
+        if let Some(input) = input::translate_key(code, pressed, false) {
+            self.dispatch(input, snapshot);
+        }
     }
 
     fn active_tab_is_modal(&mut self) -> bool {
@@ -411,46 +590,79 @@ impl PipBoyScreen {
         let screen = self.nav.screen();
         let fit = self.fit();
         if std::mem::take(&mut self.pointer_sync_pending)
-            && let Some(pointer) = self.input.pointer(fit)
+            && let Some(pointer) = self.pointer()
         {
             self.dispatch_nav(NavInput::PointerMoved(pointer), false, snapshot);
         }
+        let canvas_px = self
+            .wrist_of_screen()
+            .map_or(window_px, |wrist| wrist.texture_px);
         self.art.set_scale(fit.scale);
         self.ctx.set_pixels_per_point(fit.scale);
         self.ctx
             .set_transform_layer(layer(), TSTransform::from_translation(fit.origin_points()));
         let raw_input = RawInput {
-            screen_rect: Some(fit.screen_rect_points(window_px)),
+            screen_rect: Some(fit.screen_rect_points(canvas_px)),
             ..RawInput::default()
         };
+        self.hints.clear();
         let ctx = self.ctx.clone();
         let output = ctx.run_ui(raw_input, |_ui| {
             self.draw(&ctx, screen, snapshot);
         });
-        PaintedFrame { output, fit }
-    }
-
-    /// Puts a rejection the sim reports onto the message line once per change.
-    fn show_new_rejection(&mut self, snapshot: &PipBoySnapshot<'_>) {
-        let current = &snapshot.model.last_rejection;
-        if *current != self.shown_rejection {
-            if let Some(error) = current {
-                self.show_rejection_text(error);
-            }
-            self.shown_rejection.clone_from(current);
+        PaintedFrame {
+            output,
+            fit,
+            on_wrist: self.wrist_of_screen().is_some(),
+            hints: self.paint_hint_frame(),
         }
     }
 
-    /// Shows the game's own refusal text for `error`; a rejection the game has no text for only
-    /// reaches the log.
-    fn show_rejection_text(&mut self, error: &PipBoyActionError) {
-        let Some(key) = error.translation_key() else {
-            tracing::warn!("Pip-Boy action rejected: {error}");
-            return;
+    /// Paints the hints the shell asked for into the hint bar's context, which rasterises at the
+    /// density the bar is shown at.
+    fn paint_hint_frame(&mut self) -> Option<HintFrame> {
+        if self.hints.is_empty() {
+            return None;
+        }
+        let hints = std::mem::take(&mut self.hints);
+        let fit = self.hint_bar.fit(self.window_px);
+        self.hint_ctx.set_pixels_per_point(fit.pixels_per_point);
+        let raw_input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, fit.visible.size())),
+            ..RawInput::default()
         };
-        match self.layout.get(&TranslateKey::text(key)) {
-            Ok(text) => self.notice.show(text, self.seconds_open),
-            Err(error) => tracing::error!("Pip-Boy refusal text '{key}': {error}"),
+        let ctx = self.hint_ctx.clone();
+        let output = ctx.run_ui(raw_input, |_ui| self.paint_hints(&ctx, &fit, &hints));
+        Some(HintFrame {
+            output,
+            pixels_per_point: fit.pixels_per_point,
+        })
+    }
+
+    /// Puts a rejection the sim reports onto the message line once per rejection, so a repeated
+    /// identical refusal shows its text again.
+    fn show_new_rejection(&mut self, snapshot: &PipBoySnapshot<'_>) {
+        let count = snapshot.model.rejection_count;
+        if count == self.shown_rejection_count {
+            return;
+        }
+        self.shown_rejection_count = count;
+        if let Some(error) = &snapshot.model.last_rejection {
+            self.show_rejection_text(error);
+        }
+    }
+
+    /// Shows the game's own refusal text for `error` by its translation. A refusal that has a game
+    /// setting is shown by the HUD message list, not here; a rejection the game has no text for
+    /// only reaches the log.
+    fn show_rejection_text(&mut self, error: &PipBoyActionError) {
+        if let Some(key) = error.translation_key() {
+            match self.layout.get(&TranslateKey::text(key)) {
+                Ok(text) => self.notice.show(text, self.seconds_open),
+                Err(error) => tracing::error!("Pip-Boy refusal text '{key}': {error}"),
+            }
+        } else if error.refusal_setting().is_none() {
+            tracing::warn!("Pip-Boy action rejected: {error}");
         }
     }
 
@@ -479,22 +691,20 @@ impl PipBoyScreen {
                     let points = snapshot.model.character.progression.unspent_perk_points;
                     hints.push(self.grid_view.hint(points));
                 }
-                self.paint_hints(ctx, &hints);
+                self.hints = hints;
             }
         }
         self.apply_requests();
     }
 
     /// Paints `hints` in the screen-space hint bar, over everything else.
-    fn paint_hints(&self, ctx: &egui::Context, hints: &[tab::ButtonHint]) {
-        let screen_points = self.window_px / ctx.pixels_per_point();
-        let fit = self.hint_bar.fit(screen_points);
+    fn paint_hints(&self, ctx: &egui::Context, fit: &ScreenFit, hints: &[ButtonHint]) {
         ctx.set_transform_layer(hint_layer(), fit.transform);
         let painter = ctx.layer_painter(hint_layer()).with_clip_rect(fit.visible);
         self.hint_bar.paint(
             &painter,
             &self.layout,
-            &fit,
+            fit,
             self.safe_zone,
             self.hud_tint,
             hints,
@@ -503,12 +713,70 @@ impl PipBoyScreen {
     }
 }
 
-/// The Pip-Boy as the frame loop sees it: the CPU screen plus its own egui renderer.
+/// The texture uploads of the parts of a frame drawn over the window, taken out to be applied at
+/// once: those parts may never be drawn (no interface shown that frame), and an upload must neither
+/// be lost nor dropped unapplied.
+struct WindowUploads {
+    stage: Option<egui::TexturesDelta>,
+    hints: Option<egui::TexturesDelta>,
+}
+
+fn take_window_uploads(frame: &mut PaintedFrame) -> WindowUploads {
+    WindowUploads {
+        stage: (!frame.on_wrist).then(|| std::mem::take(&mut frame.output.textures_delta)),
+        hints: frame
+            .hints
+            .as_mut()
+            .map(|hints| std::mem::take(&mut hints.output.textures_delta)),
+    }
+}
+
+/// What is left to draw over the window of a painted frame.
+struct WindowFrame {
+    stage: Option<(egui::FullOutput, f32)>,
+    hints: Option<HintFrame>,
+}
+
+impl WindowFrame {
+    /// Draws nothing over the window, as while the closed Pip-Boy lowers.
+    fn hide_shapes(&mut self) {
+        if let Some((output, _)) = &mut self.stage {
+            output.shapes.clear();
+        }
+        if let Some(hints) = &mut self.hints {
+            hints.output.shapes.clear();
+        }
+    }
+}
+
+/// The Pip-Boy as the frame loop sees it: the CPU screen, the wrist screen's texture and an egui
+/// renderer for each of its two contexts.
 pub struct PipBoy {
     screen: PipBoyScreen,
     pass: EguiPass,
+    hint_pass: EguiPass,
+    screen_texture: ScreenTexture,
+    /// The shell shows over the window even with a wrist model.
+    overlay_only: bool,
+    /// The texture holds more than the bare glass (a painted frame, or nothing yet), to be cleared
+    /// once the Pip-Boy is down.
+    screen_lit: bool,
+    /// The model's open flag as of the last `sync_open`.
+    open: bool,
+    window_frame: Option<WindowFrame>,
     asset_root: String,
     opened_at: Option<Instant>,
+}
+
+/// The renderer of the stage and the wrist screen it draws into when the Pip-Boy is on the wrist.
+fn stage_pass_and_wrist_screen(
+    device: &wgpu::Device,
+    surface_format: wgpu::TextureFormat,
+) -> (EguiPass, ScreenTexture) {
+    let pass = EguiPass::in_display_space(device, surface_format);
+    // The wrist and the window share the display-space pass, so both blend on encoded values.
+    let screen_texture = ScreenTexture::new(device, pass.target_format());
+    (pass, screen_texture)
 }
 
 impl PipBoy {
@@ -522,12 +790,51 @@ impl PipBoy {
         safe_zone: SafeZone,
     ) -> anyhow::Result<Self> {
         let fonts = PipBoyFonts::load(Path::new(&layout::fonts_dir(asset_root)))?;
+        let (pass, screen_texture) = stage_pass_and_wrist_screen(device, surface_format);
         Ok(Self {
             screen: PipBoyScreen::new(fonts, art_library, layout, colours, safe_zone)?,
-            pass: EguiPass::new(device, surface_format),
+            pass,
+            hint_pass: EguiPass::in_display_space(device, surface_format),
+            screen_texture,
+            overlay_only: overlay_from_env()?,
+            screen_lit: true,
+            open: false,
+            window_frame: None,
             asset_root: asset_root.to_owned(),
             opened_at: None,
         })
+    }
+
+    /// Shows the shell over the window from now on, also with a wrist model (the screenshot
+    /// mode photographs the window).
+    pub fn force_overlay(&mut self) {
+        self.overlay_only = true;
+    }
+
+    /// Puts the screen texture into the bindless array and returns the id of the material the
+    /// wrist model's screen draws with; run once at startup.
+    pub fn register_screen_material(
+        &mut self,
+        gpu: &mut CharacterGpuContext,
+    ) -> Result<u32, ScreenTextureError> {
+        self.screen_texture.register_material(gpu)
+    }
+
+    /// Keeps the screen material's own textures loading; call every frame.
+    pub fn note_texture_demand(&self, residency: &mut TextureResidency) {
+        self.screen_texture.note_texture_demand(residency);
+    }
+
+    /// Where the wrist model's screen is in the window this frame; `None` without a shown wrist
+    /// model, which puts the shell over the window.
+    pub fn set_wrist_screen(&mut self, projected: Option<ProjectedScreen>) {
+        let wrist = projected
+            .filter(|_| !self.overlay_only)
+            .map(|projected| WristScreen {
+                texture_px: self.screen_texture.size_px(),
+                projected,
+            });
+        self.screen.set_wrist_screen(wrist);
     }
 
     pub fn screen_mut(&mut self) -> &mut PipBoyScreen {
@@ -557,34 +864,29 @@ impl PipBoy {
         self.screen.art_library.require_marker_clips(marker_types)
     }
 
-    /// Loads the perk chart's poster textures and installs the overlay's multiply pipeline; run
-    /// once at startup.
+    /// Loads the perk chart's poster textures and installs the overlay's multiply pipeline, which
+    /// renders in the format the pass draws in; run once at startup.
     pub fn load_perk_grid(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        surface_format: wgpu::TextureFormat,
     ) -> Result<(), PerkGridError> {
-        let textures = perk_grid::load(
-            device,
-            queue,
-            &mut self.pass,
-            &self.asset_root,
-            surface_format,
-        )?;
+        let textures = perk_grid::load(device, queue, &mut self.pass, &self.asset_root)?;
         self.screen.set_perk_grid(textures);
         Ok(())
     }
 
-    /// Follows the model's open flag: starts the animation clock and clears stale input state on
-    /// opening.
-    pub fn sync_open(&mut self, open: bool) {
+    /// Follows the model's open flag and whether the Pip-Boy is still shown (open, or on its way
+    /// down): opening starts the clock and clears stale input state; the clock stops only once
+    /// the Pip-Boy is down, so the shell keeps its time while the arm lowers it.
+    pub fn sync_open(&mut self, open: bool, shown: bool) {
+        self.open = open;
         match (open, self.opened_at) {
             (true, None) => {
                 self.opened_at = Some(Instant::now());
                 self.screen.reset_session();
             }
-            (false, Some(_)) => self.opened_at = None,
+            (false, Some(_)) if !shown => self.opened_at = None,
             _ => {}
         }
     }
@@ -595,6 +897,18 @@ impl PipBoy {
         snapshot: &PipBoySnapshot<'_>,
     ) -> bool {
         self.screen.handle_window_event(event, snapshot)
+    }
+
+    /// A key the Pip-Boy takes as if its window event had arrived: the replay of recorded input
+    /// has the key code without the event.
+    pub fn handle_key(&mut self, code: KeyCode, pressed: bool, snapshot: &PipBoySnapshot<'_>) {
+        self.screen.handle_key(code, pressed, snapshot);
+    }
+
+    /// The Pip-Boy key was released with the menu open: offers it to the tab as its cancel key,
+    /// and closes the menu when the tab ignores it.
+    pub fn request_close(&mut self, snapshot: &PipBoySnapshot<'_>) {
+        self.screen.dispatch(ShellInput::Close, snapshot);
     }
 
     /// Lets the Pip-Boy track window events it does not own while closed (the cursor).
@@ -611,12 +925,13 @@ impl PipBoy {
             .set_window_size(Vec2::new(width as f32, height as f32));
     }
 
-    pub fn render(
+    /// Paints this frame. A stage on the wrist is drawn into the screen texture at once, so call
+    /// it before the world is drawn; the rest waits for [`render_window`](Self::render_window).
+    pub fn paint(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
         size_in_pixels: [u32; 2],
         profiler: &GpuProfiler,
         snapshot: &PipBoySnapshot<'_>,
@@ -625,23 +940,123 @@ impl PipBoy {
             .opened_at
             .map_or(0.0, |opened| opened.elapsed().as_secs_f64());
         let window_px = Vec2::new(size_in_pixels[0] as f32, size_in_pixels[1] as f32);
-        let frame = self.screen.paint_frame(window_px, snapshot, seconds_open);
-        let target = EguiTarget {
-            label: "Pip-Boy Pass",
-            view,
-            size_in_pixels,
-            pixels_per_point: frame.fit.scale,
-            profiled_as: GpuPass::Hud,
+        let mut frame = self.screen.paint_frame(window_px, snapshot, seconds_open);
+        let uploads = take_window_uploads(&mut frame);
+        if let Some(mut stage) = uploads.stage {
+            self.pass.apply_textures(device, queue, &mut stage);
+        }
+        if let Some(mut hints) = uploads.hints {
+            self.hint_pass.apply_textures(device, queue, &mut hints);
+        }
+        let stage = if frame.on_wrist {
+            let target = EguiTarget {
+                label: "Pip-Boy Screen Pass",
+                view: self.screen_texture.render_view(),
+                size_in_pixels: self.screen_texture.size(),
+                pixels_per_point: frame.fit.scale,
+                profiled_as: GpuPass::Hud,
+                clear: Some(self.screen_texture.clear_color()),
+            };
+            self.pass.draw(
+                device,
+                queue,
+                encoder,
+                profiler,
+                &target,
+                &self.screen.ctx,
+                frame.output,
+            );
+            self.screen_lit = true;
+            None
+        } else {
+            Some((frame.output, frame.fit.scale))
         };
-        self.pass.draw(
-            device,
-            queue,
-            encoder,
-            profiler,
-            &target,
-            &self.screen.ctx,
-            frame.output,
-        );
+        let mut window_frame = WindowFrame {
+            stage,
+            hints: frame.hints,
+        };
+        if !self.open {
+            window_frame.hide_shapes();
+        }
+        self.window_frame = Some(window_frame);
+    }
+
+    /// Clears the interface off the wrist screen once nothing paints it any more (the Pip-Boy is
+    /// down), leaving the glass and its own emission.
+    pub fn darken_screen(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if !std::mem::take(&mut self.screen_lit) {
+            return;
+        }
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Pip-Boy Screen Clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: self.screen_texture.render_view(),
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(self.screen_texture.clear_color()),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+    }
+
+    /// Draws over the window what the last [`paint`](Self::paint) left for it: the stage unless it
+    /// went to the wrist, and the hint bar.
+    pub fn render_window(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: DisplayView<'_>,
+        size_in_pixels: [u32; 2],
+        profiler: &GpuProfiler,
+    ) {
+        let Some(frame) = self.window_frame.take() else {
+            return;
+        };
+        if let Some((output, pixels_per_point)) = frame.stage {
+            let target = EguiTarget {
+                label: "Pip-Boy Pass",
+                view: view.0,
+                size_in_pixels,
+                pixels_per_point,
+                profiled_as: GpuPass::Hud,
+                clear: None,
+            };
+            self.pass.draw(
+                device,
+                queue,
+                encoder,
+                profiler,
+                &target,
+                &self.screen.ctx,
+                output,
+            );
+        }
+        if let Some(hints) = frame.hints {
+            let target = EguiTarget {
+                label: "Pip-Boy Hint Pass",
+                view: view.0,
+                size_in_pixels,
+                pixels_per_point: hints.pixels_per_point,
+                profiled_as: GpuPass::Hud,
+                clear: None,
+            };
+            self.hint_pass.draw(
+                device,
+                queue,
+                encoder,
+                profiler,
+                &target,
+                &self.screen.hint_ctx,
+                hints.output,
+            );
+        }
     }
 }
 

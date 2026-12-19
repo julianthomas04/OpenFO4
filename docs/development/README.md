@@ -10,7 +10,7 @@ Quick start: `pwsh ci.ps1` runs everything CI runs, in the same order, and never
 |---|---|---|
 | Rust | stable, with `rustfmt` and `clippy` | `src/engine/rust-toolchain.toml` |
 | .NET SDK | 8.0.400 or newer feature band | `global.json` |
-| ReportGenerator | 5.5.11 (dotnet local tool) | `.config/dotnet-tools.json`, restored by `dotnet tool restore` |
+| ReportGenerator | 5.6.3 (dotnet local tool) | `.config/dotnet-tools.json`, restored by `dotnet tool restore` |
 | cargo-llvm-cov | latest (needs `rustup component add llvm-tools-preview`) | `cargo install cargo-llvm-cov --locked` |
 | cargo-deny, cargo-machete | latest | `cargo install cargo-deny cargo-machete --locked` |
 | naga-cli | the `naga` version in `src/engine/Cargo.lock`, printed by `pwsh tools/naga_version.ps1` | `cargo install naga-cli --version <that version> --locked` |
@@ -26,6 +26,8 @@ cargo build            # dev profile, optimized with debuginfo
 ```
 
 The engine finds its install (the folder holding `assets` and `cache`) through `OPENFO4_INSTALL_DIR`, else next to the executable; see [../install-contract.md](../install-contract.md) for the install layout. A development build in `target` has no install beside it, so set `OPENFO4_INSTALL_DIR` to your converted install before `cargo run` and before the real-install tests (`-- --ignored`). Release builds use fat LTO and are slow; do not build them casually.
+
+The installer bakes the physics cache; to run the bake by hand against `OPENFO4_INSTALL_DIR`, run `cargo run -- --bake-physics-cache` from `src/engine`. It prints the progress protocol described in [../installer/README.md](../installer/README.md#physics-cache), writes `cache/physics/`, and does not open a window. A second run prints `physics-cache: up to date` until the engine, the database or the collision manifest changes. Delete `cache/` to bake from scratch.
 
 Installer (from the repo root):
 
@@ -48,13 +50,26 @@ Every run writes `<install dir>/logs/openfo4-YYYY-MM-DD_HH-MM-SS.log` (local ses
 ```powershell
 cd src/engine
 cargo test --locked                    # unit tests, tests/ integration tests, doctests
-cargo test --locked -- --ignored       # additionally the GPU and real-install tests (GPU adapter, OPENFO4_INSTALL_DIR)
+cargo test --locked --no-fail-fast -- --ignored   # additionally the GPU and real-install tests (GPU adapter, OPENFO4_INSTALL_DIR)
 ```
+
+The real-install tests read the install from `OPENFO4_INSTALL_DIR`; `OPENFO4_DB` optionally overrides only the database. To run every ignored test:
+
+```powershell
+$env:OPENFO4_INSTALL_DIR = '<install>'
+./ci.ps1 -IncludeIgnored               # or, from src/engine: cargo test --locked --no-fail-fast -- --ignored
+```
+
+`OPENFO4_PAPYRUS_ERRORS_FILE=<prefix>` makes the Papyrus real-install runs write every script error row to `<prefix>.<run>.tsv`.
+
+Without `--no-fail-fast`, cargo stops at the first failing test binary, so a failure in the library's ignored tests hides the integration tests. Some ignored tests document open defects and fail until those are fixed; their ignore reason says so (for example `sim::player::tests::a_player_can_stand_on_a_crate_without_pushing_it_through_the_ground`).
+
+`cargo test` replaces `target/debug/openfo4`. For the integration tests Cargo builds the bin target under the test profile, as a separate unit from the one `cargo build` produces, and copies it to the same path. `cargo build` or `cargo run` restores the regular binary without recompiling.
 
 - Unit tests live in `#[cfg(test)] mod tests` at the bottom of the file under test; cross-module tests live in `src/engine/tests/`.
 - Tests marked `#[ignore = "needs a GPU adapter"]` need a real adapter and are skipped in CI. Run them locally with `--ignored` or `ci.ps1 -IncludeIgnored`.
-- `tests/db_accessors.rs` loads the real schema (`src/installer/file_converters/esm_schema.sql`) into an in-memory SQLite database, so schema and accessor changes are checked together.
-- Real-game-data tests, if added, must be `#[ignore = "needs FO4 data"]` and skip cleanly when the data is absent.
+- `tests/integration/db_accessors.rs` loads the real schema (`src/installer/file_converters/esm_schema.sql`) into an in-memory SQLite database, so schema and accessor changes are checked together.
+- Real-game-data tests are `#[ignore]`d with a reason saying they need a converted installation, for example `#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]`. Integration tests resolve the install through `tests/integration/common` (`asset_root()`, `database_path()`), which panic with `set OPENFO4_INSTALL_DIR to a converted installation` when it is unset.
 
 ### C#
 
@@ -79,19 +94,20 @@ Warnings are errors in CI. Fix locally before pushing.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push and pull request; a newer push on the same ref cancels the older run. Permissions are read-only. The same steps run locally through `ci.ps1`.
+`.github/workflows/ci.yml` runs on every pull request and on every push to `main` and `development`; a newer push on the same ref cancels the older run. A push to any other branch runs no CI until a pull request exists for it, so run `pwsh ci.ps1` locally before you open one. Permissions are read-only. The same steps run locally through `ci.ps1`.
 
 | Job | Runner | Checks |
 |---|---|---|
-| `repo-guard` | ubuntu | `python tools/repo_guard`: no game-derived material in the tree (see below) |
-| `rust-fmt` | ubuntu | `cargo fmt --check` |
+| `repo-guard` | windows | `python tools/repo_guard`: no game-derived material in the tree (see below) |
+| `rust-fmt` | windows | `cargo fmt --check` |
 | `rust-lint` | windows | `cargo clippy --all-targets --locked -D warnings` |
-| `rust-test` | windows | all tests under `cargo llvm-cov`; coverage summary and `lcov.info` artifact |
-| `rust-deps` | ubuntu | `cargo deny check` (advisories, licences, sources; `src/engine/deny.toml`) and `cargo machete` (unused dependencies) |
-| `python` | ubuntu | `unittest` of the installer collision worker (`tests/installer_python`) and of the repo guard (`tests/repo_guard`) |
+| `rust-test` | windows | `cargo test --locked` |
+| `rust-coverage` | windows | pushes only: all tests under `cargo llvm-cov`; coverage summary and `lcov.info` artifact |
+| `rust-deps` | windows | `cargo deny check` (advisories, licences, sources; `src/engine/deny.toml`) and `cargo machete` (unused dependencies) |
+| `python` | windows | `unittest` of the installer collision worker (`tests/installer_python`) and of the repo guard (`tests/repo_guard`) |
 | `dotnet` | windows | restore, `dotnet format --verify-no-changes`, Release build with `-warnaserror`, naga-cli install, tests with coverage; ReportGenerator summary and Cobertura artifact |
 
-Build caches (Rust and NuGet) are only saved on `main`, so other branches and pull requests restore `main`'s cache without adding their own copies. The Rust test cache is saved even when tests fail. The naga-cli binary (about 5 MB, built by `cargo install --locked` at the `naga` version in `Cargo.lock`) is the exception: it is saved on every ref under a key of that version, right after the build and a `--version` smoke check, so a failing test step keeps it but a broken binary is never cached, because a miss costs a several-minute build. The coverage build uses `debug = "line-tables-only"` (via `CARGO_PROFILE_DEV_DEBUG`) to shorten Windows linking and shrink the cache; local builds keep full debug info.
+The NuGet cache is only saved on `main` and the Rust caches on `main` and `development`; other branches and pull requests restore them without adding their own copies. The Rust test cache is saved even when tests fail. The naga-cli binary (about 5 MB, built by `cargo install --locked` at the `naga` version in `Cargo.lock`) is the exception: it is saved on every ref under a key of that version, right after the build and a `--version` smoke check, so a failing test step keeps it but a broken binary is never cached, because a miss costs a several-minute build. The Rust builds use `debug = "line-tables-only"` (via `CARGO_PROFILE_DEV_DEBUG`) to shorten Windows linking and shrink the cache; local builds keep full debug info.
 
 ### ci.ps1
 
@@ -103,7 +119,7 @@ pwsh ci.ps1 -SkipRust            # C# only
 pwsh ci.ps1 -SkipDeps            # without cargo-deny / cargo-machete
 pwsh ci.ps1 -SkipNaga            # naga-cli not required (the WGSL validation tests skip unless OPENFO4_NAGA is preset)
 pwsh ci.ps1 -SkipGuard           # without the repo guard and its tests
-pwsh ci.ps1 -IncludeIgnored      # also the GPU tests
+pwsh ci.ps1 -IncludeIgnored      # also the GPU and real-install tests
 ```
 
 
@@ -133,7 +149,7 @@ Licences must be on the allow list in `deny.toml` (permissive licences only). Ad
 Coverage is reported, never gated: there is no target and a PR is not judged on the number. It is a map of untested areas, not a goal.
 
 - Locally: `pwsh ci.ps1 -Coverage`. Rust output: `coverage/rust/lcov.info` and `summary.txt`; C# output: `coverage/dotnet/report/` (`SummaryGithub.md`, `Summary.txt`, `Cobertura.xml`). Open `lcov.info` in an editor extension such as Coverage Gutters.
-- In CI: each coverage job writes a summary to the GitHub job summary and uploads the reports as the `rust-coverage` and `dotnet-coverage` artifacts. No external service is used.
+- In CI, `rust-coverage` runs on pushes to `main` and `development` only and uploads the `rust-coverage` artifact; the `dotnet` job collects coverage on pull requests and pushes and uploads the `dotnet-coverage` artifact. Both write a summary to the GitHub job summary. No external service is used.
 - Rust coverage excludes doctests.
 
 ## Testing philosophy and conventions

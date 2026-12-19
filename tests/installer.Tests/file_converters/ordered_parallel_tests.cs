@@ -1,4 +1,5 @@
 using AssetConverter;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests
@@ -87,10 +88,8 @@ namespace InstallerTests
         [Fact]
         public void Select_FailuresOfOtherItems_AreWrittenToTheErrorStream()
         {
-            var original = Console.Error;
             var errors = new StringWriter();
-            Console.SetError(errors);
-            try
+            using (FlowConsole.RedirectError(errors))
             {
                 using var laterFailed = new ManualResetEventSlim();
                 Assert.Throws<InvalidOperationException>(() =>
@@ -104,10 +103,6 @@ namespace InstallerTests
                         Assert.True(laterFailed.Wait(Rendezvous), "the later item never failed");
                         throw new InvalidOperationException("earlier");
                     }, CancellationToken.None));
-            }
-            finally
-            {
-                Console.SetError(original);
             }
 
             Assert.Contains("item 1 failed as well: ArgumentException: later boom", errors.ToString());

@@ -19,7 +19,7 @@ pub mod vault_boy;
 
 use super::nav::{SubTab, TabId};
 use super::tab::Tab;
-use crate::sim::pipboy::InventoryCategory;
+use crate::sim::inventory::InventoryCategory;
 use crate::ui_layout::{KeyGroup, UiLayout, UiLayoutError};
 
 /// Every layout key the pages read, resolved at boot.

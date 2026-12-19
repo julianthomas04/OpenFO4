@@ -1,6 +1,7 @@
 using AssetConverter.Logging;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -16,7 +17,7 @@ namespace InstallerTests.Pipeline
 
         public LaneRunnerTests()
         {
-            _capture = ConsoleCapture.Start(_errors);
+            _capture = ConsoleCapture.Start(_errors, FlowConsole.Binding);
             InstallProgress.Start([new StepDefinition("Pump"), new StepDefinition("Meshes"), new StepDefinition("Database")]);
             _lanes = new LaneRunner(_phases, InstallProgress.CancelToken);
         }

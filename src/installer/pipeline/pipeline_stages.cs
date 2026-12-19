@@ -1,5 +1,6 @@
 using AssetConverter.Audio;
 using AssetConverter.Progress;
+using AssetConverter.Scripts;
 using AssetConverter.ShaderTranslation.Installation;
 using AssetConverter.UiLayout;
 using AssetConverter.Video;
@@ -440,6 +441,15 @@ namespace AssetConverter.Pipeline
             InstallProgress.EndPhase(phase);
         }
 
+        /// <summary>The string tables are extracted again unless the staging folder still holds the current ones; the plugin is localized.</summary>
+        public void InstallScripts()
+        {
+            int phase = InstallProgress.BeginPhase(InstallSteps.InstallScripts, null);
+            var strings = StringTables.Extract(_paths.Fo4Location, _paths.StagingRoot, Language);
+            ScriptInstall.RunAsync(_paths, strings, _memory, phase, _ct).GetAwaiter().GetResult();
+            InstallProgress.EndPhase(phase);
+        }
+
         /// <summary>Reads only the game's archives; the database write waits for <see cref="FinalizeDatabase"/>.</summary>
         public void ScanLodWater()
         {
@@ -449,6 +459,15 @@ namespace AssetConverter.Pipeline
             InstallProgress.Tick(phase);
             InstallProgress.EndPhase(phase);
             _lodWater = heights;
+        }
+
+        /// <summary>Starts the installed game to bake its physics cache from the installed assets; the engine owns what it writes.</summary>
+        /// <exception cref="InvalidOperationException">The bake failed.</exception>
+        public void BakePhysicsCache()
+        {
+            int phase = InstallProgress.BeginPhase(InstallSteps.BakePhysicsCache, null);
+            PhysicsCacheBake.Run(_paths, phase, _memory, _ct);
+            InstallProgress.EndPhase(phase);
         }
 
         /// <summary>

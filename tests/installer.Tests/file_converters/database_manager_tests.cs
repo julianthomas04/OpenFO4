@@ -15,7 +15,7 @@ namespace InstallerTests
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(DatabasePath);
             _directory.Dispose();
         }
 
@@ -49,14 +49,13 @@ namespace InstallerTests
         [Fact]
         public async Task Initialize_DatabaseFromOlderInstaller_GainsTheOptionalColumnsWithoutLosingRows()
         {
-            using (var legacy = new SqliteConnection($"Data Source={DatabasePath}"))
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
             {
                 legacy.Open();
                 legacy.Execute("CREATE TABLE records (form_key TEXT PRIMARY KEY, record_type TEXT NOT NULL, editor_id TEXT, source_plugin TEXT NOT NULL)");
                 legacy.Execute("CREATE TABLE lights (form_key TEXT PRIMARY KEY, editor_id TEXT, model_path TEXT, radius REAL, color INTEGER, flags INTEGER, fade_value REAL, falloff_exponent REAL, is_marker INTEGER DEFAULT 0)");
                 legacy.Execute("INSERT INTO lights (form_key, editor_id, radius) VALUES ('000001:A.esm', 'OldLamp', 100)");
             }
-            SqliteConnection.ClearAllPools();
             using var manager = new DatabaseManager(DatabasePath);
 
             await manager.InitializeAsync(bulkLoad: false);
@@ -68,9 +67,26 @@ namespace InstallerTests
         }
 
         [Fact]
+        public async Task Initialize_DatabaseWithoutTheArmorObjectTemplateColumns_GainsThemWithoutLosingRows()
+        {
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
+            {
+                legacy.Open();
+                legacy.Execute("CREATE TABLE armors (form_key TEXT PRIMARY KEY, armor_rating INTEGER)");
+                legacy.Execute("INSERT INTO armors (form_key, armor_rating) VALUES ('000001:A.esm', 7)");
+            }
+            using var manager = new DatabaseManager(DatabasePath);
+
+            await manager.InitializeAsync(bulkLoad: false);
+
+            Assert.All(new[] { "default_mods", "object_template" }, column => Assert.Contains(column, Columns(manager.Connection, "armors")));
+            Assert.Equal(7, manager.Connection.QuerySingle<int>("SELECT armor_rating FROM armors"));
+        }
+
+        [Fact]
         public async Task Initialize_DatabaseWithoutTheWeaponAssemblyColumns_GainsThemWithoutLosingRows()
         {
-            using (var legacy = new SqliteConnection($"Data Source={DatabasePath}"))
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
             {
                 legacy.Open();
                 legacy.Execute("CREATE TABLE weapons (form_key TEXT PRIMARY KEY, weapon_type TEXT)");
@@ -78,7 +94,6 @@ namespace InstallerTests
                 legacy.Execute("INSERT INTO weapons (form_key, weapon_type) VALUES ('000001:A.esm', 'Gun')");
                 legacy.Execute("INSERT INTO object_modifications (form_key, editor_id) VALUES ('000002:A.esm', 'OldMod')");
             }
-            SqliteConnection.ClearAllPools();
             using var manager = new DatabaseManager(DatabasePath);
 
             await manager.InitializeAsync(bulkLoad: false);
@@ -94,14 +109,13 @@ namespace InstallerTests
         [Fact]
         public async Task Initialize_DatabaseWithTheOldMusicStubs_GainsTheMusicColumnsAndKeepsRows()
         {
-            using (var legacy = new SqliteConnection($"Data Source={DatabasePath}"))
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
             {
                 legacy.Open();
                 legacy.Execute("CREATE TABLE music_types (form_key TEXT PRIMARY KEY, editor_id TEXT)");
                 legacy.Execute("CREATE TABLE music_tracks (form_key TEXT PRIMARY KEY, editor_id TEXT, track_type TEXT, duration REAL, fade_in REAL, fade_out REAL, file_path TEXT, conditions TEXT)");
                 legacy.Execute("INSERT INTO music_types (form_key, editor_id) VALUES ('000001:A.esm', 'OldType')");
             }
-            SqliteConnection.ClearAllPools();
             using var manager = new DatabaseManager(DatabasePath);
 
             await manager.InitializeAsync(bulkLoad: false);
@@ -109,6 +123,32 @@ namespace InstallerTests
             Assert.All(new[] { "flags", "priority", "ducking_centidb", "fade_seconds" }, column => Assert.Contains(column, Columns(manager.Connection, "music_types")));
             Assert.All(new[] { "file_key", "anam_path" }, column => Assert.Contains(column, Columns(manager.Connection, "music_tracks")));
             Assert.Equal("OldType", manager.Connection.QuerySingle<string>("SELECT editor_id FROM music_types"));
+        }
+
+        [Fact]
+        public async Task Initialize_DatabaseWithTheOldSelfAnimationTables_GainsTheNewColumnsAndTablesAndKeepsRows()
+        {
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
+            {
+                legacy.Open();
+                legacy.Execute("CREATE TABLE races (form_key TEXT PRIMARY KEY, editor_id TEXT, name TEXT)");
+                legacy.Execute("CREATE TABLE weapons (form_key TEXT PRIMARY KEY, weapon_type TEXT)");
+                legacy.Execute("CREATE TABLE armor_addons (form_key TEXT PRIMARY KEY, editor_id TEXT)");
+                legacy.Execute("INSERT INTO races (form_key, editor_id) VALUES ('000001:A.esm', 'OldRace')");
+                legacy.Execute("INSERT INTO armor_addons (form_key, editor_id) VALUES ('000002:A.esm', 'OldAddon')");
+            }
+            using var manager = new DatabaseManager(DatabasePath);
+
+            await manager.InitializeAsync(bulkLoad: false);
+
+            Assert.All(new[] { "template_race", "additive_race", "behavior_graph", "armor_race", "skeleton_male", "skeleton_female", "movt_walk", "movt_sneak", "height_male", "height_female" }, column => Assert.Contains(column, Columns(manager.Connection, "races")));
+            Assert.All(new[] { "fp_model_path", "equip_sound", "unequip_sound", "equip_fast_sound", "equipment_type" }, column => Assert.Contains(column, Columns(manager.Connection, "weapons")));
+            Assert.All(new[] { "race", "additional_races", "biped_slots", "male_model", "female_model", "male_fp_model", "female_fp_model", "priority_male", "priority_female", "skin_texture_male", "skin_texture_female" },
+                column => Assert.Contains(column, Columns(manager.Connection, "armor_addons")));
+            Assert.Equal(["race", "ordinal", "role", "perspective", "behavior_graph", "actor_keywords", "target_keywords", "anim_paths"], Columns(manager.Connection, "race_subgraphs"));
+            Assert.Equal(["armor", "ordinal", "addon", "addon_index"], Columns(manager.Connection, "armor_addon_links"));
+            Assert.Equal("OldRace", manager.Connection.QuerySingle<string>("SELECT editor_id FROM races"));
+            Assert.Equal("OldAddon", manager.Connection.QuerySingle<string>("SELECT editor_id FROM armor_addons"));
         }
 
         [Fact]

@@ -165,6 +165,8 @@ pub struct BootParts {
     pub gpu: GpuContext,
     pub mouse_capture: MouseCapture,
     pub freeze_camera: bool,
+    /// The mouse starts released, and Esc is the only way to lock it again.
+    pub release_cursor: bool,
 }
 
 pub struct BootContext {
@@ -175,9 +177,11 @@ impl BootContext {
     pub fn create(window: Arc<Window>, start_mode: StartMode) -> Result<Self, StartupError> {
         // Applied before any slow startup work so the cursor is already in its start state
         // (released under freeze, and at the menu) while the engine loads.
-        let freeze_camera =
-            super::camera_frozen(crate::utils::env_flag) || super::shot::shot_requested();
-        let mut mouse_capture = MouseCapture::new(freeze_camera);
+        let camera_frozen = super::camera_frozen(crate::utils::env_flag);
+        let freeze_camera = camera_frozen || super::shot::shot_parks_camera();
+        // A first-person shot walks the player but must not grab the cursor of an unattended run.
+        let release_cursor = camera_frozen || super::shot::shot_requested();
+        let mut mouse_capture = MouseCapture::new(release_cursor);
         if start_mode == StartMode::Menu {
             mouse_capture.set_locked(false);
         }
@@ -191,6 +195,7 @@ impl BootContext {
                 gpu,
                 mouse_capture,
                 freeze_camera,
+                release_cursor,
             },
         };
         boot.resize(size);

@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use super::character::SpecialTexts;
-use super::inventory::{
-    AidEffect, ApparelStats, DamageType, DamageValue, InventoryCategory, InventoryItem,
-    ItemDetails, ItemId, WeaponStats,
-};
 use super::map::{MapMarker, MapMarkerId, WorldMap, WorldMapProjection};
 use super::perks::{PerkChartSlot, PerkDefinition, PerkId, PerkRank};
 use super::{PipBoyCatalog, PipBoyModel, Special};
+use crate::sim::inventory::{
+    AidEffect, ApparelStats, DamageType, DamageValue, InventoryCategory, InventoryItem,
+    ItemDetails, ItemId, WeaponStats,
+};
+use crate::sim::inventory::{ItemDefinition, ItemKind};
 
 pub fn item(name: &str, category: InventoryCategory, details: ItemDetails) -> InventoryItem {
     InventoryItem {
@@ -24,6 +25,20 @@ pub fn item(name: &str, category: InventoryCategory, details: ItemDetails) -> In
         favourite: None,
         legendary: false,
         details,
+    }
+}
+
+/// A miscellaneous definition of 2 weight and 7 value; tests adjust the fields they care about.
+pub fn definition(form_key: &str, name: &str) -> ItemDefinition {
+    ItemDefinition {
+        form_key: form_key.to_owned(),
+        kind: ItemKind::Misc,
+        editor_id: None,
+        name: name.to_owned(),
+        category: InventoryCategory::Misc,
+        weight: 2.0,
+        value: 7,
+        details: ItemDetails::Misc,
     }
 }
 

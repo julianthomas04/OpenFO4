@@ -9,7 +9,7 @@ use crate::assets::types::effect_params::{
 };
 use crate::rendering::cube_array::CubeHandle;
 use crate::rendering::gpu_slab::{GpuSlab, SlabElement};
-use crate::rendering::lighting::cell_lighting::srgb_to_linear;
+use crate::rendering::srgb::srgb_to_linear;
 use crate::rendering::texture_streaming::view_binding::ViewBinding;
 
 pub const MAX_TEXTURES: u32 = 8192;
@@ -578,10 +578,10 @@ impl TextureArray {
         self.binding.mark_bound();
     }
 
-    /// Whether the material bind group samples the view now in `slot`: one put in since the
-    /// last rebuild is not drawn yet.
-    pub fn view_bound(&self, slot: u32) -> bool {
-        self.binding.is_bound(slot)
+    /// Which views the material bind group samples: one put in since the last rebuild is not
+    /// drawn yet.
+    pub fn view_binding(&self) -> &ViewBinding {
+        &self.binding
     }
 
     /// Whether some slot holds a view the material bind group does not sample yet.

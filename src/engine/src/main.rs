@@ -4,6 +4,9 @@ use openfo4::platform::{fatal_error, logging};
 use openfo4::rendering::debug_ui::ToastType;
 
 fn main() -> anyhow::Result<()> {
+    if openfo4::physics_prebake::is_requested(std::env::args_os()) {
+        return openfo4::physics_prebake::run();
+    }
     let install_dir = openfo4::assets::install_dir_from_environment().inspect_err(|error| {
         fatal_error::report("OpenFO4 cannot start", &format!("{error:#}"));
     })?;

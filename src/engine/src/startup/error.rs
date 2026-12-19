@@ -1,7 +1,13 @@
+use crate::anim::actor::first_person::FirstPersonAnimationError;
+use crate::anim::character_assets::CharacterAssetsError;
+use crate::anim::first_person_eye::FirstPersonEyeError;
 use crate::assets::ini::IniError;
 use crate::assets::pipboy_art::ArtManifestError;
 use crate::audio::AudioError;
 use crate::game_flow::spawn_locations::SpawnLocationError;
+use crate::rendering::container_menu::ContainerMenuError;
+use crate::rendering::first_person::body::BodyError;
+use crate::rendering::hud::HudArtError;
 use crate::rendering::menu::MenuError;
 use crate::rendering::pipboy::perk_grid::PerkGridError;
 use crate::rendering::pipboy::world_map_texture::WorldMapTextureError;
@@ -10,6 +16,8 @@ use crate::rendering::shaders::startup::ShaderStartupError;
 use crate::rendering::shot::ShotConfigError;
 use crate::rendering::ui_fonts::UiFontError;
 use crate::rendering::version_overlay::VersionOverlayError;
+use crate::sim::EyeHeightsError;
+use crate::sim::dev_equip::DevEquipError;
 use crate::spawn_cell::SpawnCellError;
 use crate::ui_layout::UiLayoutError;
 
@@ -51,14 +59,54 @@ pub enum StartupError {
     Streamer(anyhow::Error),
     #[error("footsteps: {0:#}")]
     Footsteps(anyhow::Error),
+    #[error("first-person animations: {0}")]
+    FirstPersonAssets(CharacterAssetsError),
+    #[error("first-person camera: {0}")]
+    FirstPersonCamera(#[from] FirstPersonEyeError),
+    #[error("player eye heights: {0}")]
+    EyeHeights(#[from] EyeHeightsError),
+    #[error("first-person animation: {0}")]
+    FirstPersonAnimation(#[from] FirstPersonAnimationError),
+    #[error("dev equip: {0}")]
+    DevEquip(#[from] DevEquipError),
+    #[error("cannot read the weapon keywords: {0:#}; re-run the installer")]
+    WeaponKeywords(anyhow::Error),
+    #[error("cannot read the weapon equip sounds: {0:#}; re-run the installer")]
+    WeaponEquipSounds(anyhow::Error),
+    #[error("cannot read the weapons' editor ids: {0:#}; re-run the installer")]
+    WeaponEditorIds(anyhow::Error),
+    #[error(transparent)]
+    FirstPersonBody(#[from] BodyError),
     #[error("cannot create the HUD: {0:#}")]
     Hud(anyhow::Error),
+    #[error("HUD art: {0}")]
+    HudArt(#[from] HudArtError),
     #[error("cannot create the Pip-Boy: {0:#}")]
     Pipboy(anyhow::Error),
+    #[error("cannot create the container screen: {0}")]
+    ContainerMenu(#[from] ContainerMenuError),
+    #[error("cannot load the containers: {0:#}")]
+    Containers(anyhow::Error),
     #[error("cannot start the world clock: {0:#}")]
     WorldClock(anyhow::Error),
     #[error("cannot load the sky's game settings: {0:#}")]
     SkySettings(anyhow::Error),
+    #[error("cannot load the door prompt settings: {0:#}")]
+    DoorPromptSettings(anyhow::Error),
+    #[error("cannot load the item prompt settings: {0:#}")]
+    ItemPromptSettings(anyhow::Error),
+    #[error("cannot load the lock prompt settings: {0:#}")]
+    LockPromptSettings(anyhow::Error),
+    #[error("cannot load the drop refusal texts: {0:#}")]
+    RefusalTextSettings(anyhow::Error),
+    #[error("cannot load the too-heavy message: {0:#}")]
+    TooHeavyText(anyhow::Error),
+    #[error("cannot load the player's owner keys: {0:#}")]
+    PlayerOwners(anyhow::Error),
+    #[error("cannot load the walk-in entrance settings: {0:#}")]
+    WalkInSettings(anyhow::Error),
+    #[error("cannot load the compass settings: {0:#}")]
+    CompassSettings(anyhow::Error),
     #[error("Pip-Boy world map: {0}")]
     PipboyWorldMap(#[from] WorldMapTextureError),
     #[error("Pip-Boy map marker art: {0}")]

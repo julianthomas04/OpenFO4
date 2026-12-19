@@ -41,7 +41,7 @@ namespace InstallerTests.Pipeline
         public void ProcessStaysReadableAfterTheProcessObjectThatStartedItIsDisposed()
         {
             RequireWindows();
-            var process = StartWaitingForInput();
+            var process = StartWithoutInput();
             using var memory = ChildProcessMemory.Of(process, ChildFootprint.PrivateCommit);
             var running = Process.GetProcessById(process.Id);
             _started.Add(running);
@@ -76,12 +76,32 @@ namespace InstallerTests.Pipeline
         {
             RequireWindows();
             var process = StartWaitingForInput();
-            using var memory = ChildProcessMemory.Of(process, ChildFootprint.PrivateWorkingSet);
 
-            long? privateWorkingSet = memory.ReadBytes();
-            process.Refresh();
+            var workingSets = ProcessFootprint.ReadWorkingSets(process.SafeHandle);
 
-            Assert.InRange(privateWorkingSet.GetValueOrDefault(), 1, process.WorkingSet64 - 1);
+            Assert.NotNull(workingSets);
+            var counted = ProcessFootprint.CountedPrivateWorkingSet(workingSets.Value);
+            Assert.InRange(counted, 1UL, workingSets.Value.Total - 1);
+        }
+
+        [Fact]
+        public void PrivateWorkingSetFootprintIsThePrivateShareOfTheSnapshotItReads()
+        {
+            RequireWindows();
+            using var self = Process.GetCurrentProcess();
+
+            long? read = ProcessFootprint.Read(self.SafeHandle, ChildFootprint.PrivateWorkingSet, _ => new ProcessFootprint.WorkingSets(Total: 1000, Private: 400));
+
+            Assert.Equal(400, read);
+        }
+
+        [Fact]
+        public void PrivateWorkingSetFootprintOfAProcessWhoseWorkingSetsCannotBeReadIsUnreadable()
+        {
+            RequireWindows();
+            using var self = Process.GetCurrentProcess();
+
+            Assert.Null(ProcessFootprint.Read(self.SafeHandle, ChildFootprint.PrivateWorkingSet, _ => null));
         }
 
         [Fact]
@@ -102,6 +122,14 @@ namespace InstallerTests.Pipeline
         private Process StartWaitingForInput()
         {
             var process = Process.Start(new ProcessStartInfo("cmd.exe") { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false })!;
+            _started.Add(process);
+            return process;
+        }
+
+        /// <summary>A process that keeps running whatever happens to its <see cref="Process"/>: disposing that closes a redirected stdin, which ends a process waiting on it.</summary>
+        private Process StartWithoutInput()
+        {
+            var process = Process.Start(new ProcessStartInfo("ping", "-n 120 127.0.0.1") { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
             _started.Add(process);
             return process;
         }

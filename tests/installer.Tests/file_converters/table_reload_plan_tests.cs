@@ -32,6 +32,26 @@ namespace InstallerTests
         }
 
         [Fact]
+        public void Create_NpcFactionsTable_PlansTheNpcJobWithItsFactionAndTemplateRows()
+        {
+            var plan = TableReloadPlan.Create(["npc_factions"]);
+
+            Assert.Equal(["npc_factions", "npc_template_actors", "npcs"], plan.Tables);
+            Assert.Equal(["NPC_"], plan.RecordTypes);
+        }
+
+        [Fact]
+        public void Create_MiscComponentsTable_PlansTheItemJobsThatShareTheItemsTable()
+        {
+            var plan = TableReloadPlan.Create(["misc_components"]);
+
+            Assert.Contains("items", plan.Tables);
+            Assert.Contains("misc_components", plan.Tables);
+            Assert.Contains("MISC", plan.RecordTypes);
+            Assert.Contains("HOLT", plan.RecordTypes);
+        }
+
+        [Fact]
         public void Create_CellsTable_PullsInPlacedObjectsTeleportsAndLandscapesWithRawScans()
         {
             var plan = TableReloadPlan.Create(["cells"]);
@@ -157,14 +177,14 @@ namespace InstallerTests
         public void AllJobs_EachWritesAtLeastOneTable() =>
             Assert.All(ESMLoader.AllJobs, job => Assert.NotEmpty(job.Tables));
 
-        // Only the jobs that fill link tables from records other jobs own (cells, locations, worldspaces, regions) own no
+        // Only the jobs that fill link tables from records other jobs own (cells, locations, worldspaces, regions, placed references) own no
         // records rows: claiming those record types would let their reload delete the rows of CellsJob and the others.
         [Fact]
-        public void AllJobs_OnlyTheMusicLinkJobsOwnNoRecordType()
+        public void AllJobs_OnlyTheLinkJobsOwnNoRecordType()
         {
             var withoutRecords = ESMLoader.AllJobs.Where(job => job.RecordTypes.Length == 0).SelectMany(job => job.Tables).Order(StringComparer.Ordinal);
 
-            Assert.Equal(["cell_places", "location_music", "region_areas", "region_music", "worldspace_music"], withoutRecords);
+            Assert.Equal(["cell_places", "location_music", "placed_location_ref_types", "placed_primitives", "region_areas", "region_music", "worldspace_music"], withoutRecords);
         }
 
         [Fact]

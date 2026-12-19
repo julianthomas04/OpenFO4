@@ -140,6 +140,7 @@ impl SkeletonOverlay {
         view: impl FnOnce() -> OverlayView,
         objects: &AnimatedObjects,
         characters: &CharacterSystem,
+        viewmodel_origin: Vec3,
     ) {
         if !self.enabled {
             self.release();
@@ -160,7 +161,10 @@ impl SkeletonOverlay {
             let skeleton = PosedSkeleton {
                 parents: character.rig().skeleton.parents(),
                 model_pose: character.model_pose(),
-                world: *character.transform(),
+                world: character
+                    .kind()
+                    .layer()
+                    .world_transform(character.transform(), viewmodel_origin),
                 joint_reach: character.rig().joint_reach(),
             };
             character_count += usize::from(self.append(&view, &skeleton, CHARACTER_PALETTE));

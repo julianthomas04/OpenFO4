@@ -22,14 +22,12 @@ pub(super) struct AutoAnim {
 
 impl AutoAnim {
     pub fn from_env() -> Self {
-        let refs = crate::utils::optional_env_var(ENV_VAR)
-            .map(|list| {
-                list.split(',')
-                    .map(|key| key.trim().to_owned())
-                    .filter(|key| !key.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let refs = crate::utils::optional_env_var(ENV_VAR).map_or_default(|list| {
+            list.split(',')
+                .map(|key| key.trim().to_owned())
+                .filter(|key| !key.is_empty())
+                .collect()
+        });
         Self {
             refs,
             elapsed: 0.0,
@@ -49,7 +47,7 @@ impl AutoAnim {
         }
         self.elapsed = 0.0;
         for key in &self.refs {
-            match objects.toggle(refr_entity_id(key)) {
+            match objects.toggle(refr_entity_id(key), None) {
                 Ok(()) => info!("{ENV_VAR}: toggled {key}"),
                 Err(ActivationError::NotResident(_)) => {
                     if self.reported_absent.insert(key.clone()) {

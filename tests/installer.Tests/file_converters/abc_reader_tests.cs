@@ -54,6 +54,27 @@ namespace InstallerTests
         }
 
         [Fact]
+        public void Read_OptionalParameters_KeepTheirStatedDefaultsInOrder()
+        {
+            var builder = new AbcBuilder();
+            int limit = builder.Int(7);
+            builder.Method(3, defaults: [(limit, AbcBuilder.ConstantInt), (0, AbcBuilder.ConstantTrue)]);
+
+            var method = Assert.Single(AbcReader.Read(builder.Build()).Methods);
+
+            Assert.Equal([new AbcValueRef(AbcBuilder.ConstantInt, limit), new AbcValueRef(AbcBuilder.ConstantTrue, 0)], method.Defaults);
+        }
+
+        [Fact]
+        public void Read_MoreOptionalParametersThanParameters_Throws()
+        {
+            var builder = new AbcBuilder();
+            builder.Method(1, defaults: [(0, AbcBuilder.ConstantTrue), (0, AbcBuilder.ConstantFalse)]);
+
+            Assert.Throws<AbcFormatException>(() => AbcReader.Read(builder.Build()));
+        }
+
+        [Fact]
         public void Read_Truncated_Throws()
         {
             byte[] abc = new AbcBuilder().Build();

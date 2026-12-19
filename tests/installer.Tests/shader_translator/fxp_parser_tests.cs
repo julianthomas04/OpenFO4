@@ -33,6 +33,12 @@ namespace InstallerTests.ShaderTranslation
 
         public static byte[] TinyDxbc(ShaderStage stage) =>
             new Sm5Assembler(stage).Temps(1).Instruction(Opcode.Ret, 0).BuildDxbc();
+
+        public static string Sha256(byte[] dxbc) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(dxbc)).ToLowerInvariant();
+
+        /// <summary>One <c>shaders[]</c> manifest entry that selects <paramref name="dxbc"/> by hash; <paramref name="extraFields"/> is spliced in verbatim (for example <c>,"bindings":[...]</c>).</summary>
+        public static string ManifestEntry(string name, byte[] dxbc, string stage, string extraFields = "") =>
+            $$"""{"name":"{{name}}","sha256":"{{Sha256(dxbc)}}","stage":"{{stage}}"{{extraFields}}}""";
     }
 
     public class FxpParserTests

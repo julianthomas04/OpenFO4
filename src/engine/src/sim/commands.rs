@@ -6,6 +6,7 @@
 //! gameplay mutation, so the bake is just an accelerator.
 //! Everything that mutates the sim flows through [`SimCommand`].
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use glam::{Quat, Vec2, Vec3};
@@ -13,9 +14,17 @@ use glam::{Quat, Vec2, Vec3};
 use super::bake::BakedCellColliders;
 use super::collision::CellColliderBatch;
 use super::pipboy::PipBoyAction;
+use super::quests::QuestCommand;
 use super::ragdoll_tuning::RagdollSettings;
 use super::{CellGrid, EntityId};
 use crate::weather::WeatherId;
+
+/// The colliders of objects added to a cell after its authored content.
+#[derive(Clone)]
+pub struct AddedObjects {
+    pub batch: Arc<CellColliderBatch>,
+    pub baked: Option<BakedCellColliders>,
+}
 
 pub enum SimCommand {
     /// Register a streamed cell's static colliders (terrain + objects). The
@@ -29,6 +38,29 @@ pub enum SimCommand {
         batch: Arc<CellColliderBatch>,
         baked: Option<BakedCellColliders>,
     },
+    /// [`AddCellColliders`](Self::AddCellColliders) for a cell with edits: placements whose
+    /// `ref_key` maps (`refr_entity_id`) to an entity in `skip` are not built at all (no body, no
+    /// collider, no shape-cache count). One command is one deferred queue entry, so there is
+    /// never a frame in which a skipped body exists.
+    AddCellCollidersSkipping {
+        grid: CellGrid,
+        batch: Arc<CellColliderBatch>,
+        baked: Option<BakedCellColliders>,
+        skip: Arc<HashSet<EntityId>>,
+        /// Items dropped into the cell, built after the authored objects with the same skip set.
+        added: Vec<AddedObjects>,
+    },
+    /// Registers more colliders in an already registered cell (a dropped item). Takes the same
+    /// defer branch as `AddCellColliders`, so it never overtakes the registration it follows.
+    AddWorldObjects {
+        grid: CellGrid,
+        batch: Arc<CellColliderBatch>,
+        baked: Option<BakedCellColliders>,
+    },
+    /// Take every body and collider of one placed reference out of its registered cell (a script
+    /// disabled it). Takes the same defer branch as the adds, so it never overtakes the
+    /// registration that built them.
+    RemoveRefColliders { grid: CellGrid, ref_key: String },
     /// Drop every collider a cell registered (unload or LOD demotion). Also
     /// despawns any dynamic rigid bodies the cell owned.
     RemoveCellColliders { grid: CellGrid },
@@ -54,6 +86,10 @@ pub enum SimCommand {
     /// Set by the debug interior view around its teleport; cleared on any
     /// worldspace switch.
     SetInteriorMode(bool),
+    /// The Z rotation, in degrees, of the `NorthMarker` of the interior being entered (0 when it
+    /// has none). In an interior the compass heading is the facing angle minus it. Sent with
+    /// every interior entry; has no effect outside interior mode.
+    SetInteriorNorthRotation { degrees: f32 },
     /// The renderer dropped these animated objects: forget their remembered poses.
     ReleaseKinematicPoses(Vec<EntityId>),
     /// The renderer dropped every animated object.
@@ -62,12 +98,24 @@ pub enum SimCommand {
     SetRagdollSettings(RagdollSettings),
     /// An action from the Pip-Boy screen; a rejection is recorded on the model, never dropped.
     PipBoy(PipBoyAction),
+    /// Takes the equipped weapon in hand (`true`) or puts it away; the player's animation plays
+    /// the draw or sheathe.
+    SetWeaponDrawn(bool),
+    /// The Ready/Reload key went down or up: a tap draws a holstered weapon at its release, a hold
+    /// holsters a drawn one.
+    ReadyWeapon { pressed: bool },
+    /// The Ready/Reload key's press no longer counts: it neither draws nor holsters, at its
+    /// release or by its hold. Sent when the key's release can no longer be seen (the window lost
+    /// the focus) or when it now belongs to a carried body.
+    CancelReadyWeapon,
     /// A change to the world clock; the sim rejects an invalid value with a warning and leaves
     /// the clock as it was.
     SetWorldClock(ClockEdit),
     /// A change to the weather cycle; the sim rejects an invalid one with a warning and leaves
     /// the cycle as it was.
     SetWeather(WeatherEdit),
+    /// A change to a quest; the sim logs a refusal and leaves the quests as they were.
+    Quest(QuestCommand),
     /// Start carrying this loose body in front of the camera. A refusal is kept for
     /// `SimWorld::take_grab_refusal`.
     GrabBody { entity: EntityId },
@@ -136,13 +184,24 @@ pub struct PlayerInput {
     /// toggle semantics (Shift arms sprint only while W alone is down and
     /// drops it on Shift/W-release/strafe/sneak; Ctrl toggles crouch, cleared
     /// by sprint start, untouched by jumping). The sim treats these as
-    /// intent — `crouch` waits on the stand-up headroom probe, `sprint` only
-    /// applies once not crouching.
+    /// intent — `sprint` only applies once not crouching.
     pub sprint: bool,
     pub crouch: bool,
 }
 
 impl PlayerInput {
+    /// A view and nothing else: no movement, spin or stance. For the modes where the camera is
+    /// not the player's body (fly, frozen camera) but the view direction still feeds the compass
+    /// and the Pip-Boy arrow.
+    #[must_use]
+    pub fn looking(yaw: f32, pitch: f32) -> Self {
+        Self {
+            yaw,
+            pitch,
+            ..Self::default()
+        }
+    }
+
     /// The same camera view and stance, with every movement and spin intent released.
     #[must_use]
     pub fn without_movement(self) -> Self {

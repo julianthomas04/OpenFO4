@@ -176,6 +176,96 @@ namespace InstallerTests
         public void PlacedObject_WithoutMaterialSwapLink_LeavesColumnNull() =>
             Assert.Null(Placed("PlainRef").MaterialSwap);
 
+        [Fact]
+        public void PlacedObject_WithStackCount_StoresTheCount() =>
+            Assert.Equal((long)LoadedFixtureDatabase.StackCount, Placed("CountedRef").ItemCount);
+
+        [Fact]
+        public void PlacedObject_WithoutStackCount_LeavesCountNull() =>
+            Assert.Null(Placed("PlainRef").ItemCount);
+
+        [Fact]
+        public void PlacedObject_OwnedByNpc_StoresTheNpcAsOwner() =>
+            Assert.Equal(db.KeyOf("OwnerNpc"), Placed("NpcOwnedRef").Owner);
+
+        [Fact]
+        public void PlacedObject_OwnedByFaction_StoresTheFactionAsOwner() =>
+            Assert.Equal(db.KeyOf("OwnerFaction"), Placed("FactionOwnedRef").Owner);
+
+        [Fact]
+        public void PlacedObject_WithoutOwnerInOwnedCell_TakesTheCellOwner() =>
+            Assert.Equal(db.KeyOf("CellFaction"), Placed("CellOwnedRef").Owner);
+
+        [Fact]
+        public void PlacedObject_OwnerOfTheRef_WinsOverTheCellOwner() =>
+            Assert.Equal(db.KeyOf("OwnerNpc"), Placed("OwnRefInOwnedCell").Owner);
+
+        [Fact]
+        public void PlacedObject_WithoutOwnerInUnownedCell_LeavesOwnerNull() =>
+            Assert.Null(Placed("PlainRef").Owner);
+
+        [Fact]
+        public void PlacedObject_WithLeveledItemLink_StoresTheLeveledItem() =>
+            Assert.Equal(db.KeyOf("FixtureLeveledList"), Placed("LeveledRef").LeveledItem);
+
+        [Fact]
+        public void PlacedObject_WithoutLeveledItemLink_LeavesColumnNull() =>
+            Assert.Null(Placed("PlainRef").LeveledItem);
+
+        [Fact]
+        public void PlacedObject_WithLock_StoresTheRawLevelKeyAndFlags()
+        {
+            var row = Placed("KeyLockedRef");
+
+            Assert.Equal((long)LoadedFixtureDatabase.FixtureLockLevel, row.LockLevel);
+            Assert.Equal(db.KeyOf("FixtureKey"), row.LockKey);
+            Assert.Equal((long)LockData.Flag.LeveledLock, row.LockFlags);
+        }
+
+        [Fact]
+        public void PlacedObject_WithLockWithoutKey_LeavesTheKeyNull()
+        {
+            var row = Placed("KeylessLockedRef");
+
+            Assert.Equal((long)LoadedFixtureDatabase.FixtureLockLevel, row.LockLevel);
+            Assert.Null(row.LockKey);
+        }
+
+        [Fact]
+        public void PlacedObject_WithFactionRank_StoresTheRank() =>
+            Assert.Equal((long)LoadedFixtureDatabase.RefOwnerRank, Placed("RankedRef").OwnerRank);
+
+        [Fact]
+        public void PlacedObject_WithoutOwnerInCellWithRank_TakesTheCellRank() =>
+            Assert.Equal((long)LoadedFixtureDatabase.CellOwnerRank, Placed("CellOwnedRef").OwnerRank);
+
+        [Fact]
+        public void PlacedObject_WithOwnOwnerInCellWithRank_DoesNotTakeTheCellRank() =>
+            Assert.Null(Placed("OwnRefInOwnedCell").OwnerRank);
+
+        [Fact]
+        public void PlacedObject_WithoutRank_LeavesTheRankNull() =>
+            Assert.Null(Placed("PlainRef").OwnerRank);
+
+        [Fact]
+        public void PlacedObject_WithJunkInTheLockPadding_StoresOnlyTheLowBytes()
+        {
+            var row = Placed("JunkPaddedLockRef");
+
+            Assert.Equal((long)LoadedFixtureDatabase.FixtureLockLevel, row.LockLevel);
+            Assert.Equal(0L, row.LockFlags);
+        }
+
+        [Fact]
+        public void PlacedObject_WithoutLock_LeavesEveryLockColumnNull()
+        {
+            var row = Placed("PlainRef");
+
+            Assert.Null(row.LockLevel);
+            Assert.Null(row.LockKey);
+            Assert.Null(row.LockFlags);
+        }
+
         static float[] ReadFloats(ReadOnlySpan<byte> bytes) =>
             [BitConverter.ToSingle(bytes[..4]), BitConverter.ToSingle(bytes[4..8]), BitConverter.ToSingle(bytes[8..12])];
     }

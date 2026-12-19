@@ -5,6 +5,7 @@ using AssetConverter;
 using AssetConverter.Logging;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests
@@ -29,7 +30,7 @@ namespace InstallerTests
 
         public CollisionWorkerProcessTests()
         {
-            _capture = ConsoleCapture.Start(_log);
+            _capture = ConsoleCapture.Start(_log, FlowConsole.Binding);
             InstallProgress.Start([new StepDefinition(Step)]);
         }
 
@@ -95,6 +96,9 @@ namespace InstallerTests
         }
 
         private static ProcessStartInfo NumberingWorker() => Command("python.exe", "-u", "-c", NumberingScript);
+
+        /// <summary>A worker that ends successfully, but only after it has taken the first line, so the feeder never writes to a pipe whose reader is gone.</summary>
+        private static ProcessStartInfo WorkerThatExitsAfterOneLine() => Command("cmd.exe", "/c", "set /p line=");
 
         private static ProcessStartInfo FailingWorker(int exitCode) => Command("cmd.exe", "/c", $"exit {exitCode}");
 
@@ -165,7 +169,7 @@ namespace InstallerTests
         {
             RequireWindows();
             using var scratch = new TempDirectory();
-            var budget = new MemoryBudget(4L * MemoryEstimates.CollisionPoolProcessBytes);
+            var budget = QuietMemoryBudget.OfCapacity(4L * MemoryEstimates.CollisionPoolProcessBytes);
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
             var queue = Queued(finished: false);
             int phase = BeginPhaseFor(queue);
@@ -260,7 +264,7 @@ namespace InstallerTests
         public async Task AWorkerThatExitsSuccessfullyBeforeTheQueueEndedIsAnErrorBecauseItMissedNifs()
         {
             RequireWindows();
-            var run = RunInBackground(FailingWorker(0), Queued(finished: false, "a.nif"), Ct);
+            var run = RunInBackground(WorkerThatExitsAfterOneLine(), Queued(finished: false, "a.nif"), Ct);
 
             var raised = await Assert.ThrowsAsync<InvalidOperationException>(() => run.WaitAsync(Patience, Ct));
 

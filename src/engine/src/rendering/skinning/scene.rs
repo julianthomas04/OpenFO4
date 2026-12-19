@@ -1,7 +1,7 @@
 use glam::Vec4;
 
 use super::bind_layout::SKINNED_GROUP;
-use super::character::CharacterInstance;
+use super::character::{CharacterInstance, RenderLayer};
 use super::gpu_mesh::GpuSkinnedPart;
 use crate::rendering::frustum::Aabb;
 
@@ -15,11 +15,12 @@ pub struct PartDraw {
     pub instance_index: u32,
 }
 
-/// Which characters a draw considers: those the camera sees, or those inside
-/// another view's frustum (a shadow cascade or lamp face).
+/// Which characters a draw considers: those of one layer the camera sees, or
+/// those inside another view's frustum (a shadow cascade or lamp face) and cast
+/// shadows.
 #[derive(Clone, Copy)]
 pub enum Visibility<'a> {
-    Camera,
+    Camera(RenderLayer),
     Frustum(&'a [Vec4; 6]),
 }
 
@@ -37,10 +38,22 @@ impl SkinnedScene<'_> {
         self.draws.is_empty()
     }
 
+    /// Whether `draw` would consider any character under `visibility`.
+    pub fn any_admitted(&self, visibility: Visibility) -> bool {
+        self.draws
+            .iter()
+            .any(|draw| self.admits(draw.character, visibility))
+    }
+
     fn admits(&self, character: usize, visibility: Visibility) -> bool {
         match visibility {
-            Visibility::Camera => self.visible[character],
-            Visibility::Frustum(planes) => !self.world_bounds[character].is_outside(planes),
+            Visibility::Camera(layer) => {
+                self.visible[character] && self.characters[character].kind().layer() == layer
+            }
+            Visibility::Frustum(planes) => {
+                self.characters[character].kind().casts_shadow()
+                    && !self.world_bounds[character].is_outside(planes)
+            }
         }
     }
 

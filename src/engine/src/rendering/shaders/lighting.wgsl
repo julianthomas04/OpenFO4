@@ -211,7 +211,11 @@ fn cascade_debug_tint(world_pos: vec3<f32>) -> vec3<f32> {
 
 fn light_cluster(p: ShadingPoint) -> u32 {
     let grid = frame.cluster_grid;
-    let tile = min(vec2<u32>(p.frag_xy * frame.viewport.zw * vec2<f32>(grid.xy)), grid.xy - 1u);
+    // The clusters are laid out by the world camera; the world camera's pixel of a viewmodel
+    // point is off the centre by the viewmodel pixel's offset times the half-angle tangent ratio.
+    let centre = 0.5 * frame.viewport.xy;
+    let world_xy = centre + (p.frag_xy - centre) * (1.0 - frame.viewmodel.x);
+    let tile = min(vec2<u32>(max(world_xy, vec2<f32>(0.0)) * frame.viewport.zw * vec2<f32>(grid.xy)), grid.xy - 1u);
     let depth = dot(p.world_pos - frame.camera_pos.xyz, frame.camera_forward.xyz);
     let slice = floor(log2(max(depth, MIN_CLUSTER_DEPTH)) * frame.cluster_z.z - frame.cluster_z.w) + 1.0;
     return cluster_index(tile, u32(clamp(slice, 0.0, f32(grid.z - 1u))), grid.x);

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 
-use super::demand::NO_DEMAND;
+use super::demand::{FULL_DETAIL, NO_DEMAND};
 use super::policy::ResidencyPolicy;
 use super::read_failure::ReadFailure;
 use super::stats::TextureStats;
@@ -630,6 +630,14 @@ impl TextureResidency {
         }
     }
 
+    /// Users that always draw at full detail (characters, the weapon in hand): the streamer's
+    /// demand sweep knows nothing of them, so they ask every frame.
+    pub fn note_full_detail(&mut self, handles: impl IntoIterator<Item = TextureHandle>) {
+        for handle in handles {
+            self.note_demand(handle.slot, FULL_DETAIL);
+        }
+    }
+
     /// Strongest demand the running sweep has seen for `slot`.
     pub fn sweep_demand(&self, slot: u32) -> f32 {
         self.sweep_demand[slot as usize]
@@ -860,7 +868,13 @@ impl TextureResidency {
         }
     }
 
-    /// The textures found broken since the last call.
+    /// Reports `asset`, which a user of textures found it cannot use, together with the textures
+    /// found broken: the caller of `take_broken` ends the game with it.
+    pub fn report_broken(&mut self, asset: BrokenAsset) {
+        self.broken.push(asset);
+    }
+
+    /// The assets found broken since the last call.
     pub fn take_broken(&mut self) -> Vec<BrokenAsset> {
         std::mem::take(&mut self.broken)
     }
@@ -1201,6 +1215,44 @@ impl TextureResidency {
     }
 }
 
+#[cfg(test)]
+impl TextureResidency {
+    /// Tracks `handle` as a texture whose file has not been read yet.
+    pub(crate) fn track_pending_for_test(&mut self, handle: TextureHandle) {
+        self.entries
+            .insert(handle.slot, Entry::placeholder_for_test(handle));
+    }
+
+    /// Tracks `handle` as a texture whose file does not exist and which shows its stand-in.
+    pub(crate) fn track_missing_for_test(&mut self, handle: TextureHandle) {
+        let mut entry = Entry::placeholder_for_test(handle);
+        entry.state = State::Missing;
+        self.entries.insert(handle.slot, entry);
+    }
+}
+
+#[cfg(test)]
+impl Entry {
+    fn placeholder_for_test(handle: TextureHandle) -> Self {
+        Self {
+            handle,
+            path: "textures/test.dds".to_owned(),
+            srgb: true,
+            placeholder_slot: 0,
+            state: State::Placeholder,
+            in_flight: false,
+            downgrade_since: None,
+            upgrade_failures: 0,
+            upgrade_retry_at: None,
+            transient_load_failures: 0,
+            load_retry_at: None,
+            behind_since: None,
+            undemanded_since: None,
+            last_failure: None,
+        }
+    }
+}
+
 fn result_bytes(result: &IoResult) -> u64 {
     result
         .outcome
@@ -1235,25 +1287,10 @@ mod tests {
     }
 
     fn placeholder_entry() -> Entry {
-        Entry {
-            handle: TextureHandle {
-                slot: 9,
-                generation: 1,
-            },
-            path: "textures/test.dds".to_owned(),
-            srgb: true,
-            placeholder_slot: 0,
-            state: State::Placeholder,
-            in_flight: false,
-            downgrade_since: None,
-            upgrade_failures: 0,
-            upgrade_retry_at: None,
-            transient_load_failures: 0,
-            load_retry_at: None,
-            behind_since: None,
-            undemanded_since: None,
-            last_failure: None,
-        }
+        Entry::placeholder_for_test(TextureHandle {
+            slot: 9,
+            generation: 1,
+        })
     }
 
     struct GpuFixture {
@@ -1386,6 +1423,33 @@ mod tests {
             "{broken:?}"
         );
         assert_eq!(gpu.residency.take_broken(), Vec::new(), "reported once");
+    }
+
+    #[test]
+    fn an_asset_a_user_found_broken_is_handed_over_once_with_the_broken_textures() {
+        let mut residency = residency();
+        let overdue = BrokenAsset::HeldWeaponTexturesOverdue {
+            waited: Duration::from_secs(30),
+            waiting: vec!["'rifle.dds' (read in flight)".to_owned()],
+        };
+        residency.report_broken(overdue.clone());
+        assert_eq!(residency.take_broken(), vec![overdue]);
+        assert_eq!(residency.take_broken(), Vec::new());
+    }
+
+    #[test]
+    fn full_detail_demand_is_noted_for_every_handle_and_for_no_other_slot() {
+        let mut residency = residency();
+        let handles = [3, 5].map(|slot| TextureHandle {
+            slot,
+            generation: 1,
+        });
+
+        residency.note_full_detail(handles);
+
+        assert_eq!(residency.sweep_demand(3), FULL_DETAIL);
+        assert_eq!(residency.sweep_demand(5), FULL_DETAIL);
+        assert_eq!(residency.sweep_demand(4), NO_DEMAND);
     }
 
     #[test]

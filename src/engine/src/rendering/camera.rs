@@ -26,11 +26,15 @@ impl Camera {
     }
 
     pub fn projection_matrix(&self) -> glam::Mat4 {
-        glam::Mat4::perspective_infinite_reverse_rh(self.fovy.to_radians(), self.aspect, self.znear)
+        self.projection_with_fovy(self.fovy)
     }
 
     pub fn build_view_projection_matrix(&self) -> glam::Mat4 {
         self.projection_matrix() * self.view_matrix()
+    }
+
+    pub fn projection_with_fovy(&self, fovy: f32) -> glam::Mat4 {
+        glam::Mat4::perspective_infinite_reverse_rh(fovy.to_radians(), self.aspect, self.znear)
     }
 
     /// Unit view direction; view-space depth is the distance along it.
@@ -128,6 +132,11 @@ impl CameraController {
             -std::f32::consts::FRAC_PI_2 + 0.01,
             std::f32::consts::FRAC_PI_2 - 0.01,
         );
+    }
+
+    /// Radians the view turns per count of raw mouse motion, on both axes.
+    pub fn sensitivity(&self) -> f32 {
+        self.sensitivity
     }
 
     pub fn yaw(&self) -> f32 {

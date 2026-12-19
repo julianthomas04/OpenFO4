@@ -4,6 +4,8 @@ using AssetConverter;
 using AssetConverter.ShaderTranslation;
 using AssetConverter.ShaderTranslation.Archive;
 using AssetConverter.ShaderTranslation.Dxbc;
+using AssetConverter.ShaderTranslation.Installation;
+using AssetConverter.ShaderTranslation.Wgsl;
 using InstallerTests.Archives;
 using InstallerTests.Support;
 using NiflySharp;
@@ -18,17 +20,25 @@ namespace InstallerTests.Nif
     /// <summary>Real effect-group catalogue stand-in: one vertex and one pixel shader per descriptor pair, with signatures that link.</summary>
     internal static class EffectCatalogFixture
     {
+        public const int EffectGroup = 4;
+
+        public static ManifestFamily Family(string fingerprint) =>
+            new("effect", EffectGroup, fingerprint, "effect_{stage}_{descriptor:x8}", 0, 0, NanPolicy.Unspecified, [], []);
+
+        /// <summary>A catalogue over <paramref name="fxp"/> whose manifest family carries the archive's own fingerprint.</summary>
+        public static FxpEffectShaderCatalog Over(FxpFile fxp) => new(fxp, Family(FxpFamilyLocator.Fingerprint(fxp, EffectGroup)));
+
         public static FxpEffectShaderCatalog With(params (uint Vertex, uint Pixel)[] pairs)
         {
             var vertex = pairs.Select(p => (p.Vertex, Dxbc: Stage(ShaderStage.Vertex, p.Vertex))).DistinctBy(v => v.Vertex).ToList();
             var pixel = pairs.Select(p => (p.Pixel, Dxbc: Stage(ShaderStage.Pixel, p.Pixel))).DistinctBy(v => v.Pixel).ToList();
-            var groups = Enumerable.Range(0, FxpEffectShaderCatalog.EffectGroup + 1)
-                .Select(i => i == FxpEffectShaderCatalog.EffectGroup
+            var groups = Enumerable.Range(0, EffectGroup + 1)
+                .Select(i => i == EffectGroup
                     ? new FxpGroupHeader((uint)vertex.Count, 0, 0, (uint)pixel.Count, 0)
                     : new FxpGroupHeader(0, 0, 0, 0, 0)).ToList();
             var entries = vertex.Select(v => (v.Vertex, v.Dxbc)).Concat(pixel.Select(p => (p.Pixel, p.Dxbc)))
-                .Select((e, i) => new FxpEntry(i, FxpEffectShaderCatalog.EffectGroup, e.Item1, ReadOnlyMemory<byte>.Empty, e.Dxbc)).ToList();
-            return new FxpEffectShaderCatalog(new FxpFile(groups, entries));
+                .Select((e, i) => new FxpEntry(i, EffectGroup, e.Item1, ReadOnlyMemory<byte>.Empty, e.Dxbc)).ToList();
+            return Over(new FxpFile(groups, entries));
         }
 
         private static byte[] Stage(ShaderStage stage, uint descriptor)

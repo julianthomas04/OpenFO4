@@ -46,7 +46,7 @@ impl State {
         }
     }
 
-    fn world_is_shown(&self) -> bool {
+    pub(in crate::rendering) fn world_is_shown(&self) -> bool {
         self.flow.phase() == Phase::InGame
             && self.flow.overlay_alpha() == 0.0
             && self.sim.player_eye().is_some()

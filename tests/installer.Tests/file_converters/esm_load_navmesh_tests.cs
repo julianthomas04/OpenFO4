@@ -558,9 +558,12 @@ namespace InstallerTests
             fixture.CopyDatabaseTo(_dbPath);
         }
 
+        string FreshDatabasePath => Path.Combine(_directory.Path, "fresh.db");
+
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(_dbPath);
+            EsmDatabaseConnections.ReleasePooled(FreshDatabasePath);
             _directory.Dispose();
         }
 
@@ -621,7 +624,7 @@ namespace InstallerTests
         [Fact]
         public async Task LoadingTheEsmWithASystemicNavMeshFailure_AbortsTheLoad()
         {
-            var strict = new ESMLoader(Path.Combine(_directory.Path, "fresh.db")) { Memory = MemoryBudget.Unlimited(), NavMeshMaxSkippedFraction = 0 };
+            var strict = new ESMLoader(FreshDatabasePath) { Memory = MemoryBudget.Unlimited(), NavMeshMaxSkippedFraction = 0 };
 
             await Assert.ThrowsAsync<NavMeshExtractionException>(() =>
                 strict.LoadESMAsync(_fixture.EsmPath, ct: TestContext.Current.CancellationToken));
@@ -646,21 +649,20 @@ namespace InstallerTests
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(Path.Combine(_directory.Path, "data.db"));
             _directory.Dispose();
         }
 
         string CreateLegacyDatabase()
         {
             string path = Path.Combine(_directory.Path, "data.db");
-            using (var legacy = new SqliteConnection($"Data Source={path}"))
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
             {
                 legacy.Open();
                 legacy.Execute("CREATE TABLE navigation_meshes (form_key TEXT PRIMARY KEY, editor_id TEXT)");
                 legacy.Execute("INSERT INTO navigation_meshes VALUES ('000001:A.esm', 'Old')");
                 legacy.Execute("INSERT INTO navigation_meshes VALUES ('000002:A.esm', 'Older')");
             }
-            SqliteConnection.ClearAllPools();
             return path;
         }
 
@@ -702,7 +704,7 @@ namespace InstallerTests
                 manager.Connection.Execute("INSERT INTO records (form_key, record_type, editor_id, source_plugin) VALUES ('000001:A.esm', 'NVNM', 'Old', 'A.esm')");
                 manager.Connection.Execute("INSERT INTO records (form_key, record_type, editor_id, source_plugin) VALUES ('000002:A.esm', 'NVNM', 'Older', 'A.esm')");
             }
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(path);
 
             await NavMeshFixture.Loader(path).ReloadTablesAsync(fixture.EsmPath, TableReloadPlan.Create(["navigation_meshes"]), TestContext.Current.CancellationToken);
 

@@ -13,7 +13,9 @@ Sidecar schema:
       { "type": "sphere",  "center": [x,y,z], "radius": r },
       { "type": "capsule", "center": [x,y,z], "rotation": [x,y,z,w], "radius": r,
         "height": h },       // h = full height incl. both caps, axis = local Y
-      { "type": "convex",  "vertices": [[x,y,z], ...] },
+      { "type": "convex",  "vertices": [[x,y,z], ...],
+        "convex_radius": r },   // Havok convex radius, same unit and scale as the vertices; the
+                                // collision surface is the hull grown by r; 0.0 = none
       { "type": "trimesh", "vertices": [[x,y,z], ...], "indices": [[a,b,c], ...] },
       // every shape also carries "node": the name of the NiNode that owns the
       // collision object, matching the node name in the converted GLB, and
@@ -221,6 +223,9 @@ _IDENTITY_ROT = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 _IDENTITY_EPSILON = 1e-6
 _BONE_SCALE_TOLERANCE = 1e-3
 _CAPSULE_AXIS = (0.0, 1.0, 0.0)
+# A convex radius above this (Havok metres, 1 m = 7 output units) is taken for corrupt data: the largest one surveyed in the game's own
+# meshes is 0.1 m, so this is ten times that.
+_MAX_CONVEX_RADIUS = 1.0
 _DEGENERATE_CAPSULE_LENGTH = 1e-6
 # A constraint's two pivots must meet at the rest pose within this fraction of the bone
 # length (but never tighter than the floor, for bones that start at the same point).
@@ -228,14 +233,17 @@ _PIVOT_TOLERANCE_FRACTION = 0.02
 _PIVOT_TOLERANCE_FLOOR = 0.01
 _MAX_REPORTED_DEFECTS = 5
 
-# FO4 shape vertices are node-local: the Havok BodyCInfo pose is redundant with the
-# owning NiNode's world transform (its rotation equals the node's world rotation; its
-# position is a centre-of-mass hint or zero). Re-applying it would double-rotate mirrored
-# statics (RedRExtAllMirror01, RedRExtFlr03), whose visual verts are pre-baked. So a
+# FO4 shape vertices are node-local: the Havok BodyCInfo pose does not place the shape. It
+# matches the owning NiNode's world transform only for some bodies; its position is often
+# zero, and applying it would double-rotate mirrored statics (RedRExtAllMirror01,
+# RedRExtFlr03), whose visual verts are pre-baked. So a
 # top-level body transform is replaced by this identity and the owning node's full world
-# transform is applied instead (see _node_world_nif). Compound child transforms are
-# instance-local and stay intact.
+# transform is applied instead (see _node_world_nif). Compound child transforms, compressed
+# meshes included, are instance-local and stay intact (see _instance_placement).
 _NODE_LOCAL_POSE = bhk.BodyTransform(position=(0.0, 0.0, 0.0), rotation=_IDENTITY_ROT)
+# Relative difference within which an instance scale counts as uniform and as the owning
+# node's world scale (see _instance_placement); every instance in the game's meshes is within 1e-3 of both.
+_INSTANCE_SCALE_TOLERANCE = 1e-3
 
 
 def _build_parent_map(blocks) -> dict:
@@ -374,6 +382,16 @@ def _quat_from_axis(direction):
     return [x / norm, y / norm, z / norm, w / norm]
 
 
+def _output_convex_radius(shape) -> float:
+    """The Havok convex radius of a hull-carrying shape in output units (scaled like its vertices). Raises
+    ValueError for a negative, non-finite or absurd radius, so the shape is reported and skipped like any
+    other undecodable one instead of being written."""
+    radius = shape.convex_radius
+    if not (math.isfinite(radius) and 0.0 <= radius <= _MAX_CONVEX_RADIUS):
+        raise ValueError(f"convex radius {radius} of {shape.name} is not within 0..{_MAX_CONVEX_RADIUS}")
+    return radius * S
+
+
 def _capsule_entry(a, b, radius: float, material: int) -> dict:
     """Sidecar capsule for the segment a-b with the given radius (all in output units);
     a point-like segment degenerates to a sphere."""
@@ -433,7 +451,10 @@ def _place_entries(entries, rot, scale, offset) -> list:
                 return {**e, "center": place(e["center"])}
             a, b = _capsule_segment(e)
             return _capsule_entry(place(a), place(b), e["radius"] * scale, e["material"])
-        return {**e, "vertices": place_all(e["vertices"])}
+        moved = {**e, "vertices": place_all(e["vertices"])}
+        if "convex_radius" in e and not pure_shift:
+            moved["convex_radius"] = e["convex_radius"] * scale
+        return moved
 
     return [placed(e) for e in entries]
 
@@ -473,6 +494,28 @@ def _compose(parent, child):
         pr[2][0] * cp[0] + pr[2][1] * cp[1] + pr[2][2] * cp[2] + pp[2],
     )
     return bhk.BodyTransform(position=rp, rotation=rr)
+
+
+def _instance_placement(transform, node_scale: float):
+    """(transform, problem) of a compound instance, as the transform applies before the owning node's
+    world transform, scale included.
+
+    Havok places an instance's child at R * (s * v) + t in the compound's frame, which is the owning
+    node's frame without its scale, and s is the node's world scale. The node applies s afterwards,
+    so the instance contributes R * v + t / s. The transform is None when the rule cannot place the
+    instance (a scale that is not uniform and positive); the problem says why, or why the instance
+    is placed although its scale is not the node's world scale, and is None otherwise."""
+    if transform is None:
+        transform = _NODE_LOCAL_POSE
+    scale = transform.scale
+    uniform = scale[0] > 0.0 and all(abs(axis - scale[0]) <= _INSTANCE_SCALE_TOLERANCE * scale[0] for axis in scale)
+    if not uniform:
+        return None, f"scale ({scale[0]:g}, {scale[1]:g}, {scale[2]:g}) is not uniform and positive; not placed"
+    problem = None
+    if abs(scale[0] - node_scale) > _INSTANCE_SCALE_TOLERANCE * node_scale:
+        problem = f"scale {scale[0]:.4f} is not the owning node's world scale {node_scale:.4f}; placed as if it were"
+    placed = bhk.BodyTransform(position=tuple(c / scale[0] for c in transform.position), rotation=transform.rotation)
+    return placed, problem
 
 
 def _bake_verts(transform, verts):
@@ -558,20 +601,32 @@ def _trimesh_entries(shape, transform, inherited_material: int) -> list:
     return entries
 
 
-def _shape_to_entries(shape, parent_transform, out, material: int = 0):
+def _shape_to_entries(shape, parent_transform, out, material: int = 0, node_scale: float = 1.0,
+                      problems: Optional[list] = None):
     """Flatten a CollisionShape tree into ColShapeEntry dicts.
 
     `material` is the BGS material hash inherited from the enclosing shape; a shape with its own
-    hash (the shape's user data) overrides it. It is stamped onto every emitted non-compound entry."""
+    hash (the shape's user data) overrides it. It is stamped onto every emitted non-compound entry.
+    A compound's children are placed by _instance_placement under the owning node's world scale
+    `node_scale`; each placement problem is appended to `problems`, and raises ValueError when there
+    is no list to take it."""
     material = shape.material_hash or material
-    if shape.shape_type == "compound":
-        composed = _compose(parent_transform, shape.transform)
-        for c in shape.children:
-            _shape_to_entries(c, composed, out, material=material)
+    if shape.shape_type != "compound":
+        _leaf_entries(shape, _compose(parent_transform, shape.transform), out, material)
         return
+    composed = _compose(parent_transform, shape.transform)
+    for child in shape.children:
+        placement, problem = _instance_placement(child.transform, node_scale)
+        if problem is not None:
+            if problems is None:
+                raise ValueError(f"{child.shape_type} child {child.name}: {problem}")
+            problems.append(f"compound {child.shape_type} child: {problem}")
+        if placement is not None:
+            _leaf_entries(child, _compose(composed, placement), out, child.material_hash or material)
 
-    tr = _compose(parent_transform, shape.transform)
 
+def _leaf_entries(shape, tr, out, material: int) -> None:
+    """The entries of one leaf shape placed by the transform `tr`, stamped with `material`."""
     if shape.shape_type == "sphere":
         hv = tr.position if tr else (0.0, 0.0, 0.0)
         gv = _havok_to_godot(hv)
@@ -594,6 +649,7 @@ def _shape_to_entries(shape, parent_transform, out, material: int = 0):
         out.append({
             "type": "convex",
             "vertices": _bake_verts(tr, shape.verts),
+            "convex_radius": _output_convex_radius(shape),
             "material": material,
         })
         return
@@ -820,6 +876,15 @@ class SidecarResult(NamedTuple):
 _PHYSICS_SYSTEM_BLOCK_TYPE = b"bhkPhysicsSystem"
 
 
+def _report_compound_defects(nif_path: Path, pid: int, compound, placement_problems: list) -> None:
+    """Report, once per kind, a compound's instances that were not decoded or not placed by the rule."""
+    kinds = [(f"compound child of class {dropped.class_name} dropped: {dropped.reason}" if dropped.class_name
+              else f"compound instance dropped: {dropped.reason}") for dropped in compound.dropped_children]
+    for kind, count in sorted(collections.Counter(kinds + placement_problems).items()):
+        times = f" ({count} instances)" if count > 1 else ""
+        _report_message(f"{nif_path}: physics system {pid} body {compound.body_index}: {kind}{times}")
+
+
 def _may_contain_collision(nif_bytes: bytes) -> bool:
     """False when the NIF provably yields no sidecar. A sidecar needs a (NiNode, bhkPhysicsSystem)
     pair, i.e. a block whose type name in the header's block-type table is exactly
@@ -910,26 +975,29 @@ def process_nif(nif_path: Path, out_path: Path) -> Optional[SidecarResult]:
                 nif_dynamic = True
                 if s.physics.mass > nif_mass:
                     nif_mass = s.physics.mass
-            # Drop body transform on top-level shape. Compound-child
-            # transforms are instance-local and stay untouched.
+            # Drop body transform on top-level shape. Compound-child transforms,
+            # compressed meshes included, are instance-local and stay untouched.
             if s.transform is not None:
                 s.transform = _NODE_LOCAL_POSE
-            local_entries: list = []
-            try:
-                _shape_to_entries(s, None, local_entries)
-            except DECODE_ERRORS as e:
-                _report_problem(f"{nif_path}: shape of physics system {pid} undecodable", e)
-                continue
-
             # The name and the placement offset come from the same node: the one that
             # owns this body, so the entry lands where the GLB writer put that node.
             body_key = (pid, s.body_index)
-            if s.body_index is not None:
-                body_shapes.setdefault(body_key, []).extend(local_entries)
-
             owner_id = body_owners.get(body_key, node_id)
             rot, scale, trans = _node_world_nif(blocks, parent_of, owner_id)
             owner_name = _owning_node_name(blocks, owner_id)
+
+            local_entries: list = []
+            placement_problems: list = []
+            try:
+                _shape_to_entries(s, None, local_entries, node_scale=scale, problems=placement_problems)
+            except DECODE_ERRORS as e:
+                _report_problem(f"{nif_path}: shape of physics system {pid} undecodable", e)
+                continue
+            if s.shape_type == "compound":
+                _report_compound_defects(nif_path, pid, s, placement_problems)
+            if s.body_index is not None:
+                body_shapes.setdefault(body_key, []).extend(local_entries)
+
             layer = _shape_layer(physics_by_pid, pid, s.body_index)
             if layer is None and body_key not in layerless_reported:
                 layerless_reported.add(body_key)

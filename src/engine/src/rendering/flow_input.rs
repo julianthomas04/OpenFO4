@@ -6,6 +6,9 @@ use winit::keyboard::KeyCode;
 
 use super::grab_input::SpinButton;
 use super::load_transition::routed_art_key;
+use super::mouse_capture::MouseOwner;
+use super::pipboy_key::{self, PipboyKeyInput};
+use super::quick_loot_input;
 use super::stream_settle::{self, ColliderSettle, StreamReport};
 use super::{ResolvedTarget, State};
 use crate::game_flow::{FlowAction, FlowEvent, Phase, SpawnLocation, StreamCounts};
@@ -59,6 +62,12 @@ impl State {
         }
     }
 
+    /// Follows a walk key's physical state while the Pip-Boy takes the key: the player stands
+    /// still meanwhile, and what is held when the arm is down is what walks on.
+    pub fn track_walk_key(&mut self, code: KeyCode, pressed: bool) {
+        self.walk_keys.follow_direction_key(code, pressed);
+    }
+
     pub fn handle_pointer_pressed(&mut self) {
         let art_shown = self.art_shown();
         self.load_screens
@@ -78,17 +87,32 @@ impl State {
     /// release.
     pub fn handle_focus_lost(&mut self) {
         self.load_screens.focus_lost();
-        self.grab_input.reset();
+        let ready = self.grab_input.reset();
+        self.end_ready_key(ready);
+        pipboy_key::follow(self, PipboyKeyInput::FocusLost);
     }
 
-    /// `lines` is the wheel's travel in lines, positive away from the user.
+    /// `lines` is the wheel's travel in lines, positive away from the user: it moves the
+    /// quick-loot selection while the list takes input, else it scrolls the menu list.
     pub fn handle_wheel(&mut self, lines: f32) {
-        self.flow.scroll(lines);
+        let around = self.quick_loot_surroundings();
+        let flow = &mut self.flow;
+        quick_loot_input::feed_wheel(
+            &mut self.quick_loot_wheel,
+            lines,
+            around,
+            &mut self.sim,
+            |lines| flow.scroll(lines),
+        );
     }
 
     /// Whether the developer window is shown and so takes pointer and keyboard input.
     pub fn developer_window_visible(&self) -> bool {
         self.flow.developer_window_visible() && !self.loading_screen_preview_open()
+    }
+
+    pub fn mouse_owner(&self) -> MouseOwner {
+        self.mouse_capture.owner()
     }
 
     /// Whether the player asked to quit from the main menu.
@@ -143,7 +167,7 @@ impl State {
             FlowAction::BeginPlay(location) => self.begin_play(&location),
             FlowAction::ReleaseFoldHold => self.sim.set_fold_hold(false),
             FlowAction::LockCursor => {
-                self.mouse_capture.set_locked(!self.freeze_camera);
+                self.mouse_capture.set_locked(!self.release_cursor);
                 self.mouse_capture.apply(&self.window);
             }
             FlowAction::UnlockCursor => {
@@ -159,6 +183,9 @@ impl State {
     fn begin_play(&mut self, location: &SpawnLocation) {
         let target = ResolvedTarget::picked_spawn(location);
         self.sim.set_fold_hold(true);
+        if !std::mem::replace(&mut self.new_game_begun, true) {
+            self.new_game_pending = true;
+        }
         self.load_spawn_cell = target.grid;
         self.pending_teleport = Some(target);
     }

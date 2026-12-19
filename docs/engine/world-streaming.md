@@ -25,6 +25,12 @@ in check. The main thread integrates them into the GPU, the simulation and the
 navmesh within a per-frame budget. Behind a loading screen these budgets are
 wide; during play they are small and paced to the frame rate.
 
+A worker decides what a placed reference draws and collides as in
+`resolve_ref_model` (`world_streamer/ref_model.rs`), and groups the collision
+placements in `world_streamer/cell_collision.rs`. The offline
+[collider cache bake](simulation.md#collider-cache) walks cells with the same
+functions, so its blob keys match the ones a cell load asks for.
+
 Every request carries a worldspace generation, so work started for a previous
 world is discarded instead of corrupting the new one.
 

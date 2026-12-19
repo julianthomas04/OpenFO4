@@ -1127,6 +1127,26 @@ mod tests {
         })
     }
 
+    #[test]
+    fn the_world_frame_leaves_the_viewmodel_origin_at_zero_wherever_the_camera_is() {
+        let state = state_with(Environment::Exterior, true, true, true);
+        let camera = Camera {
+            eye: crate::rendering::first_person::test_eyes::FAR_SPAWN,
+            ..test_camera()
+        };
+        let frame = state.frame_uniform(&FrameInputs {
+            camera: &camera,
+            cascades: None,
+            viewport: UVec2::new(64, 64),
+            max_anisotropy: 1,
+            texture_feedback: UVec4::ZERO,
+            elapsed_seconds: 0.0,
+            camera_water: CameraWater::default(),
+        });
+        assert_eq!(frame.camera_pos.truncate(), camera.eye);
+        assert_eq!(frame.viewmodel, Vec4::ZERO);
+    }
+
     fn uploaded_cube(state: &LightingState) -> [Vec4; AMBIENT_CUBE_FACES] {
         frame_of(state).ambient_cube
     }

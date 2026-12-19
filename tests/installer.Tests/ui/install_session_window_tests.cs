@@ -6,6 +6,7 @@ using AssetConverter.Progress;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Threading;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Ui
@@ -72,7 +73,7 @@ namespace InstallerTests.Ui
                 return Environment.CurrentManagedThreadId;
             });
 
-            using var session = await Task.Run(() => InstallSession.StartInOpenWindow(viewModel, new HeadlessWindow(_session), LogPath, new InstallOptions()));
+            using var session = await Task.Run(() => InstallSession.StartInOpenWindow(viewModel, new HeadlessWindow(_session), LogPath, new InstallOptions(), console: FlowConsole.Process));
 
             Assert.NotEmpty(changedOn);
             Assert.All(changedOn, id => Assert.Equal(uiThreadId, id));

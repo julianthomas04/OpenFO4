@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main, development]
   pull_request:
 
 concurrency:
@@ -56,7 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/engine
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development' }}
       - name: cargo clippy
         working-directory: src/engine
         run: cargo clippy --all-targets --locked -- -D warnings
@@ -67,12 +68,30 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src/engine
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development' }}
+          cache-on-failure: true
+      - name: cargo test
+        working-directory: src/engine
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: cargo test --locked
+
+  rust-coverage:
+    name: rust-coverage
+    if: ${{ github.event_name == 'push' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/engine
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development' }}
           cache-on-failure: true
       - uses: taiki-e/install-action@v2
         with:
@@ -83,9 +102,9 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: |
           New-Item -ItemType Directory -Force ../../coverage/rust | Out-Null
-          cargo llvm-cov --locked --lcov --output-path ../../coverage/rust/lcov.info
+          cargo llvm-cov --no-rustc-wrapper --locked --lcov --output-path ../../coverage/rust/lcov.info
       - name: Coverage summary
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('coverage/rust/lcov.info') != '' }}
         working-directory: src/engine
         run: |
           cargo llvm-cov report --summary-only | Tee-Object -FilePath ../../coverage/rust/summary.txt | Out-Null
@@ -106,7 +125,7 @@ jobs:
             '</details>'
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('coverage/rust/lcov.info') != '' }}
         with:
           name: rust-coverage
           path: coverage/rust
@@ -170,7 +189,16 @@ jobs:
           path: ~/.nuget/packages
           key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
       - name: Format check
-        run: dotnet format OpenFO4.sln --no-restore --verify-no-changes
+        run: |
+          # dotnet-format sometimes loses the output of its `dotnet --version` probe: https://github.com/dotnet/sdk/issues/44957
+          $maxAttempts = 3
+          for ($attempt = 1; ; $attempt++) {
+            dotnet format OpenFO4.sln --no-restore --verify-no-changes 2>&1 | Tee-Object -Variable formatOutput
+            $formatExit = $LASTEXITCODE
+            if ($formatExit -eq 0 -or $attempt -ge $maxAttempts -or "$formatOutput" -notmatch 'Unable to locate dotnet CLI') { break }
+            Write-Host "dotnet format hit the CLI probe flake (attempt $attempt of $maxAttempts), retrying"
+          }
+          exit $formatExit
       - name: Build (warnings are errors)
         run: dotnet build OpenFO4.sln -c Release --no-restore -warnaserror
       - name: Locate naga-cli (same version as the engine's naga)
@@ -201,13 +229,13 @@ jobs:
       - name: Test with coverage
         run: dotnet test OpenFO4.sln -c Release --no-build --collect:"XPlat Code Coverage" --results-directory coverage/dotnet/raw
       - name: Coverage report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('coverage/dotnet/raw/**/coverage.cobertura.xml') != '' }}
         run: |
           dotnet tool run reportgenerator "-reports:coverage/dotnet/raw/**/coverage.cobertura.xml" "-targetdir:coverage/dotnet/report" "-reporttypes:MarkdownSummaryGithub;TextSummary;Cobertura"
           "## C# coverage (reported only, no target)" | Add-Content -Path $env:GITHUB_STEP_SUMMARY
           Get-Content coverage/dotnet/report/SummaryGithub.md | Add-Content -Path $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('coverage/dotnet/raw/**/coverage.cobertura.xml') != '' }}
         with:
           name: dotnet-coverage
           path: coverage/dotnet/report

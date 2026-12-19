@@ -18,6 +18,10 @@ namespace InstallerTests
     {
         const int DeletedFlag = 0x20;
         public const string ModelOfWall = @"Architecture\Wall01.nif";
+        public const string InteriorName = "Fixture Hall";
+        public const string MapRegionName = "Fixture District";
+        public const int MapRegionPriority = 70;
+        public const int NamelessMapRegionPriority = 5;
 
         static LoadedFixtureDatabase() => DefaultTypeMap.MatchNamesWithUnderscores = true;
 
@@ -58,7 +62,7 @@ namespace InstallerTests
 
         public ValueTask DisposeAsync()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(DatabasePath);
             _directory.Dispose();
             return ValueTask.CompletedTask;
         }
@@ -79,7 +83,8 @@ namespace InstallerTests
 
         /// <summary>
         /// Copies the database with SQLite's backup API, waiting out any checkpoint. A plain file copy can tear: the loaded
-        /// database still sits in the write-ahead log, and any test clearing the connection pools checkpoints it into the file.
+        /// database still sits in the write-ahead log, and a checkpoint (closing its last connection, for one) moves it into the file
+        /// while the copy reads.
         /// </summary>
         public void CopyDatabaseTo(string path)
         {
@@ -136,6 +141,8 @@ namespace InstallerTests
             plugin.AddStatic("WallStatic", ModelOfWall);
             plugin.AddStatic("MarkerStatic", @"Markers\Marker.nif", TinyPlugin.MarkerFlag);
             plugin.AddDoor("DoorBase", @"Doors\Door01.nif");
+            plugin.AddDoor("AutomaticNoTextDoor", @"Doors\Door01.nif").Flags = Door.Flag.Automatic | Door.Flag.NoToText;
+            DescribeRegions(plugin);
             plugin.AddCollisionLayer("LayerStatic", layer => { layer.Index = 1; layer.Flags = CollisionLayer.Flag.TriggerVolume; });
             plugin.AddCollisionLayer("LayerCharacter", layer =>
             {
@@ -164,11 +171,13 @@ namespace InstallerTests
             plugin.AddLandscapeTexture("GrassTexture");
             DescribeGrass(plugin);
             DescribeWeather(plugin);
+            DescribeItems(plugin);
             DescribeExteriorRefs(plugin);
             DescribeLandscape(plugin);
             DescribeInterior(plugin);
             NavMeshFixture.Describe(plugin);
             DescribePipboyRecords(plugin);
+            SelfAnimationFixture.Describe(plugin);
         }
 
         public const string FixtureMapImage = @"Interface\Pip-Boy\FixtureMap_d.dds";
@@ -306,6 +315,130 @@ namespace InstallerTests
             plugin.AddWeapon("TestPistolNoDefault", @"Weapons\Test\Dummy.nif", weapon =>
                 weapon.ObjectTemplates = [new ObjectTemplate<Weapon.Property> { Name = "Only", AddonIndex = -1 }]);
             plugin.AddWeapon("TestGrenade", @"Weapons\Grenade.nif");
+            plugin.AddArmor("TestArmorWithDefaultMods", armor => armor.ObjectTemplates = [
+                new ObjectTemplate<Armor.Property> { Name = "Alternative", AddonIndex = -1 },
+                new ObjectTemplate<Armor.Property>
+                {
+                    Name = "Default",
+                    AddonIndex = -1,
+                    Default = true,
+                    Includes = [new ObjectTemplateInclude { Mod = new FormLink<IObjectModificationGetter>(plugin.FormKeyOf("ModGrip")) }],
+                },
+            ]);
+        }
+
+        public const int StackCount = 37;
+        public const int OwnerFactionRank = 4;
+        public const int SecondFactionRank = 1;
+        public const int ComponentCount = 3;
+        public const int SecondComponentCount = 12;
+        public const int LeveledListChanceNone = 80;
+        public const int EntryChanceNone = 29;
+        public const int ListMaxCount = 3;
+        public const int RefOwnerRank = 3;
+        public const int CellOwnerRank = 2;
+        public const LockLevel FixtureLockLevel = LockLevel.Advanced;
+        const int JunkPadding = 0x263600;
+
+        static void DescribeItems(TinyPlugin plugin)
+        {
+            plugin.AddFaction("OwnerFaction");
+            plugin.AddFaction("SecondFaction");
+            plugin.AddFaction("CellFaction");
+            plugin.AddNpc("OwnerNpc", npc =>
+            {
+                npc.Factions.Add(MembershipOf(plugin, "OwnerFaction", OwnerFactionRank));
+                npc.Factions.Add(MembershipOf(plugin, "SecondFaction", SecondFactionRank));
+            });
+            plugin.AddNpc("FactionlessNpc");
+
+            plugin.AddComponent("ScrapComponent");
+            plugin.AddComponent("WireComponent");
+            plugin.AddMiscItem("ComponentMisc", @"Items\Tin.nif", misc =>
+            {
+                misc.Components = [ComponentOf(plugin, "ScrapComponent", ComponentCount), ComponentOf(plugin, "WireComponent", SecondComponentCount)];
+            });
+            plugin.AddMiscItem("PlainMisc", @"Items\Pebble.nif");
+            plugin.AddMiscItem("MarkerMisc", @"Markers\Dummy.nif");
+            plugin.AddMiscItem("SlashedMarkerMisc", "markers/dummymarkers/trapdummy.nif");
+            plugin.AddMiscItem("MeshesPrefixedMarkerMisc", @"Meshes\MARKERS\Dummy.nif");
+            plugin.AddMiscItem("NestedMarkersMisc", @"Props\Markers\Prop.nif");
+            plugin.AddMiscItem("ModellessMisc", null);
+            plugin.AddWeapon("MarkerWeapon", @"markers\dummymarkers\Dummy.nif");
+            plugin.AddArmor("MarkerArmor", armor => armor.WorldModel = WorldModelOf(@"Markers\Dummy.nif"));
+            plugin.AddArmor("PlainArmor", armor => armor.WorldModel = WorldModelOf(@"Armor\Plain.nif"));
+            plugin.AddLeveledNpc("ChanceLeveledNpcList", list => list.ChanceNone = new Percent(LeveledListChanceNone / 100.0));
+
+            plugin.AddSoundDescriptor("ItemPickupSound", descriptor => descriptor.Data = new SoundDescriptorStandardData());
+            plugin.AddSoundDescriptor("ItemPutDownSound", descriptor => descriptor.Data = new SoundDescriptorStandardData());
+            plugin.AddArmor("SoundArmor", armor =>
+            {
+                armor.PickUpSound.FormKey = plugin.FormKeyOf("ItemPickupSound");
+                armor.PutDownSound.FormKey = plugin.FormKeyOf("ItemPutDownSound");
+            });
+            plugin.AddArmor("SilentArmor");
+            plugin.AddLeveledItem("FixtureLeveledList");
+            plugin.AddLeveledItem("ChanceLeveledList", list => list.ChanceNone = new Percent(LeveledListChanceNone / 100.0));
+            plugin.AddGlobal("ChanceNoneGlobal", mod => new GlobalFloat(mod) { Data = 0.25f });
+            plugin.AddLeveledItem("ExtendedLeveledList", list =>
+            {
+                list.Global.FormKey = plugin.FormKeyOf("ChanceNoneGlobal");
+                list.MaxCount = ListMaxCount;
+                list.Entries =
+                [
+                    LeveledEntryOf(plugin, "PlainMisc", level: 1, count: 2, chanceNone: EntryChanceNone),
+                    LeveledEntryOf(plugin, "PlainMisc", level: 5, count: 1, chanceNone: 0),
+                ];
+            });
+            plugin.AddKey("FixtureKey");
+            plugin.AddFormList("ContainerFilterList");
+            plugin.AddContainer("ExtrasContainer", container =>
+            {
+                container.TakeAllSound.FormKey = plugin.FormKeyOf("ItemPickupSound");
+                container.FilterList.FormKey = plugin.FormKeyOf("ContainerFilterList");
+            });
+            plugin.AddContainer("BareContainer");
+        }
+
+        // The writer truncates the fraction to a byte, and 29 / 100.0 * 100 is 28.999999999999996, so the byte's centre is written instead.
+        static double ByteCenteredFraction(double percent) => (percent + 0.5) / 100.0;
+
+        static LeveledItemEntry LeveledEntryOf(TinyPlugin plugin, string itemEditorId, short level, short count, double chanceNone)
+        {
+            var data = new LeveledItemEntryData { Level = level, Count = count, ChanceNone = new Percent(ByteCenteredFraction(chanceNone)) };
+            data.Reference.FormKey = plugin.FormKeyOf(itemEditorId);
+            return new LeveledItemEntry { Data = data };
+        }
+
+        static LockData LockOf(TinyPlugin plugin, string? keyEditorId)
+        {
+            var data = new LockData { Level = FixtureLockLevel, Flags = LockData.Flag.LeveledLock };
+            if (keyEditorId != null) data.Key.FormKey = plugin.FormKeyOf(keyEditorId);
+            return data;
+        }
+
+        static GenderedItem<ArmorModel?> WorldModelOf(string model) =>
+            new(new ArmorModel { Model = new Model { File = model } }, null);
+
+        static RankPlacement MembershipOf(TinyPlugin plugin, string factionEditorId, int rank)
+        {
+            var membership = new RankPlacement { Rank = (sbyte)rank };
+            membership.Faction.FormKey = plugin.FormKeyOf(factionEditorId);
+            return membership;
+        }
+
+        static MiscItemComponent ComponentOf(TinyPlugin plugin, string componentEditorId, uint count)
+        {
+            var component = new MiscItemComponent { Count = count };
+            component.Component.FormKey = plugin.FormKeyOf(componentEditorId);
+            return component;
+        }
+
+        static Ownership OwnershipOf(TinyPlugin plugin, string ownerEditorId)
+        {
+            var ownership = new Ownership();
+            ownership.Owner.FormKey = plugin.FormKeyOf(ownerEditorId);
+            return ownership;
         }
 
         static void DescribeGrass(TinyPlugin plugin)
@@ -418,8 +551,8 @@ namespace InstallerTests
                 geometry.Type = ShaderParticleGeometry.ShaderParticleType.Snow;
                 geometry.GravityVelocity = 1.5f;
                 geometry.ParticleSizeX = 0.25f;
-                geometry.NumSubtexturesX = 4f;
-                geometry.NumSubtexturesY = 2f;
+                geometry.NumSubtexturesX = BitConverter.UInt32BitsToSingle(8); // the ESM stores a u32, Mutagen reads it as float bits
+                geometry.NumSubtexturesY = BitConverter.UInt32BitsToSingle(2);
                 geometry.BoxSize = 4096;
                 geometry.ParticleDensity = 0.5f;
                 geometry.ParticleTexture = WeatherFixture.ParticleMaterial;
@@ -488,6 +621,18 @@ namespace InstallerTests
                 npc.Position = new P3Float(7f, 8f, 9f);
             });
             plugin.PlaceInPersistentCell("WorldPersistentRef", "WallStatic");
+            plugin.PlaceInExterior("CountedRef", "PlainMisc", r => r.ItemCount = StackCount);
+            plugin.PlaceInExterior("NpcOwnedRef", "PlainMisc", r => r.Ownership = OwnershipOf(plugin, "OwnerNpc"));
+            plugin.PlaceInExterior("FactionOwnedRef", "PlainMisc", r => r.Ownership = OwnershipOf(plugin, "OwnerFaction"));
+            plugin.PlaceInExterior("LeveledRef", "PlainMisc", r => r.LeveledItemBaseObject.FormKey = plugin.FormKeyOf("FixtureLeveledList"));
+            plugin.PlaceInExterior("RankedRef", "PlainMisc", r =>
+            {
+                r.Ownership = OwnershipOf(plugin, "OwnerFaction");
+                r.FactionRank = RefOwnerRank;
+            });
+            plugin.PlaceInExterior("KeyLockedRef", "PlainMisc", r => r.Lock = LockOf(plugin, "FixtureKey"));
+            plugin.PlaceInExterior("KeylessLockedRef", "PlainMisc", r => r.Lock = LockOf(plugin, null));
+            plugin.PlaceInExterior("JunkPaddedLockRef", "PlainMisc", r => r.Lock = new LockData { Level = (LockLevel)(JunkPadding | (int)FixtureLockLevel), Flags = (LockData.Flag)JunkPadding });
         }
 
         static LayerHeader LayerOf(TinyPlugin plugin, Quadrant quadrant, ushort layerNumber)
@@ -510,8 +655,21 @@ namespace InstallerTests
                 landscape.Layers.Add(new AlphaLayer { Header = LayerOf(plugin, Quadrant.TopRight, 1), AlphaLayerData = new byte[] { 1, 2, 3, 4, 5, 6 } });
             });
 
+        static void DescribeRegions(TinyPlugin plugin)
+        {
+            plugin.AddRegion("MapRegion", region => region.Map = new RegionMap { Name = new TranslatedString(Language.English, MapRegionName), Priority = MapRegionPriority });
+            plugin.AddRegion("NamelessMapRegion", region => region.Map = new RegionMap { Name = new TranslatedString(Language.English, ""), Priority = NamelessMapRegionPriority });
+            plugin.AddRegion("RegionWithoutMap", _ => { });
+        }
+
         static void DescribeInterior(TinyPlugin plugin)
         {
+            plugin.Interior.Name = new TranslatedString(Language.English, InteriorName);
+            plugin.Interior.Ownership = OwnershipOf(plugin, "CellFaction");
+            plugin.Interior.FactionRank = CellOwnerRank;
+            plugin.PlaceInInterior("CellOwnedRef", "PlainMisc");
+            plugin.PlaceInInterior("OwnRefInOwnedCell", "PlainMisc", r => r.Ownership = OwnershipOf(plugin, "OwnerNpc"));
+            plugin.PersistentCell.Name = new TranslatedString(Language.English, "  ");
             plugin.Interior.Lighting = new CellLighting
             {
                 AmbientColor = TinyPlugin.Rgb(10, 20, 30),

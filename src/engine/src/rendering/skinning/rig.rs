@@ -1,20 +1,21 @@
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use glam::{Mat4, Vec3};
-use serde::Deserialize;
 
 use super::gpu_mesh::GpuSkinnedMesh;
-use super::materials::{CharacterGpuContext, MaterialOverride, PartPolicy};
-use crate::anim::{AnimationAsset, Clip, ImportError, PoseError, Skeleton, local_to_model};
-use crate::assets::layout::MESHES_DIR;
-use crate::assets::types::skinned_mesh::{SkinnedMesh, SkinnedMeshError};
+use super::materials::{CharacterGpuContext, MaterialOverride, NodeMaterial, PartPolicy};
+use super::skin_joints::{JointMergeError, merge_missing_skin_joints};
+use crate::anim::character_assets::{
+    AnimationFileError, CharacterAssets, CharacterAssetsError, ClipPackEntry, SkeletonLoadError,
+    load_animation_file, load_skeleton, rest_model_pose,
+};
+use crate::anim::{Clip, JointIndex, PoseError, Skeleton};
+use crate::assets::types::skinned_mesh::{NodePlacement, SkinnedMesh, SkinnedMeshError};
 use crate::rendering::frustum::Aabb;
 
 pub const CHARACTER_ASSETS_DIR: &str = "CharacterAssets";
-pub const ANIM_INDEX_FILE: &str = "skeleton.anims.json";
 /// Slack around the animated joints for what the offset bound does not cover (engine units).
 const BOUNDS_PAD: f32 = 1.0;
 
@@ -26,52 +27,20 @@ pub struct CreatureDef {
     pub bodies: Vec<String>,
 }
 
-/// One clip pack as listed by the converter's index: the clip names are known
-/// without opening the (possibly huge) pack file.
-#[derive(Debug, Deserialize)]
-pub struct ClipPackEntry {
-    pub file: String,
-    pub clips: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct AnimIndex {
-    /// The converted NIF skeleton: the full render hierarchy the bodies are
-    /// skinned to. The clips (Havok, a subset of its bones) bind to it by name.
-    skeleton: String,
-    packs: Vec<ClipPackEntry>,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum CreatureLoadError {
-    #[error("animation index '{path}' does not exist; run the installer's animation conversion")]
-    IndexMissing { path: String },
-    #[error("animation index '{path}' cannot be read: {source}")]
-    IndexUnreadable {
-        path: String,
-        source: std::io::Error,
-    },
-    #[error("animation index '{path}' is malformed: {source}")]
-    IndexMalformed {
-        path: String,
-        source: serde_json::Error,
-    },
-    #[error("animation index '{path}' names skeleton '{name}', which is not a relative path")]
-    SkeletonPathInvalid { path: String, name: String },
-    #[error(
-        "animation index '{path}' names skeleton '{name}', which leaves the '{MESHES_DIR}' folder"
-    )]
-    SkeletonEscapesMeshes { path: String, name: String },
-    #[error("skeleton '{path}' does not exist")]
-    SkeletonMissing { path: String },
-    #[error("skeleton '{path}': {source}")]
-    Skeleton { path: String, source: ImportError },
-    #[error("skeleton '{0}' has no joints")]
-    EmptySkeleton(String),
+    #[error(transparent)]
+    Assets(#[from] CharacterAssetsError),
+    #[error(transparent)]
+    Skeleton(#[from] SkeletonLoadError),
     #[error(transparent)]
     RestPose(#[from] PoseError),
+    #[error(transparent)]
+    JointMerge(#[from] JointMergeError),
     #[error("creature has no body meshes")]
     NoBodies,
+    #[error("the carrier skeleton has no '{joint}' joint to attach '{path}' to")]
+    NoAttachmentJoint { path: String, joint: String },
     #[error("body '{path}' does not exist")]
     BodyMissing { path: String },
     #[error("body '{path}': {source}")]
@@ -85,10 +54,8 @@ pub enum CreatureLoadError {
 pub enum PackLoadError {
     #[error("clip pack index {index} is out of range, the creature has {count} packs")]
     UnknownPack { index: usize, count: usize },
-    #[error("clip pack '{path}' does not exist")]
-    Missing { path: String },
-    #[error("clip pack '{path}': {source}")]
-    Import { path: String, source: ImportError },
+    #[error("clip pack {0}")]
+    File(#[from] AnimationFileError),
 }
 
 /// The clips of one pack file, as imported.
@@ -110,6 +77,31 @@ impl LoadedPack {
     pub fn clip_named(&self, name: &str) -> Option<&Clip> {
         self.by_name.get(name).map(|&index| &self.clips[index])
     }
+}
+
+/// A rigid model and the carrier joint it rides, e.g. the Pip-Boy on `PipboyBone` or a weapon on
+/// `WEAPON`.
+#[derive(Clone, Copy, Debug)]
+pub struct RigidAttachmentDef<'a> {
+    /// Full file path of the model.
+    pub path: &'a str,
+    /// The carrier's joint the model's root rides on.
+    pub joint: &'a str,
+    /// Where the model's root sits in that joint's space; identity for a model made for the joint.
+    pub root_transform: Mat4,
+    /// Nodes left out with their subtrees, besides those the converter hides.
+    pub skipped_nodes: &'a [&'a str],
+    /// Nodes that sit elsewhere than their file keeps them, with their subtrees.
+    pub moved_nodes: &'a [NodePlacement<'a>],
+    /// Mesh nodes that draw with a material made elsewhere instead of their own.
+    pub node_materials: &'a [NodeMaterial<'a>],
+}
+
+/// A rigid attachment's model as read from disk and the carrier joint it rides: pure CPU data,
+/// e.g. for reading the geometry of one of its nodes before the upload.
+pub struct ParsedAttachment {
+    pub joint: JointIndex,
+    pub mesh: SkinnedMesh,
 }
 
 /// Everything shared by all instances of one creature. Clip packs load on first use.
@@ -135,22 +127,107 @@ impl CreatureRig {
         asset_root: &str,
         gpu: &mut CharacterGpuContext,
     ) -> Result<Self, CreatureLoadError> {
-        let pack_dir = format!("{asset_root}/{}", def.assets_dir);
-        let index_path = format!("{pack_dir}/{ANIM_INDEX_FILE}");
-        let index = read_index(&index_path)?;
-        let skeleton_path = resolve_skeleton_path(&def.assets_dir, &index.skeleton)
-            .map_err(|fault| fault.into_error(&index_path, &index.skeleton))?;
-        let skeleton = load_skeleton(&format!("{asset_root}/{skeleton_path}"))?;
+        let assets = CharacterAssets::open(asset_root, &def.assets_dir)?;
+        let skeleton = assets.load_skeleton()?;
 
         let rest_model_pose = rest_model_pose(&skeleton)?;
-        let meshes = upload_bodies(def, &pack_dir, &skeleton, gpu)?;
+        let body_paths: Vec<String> = def
+            .bodies
+            .iter()
+            .map(|body| format!("{}/{body}", assets.dir))
+            .collect();
+        require_bodies(&body_paths)?;
+        let bodies = parse_bodies(&body_paths, &skeleton)?;
+        let meshes = upload_bodies(&bodies, gpu)?;
         Ok(Self::assemble(
             def.name.clone(),
             skeleton,
             rest_model_pose,
             meshes,
-            pack_dir,
-            index.packs,
+            assets.dir,
+            assets.packs,
+        ))
+    }
+
+    /// A rig of `skeleton` wearing meshes from anywhere, e.g. the
+    /// first-person skeleton with bodies of another folder. Paths are full file paths. Skin joints
+    /// of the bodies that the skeleton lacks are merged into it (see `merge_missing_skin_joints`),
+    /// so the rig's pose has one matrix per merged joint. Helper joints that hang below no bone in
+    /// a body are placed by the skeleton at `reference_skeleton_path`. It has no clip packs.
+    pub fn from_paths(
+        name: &str,
+        skeleton: &Skeleton,
+        reference_skeleton_path: &str,
+        body_paths: &[impl AsRef<str>],
+        gpu: &mut CharacterGpuContext,
+    ) -> Result<Self, CreatureLoadError> {
+        let assets = RigAssets::parse(skeleton, reference_skeleton_path, body_paths)?;
+        let meshes = upload_bodies(&assets.bodies, gpu)?;
+        Ok(Self::assemble(
+            name.to_owned(),
+            assets.skeleton,
+            assets.rest_model_pose,
+            meshes,
+            String::new(),
+            Vec::new(),
+        ))
+    }
+
+    /// Reads the model of `def` for a joint of the `carrier` skeleton (see
+    /// `SkinnedMesh::load_rigid_attached`).
+    pub fn parse_rigid_attachment(
+        carrier: &Skeleton,
+        def: &RigidAttachmentDef<'_>,
+    ) -> Result<ParsedAttachment, CreatureLoadError> {
+        require_body_file(def.path)?;
+        let joint =
+            carrier
+                .index_of(def.joint)
+                .ok_or_else(|| CreatureLoadError::NoAttachmentJoint {
+                    path: def.path.to_owned(),
+                    joint: def.joint.to_owned(),
+                })?;
+        let body_error = |source| CreatureLoadError::Body {
+            path: def.path.to_owned(),
+            source,
+        };
+        let mesh = SkinnedMesh::load_rigid_attached(
+            def.path,
+            carrier,
+            joint,
+            def.root_transform,
+            def.skipped_nodes,
+            def.moved_nodes,
+        )
+        .map_err(body_error)?;
+        Ok(ParsedAttachment { joint, mesh })
+    }
+
+    /// A rigid model riding a joint of `carrier`, as a rig of the carrier's skeleton: an instance
+    /// posed with the carrier's model pose and placed with its transform draws the model on the
+    /// joint. It has no clip packs; its name is the model path.
+    pub fn rigid_attachment(
+        carrier: &CreatureRig,
+        def: &RigidAttachmentDef<'_>,
+        parsed: &ParsedAttachment,
+        gpu: &mut CharacterGpuContext,
+    ) -> Result<Self, CreatureLoadError> {
+        let mesh = GpuSkinnedMesh::upload(
+            &parsed.mesh,
+            PartPolicy::Attachment(def.node_materials),
+            gpu,
+        )
+        .map_err(|source| CreatureLoadError::Body {
+            path: def.path.to_owned(),
+            source,
+        })?;
+        Ok(Self::assemble(
+            def.path.to_owned(),
+            carrier.skeleton.clone(),
+            carrier.rest_model_pose.clone(),
+            vec![mesh],
+            String::new(),
+            Vec::new(),
         ))
     }
 
@@ -244,13 +321,7 @@ impl CreatureRig {
         if let Some(existing) = loaded.get(&pack) {
             return Ok(Arc::clone(existing));
         }
-        let path = format!("{}/{}", self.pack_dir, entry.file);
-        if !Path::new(&path).is_file() {
-            return Err(PackLoadError::Missing { path });
-        }
-        let clips = AnimationAsset::load(&path)
-            .map_err(|source| PackLoadError::Import { path, source })?
-            .clips;
+        let clips = load_animation_file(&format!("{}/{}", self.pack_dir, entry.file))?.clips;
         let pack_clips = Arc::new(LoadedPack::new(clips));
         loaded.insert(pack, Arc::clone(&pack_clips));
         Ok(pack_clips)
@@ -320,127 +391,96 @@ fn release_mesh_textures(meshes: &[GpuSkinnedMesh], gpu: &mut CharacterGpuContex
     gpu.release_textures(&references);
 }
 
-fn read_index(path: &str) -> Result<AnimIndex, CreatureLoadError> {
-    let text = std::fs::read_to_string(path).map_err(|source| match source.kind() {
-        ErrorKind::NotFound => CreatureLoadError::IndexMissing {
-            path: path.to_owned(),
-        },
-        _ => CreatureLoadError::IndexUnreadable {
-            path: path.to_owned(),
-            source,
-        },
-    })?;
-    serde_json::from_str(&text).map_err(|source| CreatureLoadError::IndexMalformed {
-        path: path.to_owned(),
-        source,
-    })
+/// A body mesh read from disk, skinned to the skeleton it will be drawn with.
+pub(crate) struct ParsedBody {
+    path: String,
+    mesh: SkinnedMesh,
 }
 
-enum SkeletonPathFault {
-    NotRelative,
-    EscapesMeshes,
+/// The CPU side of a rig built by `CreatureRig::from_paths`.
+pub(crate) struct RigAssets {
+    pub(crate) skeleton: Skeleton,
+    rest_model_pose: Vec<Mat4>,
+    bodies: Vec<ParsedBody>,
 }
 
-impl SkeletonPathFault {
-    fn into_error(self, index_path: &str, name: &str) -> CreatureLoadError {
-        let (path, name) = (index_path.to_owned(), name.to_owned());
-        match self {
-            Self::NotRelative => CreatureLoadError::SkeletonPathInvalid { path, name },
-            Self::EscapesMeshes => CreatureLoadError::SkeletonEscapesMeshes { path, name },
-        }
+impl RigAssets {
+    pub(crate) fn parse(
+        skeleton: &Skeleton,
+        reference_skeleton_path: &str,
+        body_paths: &[impl AsRef<str>],
+    ) -> Result<Self, CreatureLoadError> {
+        require_bodies(body_paths)?;
+        let reference = load_skeleton(reference_skeleton_path)?;
+        let skeleton = merge_missing_skin_joints(skeleton, &reference, body_paths)?;
+        let bodies = parse_bodies(body_paths, &skeleton)?;
+        Ok(Self {
+            rest_model_pose: rest_model_pose(&skeleton)?,
+            skeleton,
+            bodies,
+        })
     }
 }
 
-/// Resolves the index's `skeleton` against the index folder (both relative to
-/// the asset root) into a normalized asset-root-relative path, lexically: `..`
-/// may climb out of the unit but never out of the meshes folder.
-fn resolve_skeleton_path(assets_dir: &str, skeleton: &str) -> Result<String, SkeletonPathFault> {
-    let name = skeleton.replace('\\', "/");
-    if name.is_empty() || name.starts_with('/') || name.contains(':') {
-        return Err(SkeletonPathFault::NotRelative);
+fn require_bodies(paths: &[impl AsRef<str>]) -> Result<(), CreatureLoadError> {
+    if paths.is_empty() {
+        return Err(CreatureLoadError::NoBodies);
     }
-    let mut resolved: Vec<&str> = assets_dir
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect();
-    for part in name.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                resolved.pop().ok_or(SkeletonPathFault::EscapesMeshes)?;
-            }
-            normal => resolved.push(normal),
-        }
-    }
-    if resolved.len() < 2 || resolved[0] != MESHES_DIR {
-        return Err(SkeletonPathFault::EscapesMeshes);
-    }
-    Ok(resolved.join("/"))
+    paths
+        .iter()
+        .try_for_each(|path| require_body_file(path.as_ref()))
 }
 
-fn load_skeleton(path: &str) -> Result<Skeleton, CreatureLoadError> {
-    if !Path::new(path).is_file() {
-        return Err(CreatureLoadError::SkeletonMissing {
-            path: path.to_owned(),
-        });
-    }
-    let skeleton = AnimationAsset::load(path)
-        .map_err(|source| CreatureLoadError::Skeleton {
-            path: path.to_owned(),
-            source,
-        })?
-        .skeleton;
-    if skeleton.is_empty() {
-        return Err(CreatureLoadError::EmptySkeleton(path.to_owned()));
-    }
-    Ok(skeleton)
+fn parse_bodies(
+    paths: &[impl AsRef<str>],
+    skeleton: &Skeleton,
+) -> Result<Vec<ParsedBody>, CreatureLoadError> {
+    paths
+        .iter()
+        .map(|path| {
+            let path = path.as_ref();
+            let mesh =
+                SkinnedMesh::load(path, skeleton).map_err(|source| CreatureLoadError::Body {
+                    path: path.to_owned(),
+                    source,
+                })?;
+            Ok(ParsedBody {
+                path: path.to_owned(),
+                mesh,
+            })
+        })
+        .collect()
 }
 
 /// A failing body releases the textures of the bodies uploaded before it.
 fn upload_bodies(
-    def: &CreatureDef,
-    pack_dir: &str,
-    skeleton: &Skeleton,
+    bodies: &[ParsedBody],
     gpu: &mut CharacterGpuContext,
 ) -> Result<Vec<GpuSkinnedMesh>, CreatureLoadError> {
-    if def.bodies.is_empty() {
-        return Err(CreatureLoadError::NoBodies);
-    }
-    let mut meshes = Vec::with_capacity(def.bodies.len());
-    for body in &def.bodies {
-        match upload_body(&format!("{pack_dir}/{body}"), skeleton, gpu) {
+    let mut meshes = Vec::with_capacity(bodies.len());
+    for body in bodies {
+        match GpuSkinnedMesh::upload(&body.mesh, PartPolicy::Creature, gpu) {
             Ok(mesh) => meshes.push(mesh),
-            Err(error) => {
+            Err(source) => {
                 release_mesh_textures(&meshes, gpu);
-                return Err(error);
+                return Err(CreatureLoadError::Body {
+                    path: body.path.clone(),
+                    source,
+                });
             }
         }
     }
     Ok(meshes)
 }
 
-fn upload_body(
-    path: &str,
-    skeleton: &Skeleton,
-    gpu: &mut CharacterGpuContext,
-) -> Result<GpuSkinnedMesh, CreatureLoadError> {
-    if !Path::new(path).is_file() {
-        return Err(CreatureLoadError::BodyMissing {
+fn require_body_file(path: &str) -> Result<(), CreatureLoadError> {
+    if Path::new(path).is_file() {
+        Ok(())
+    } else {
+        Err(CreatureLoadError::BodyMissing {
             path: path.to_owned(),
-        });
+        })
     }
-    let into_error = |source| CreatureLoadError::Body {
-        path: path.to_owned(),
-        source,
-    };
-    let skinned = SkinnedMesh::load(path, skeleton).map_err(into_error)?;
-    GpuSkinnedMesh::upload(&skinned, PartPolicy::Creature, gpu).map_err(into_error)
-}
-
-fn rest_model_pose(skeleton: &Skeleton) -> Result<Vec<Mat4>, PoseError> {
-    let mut pose = vec![Mat4::IDENTITY; skeleton.len()];
-    local_to_model(skeleton, skeleton.rest_pose(), &mut pose)?;
-    Ok(pose)
 }
 
 /// A placed prop's model as read from disk: pure CPU data, so it can be parsed
@@ -455,18 +495,14 @@ pub struct PropModel {
 impl PropModel {
     /// `path` is the full file path.
     pub fn parse(path: &str) -> Result<Self, CreatureLoadError> {
-        if !Path::new(path).is_file() {
-            return Err(CreatureLoadError::BodyMissing {
-                path: path.to_owned(),
-            });
-        }
+        require_body_file(path)?;
         let (skeleton, mesh) =
             SkinnedMesh::load_with_skeleton(path).map_err(|source| CreatureLoadError::Body {
                 path: path.to_owned(),
                 source,
             })?;
         if skeleton.is_empty() {
-            return Err(CreatureLoadError::EmptySkeleton(path.to_owned()));
+            return Err(SkeletonLoadError::Empty(path.to_owned()).into());
         }
         let rest_model_pose = rest_model_pose(&skeleton)?;
         Ok(Self {
@@ -480,34 +516,140 @@ impl PropModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rendering::skinning::test_fixtures::{skeleton_glb, skinned_glb, write};
 
-    fn resolved(assets_dir: &str, skeleton: &str) -> Option<String> {
-        resolve_skeleton_path(assets_dir, skeleton).ok()
+    const PLAYER_NODES: &str =
+        r#"{"name":"Root","children":[1]},{"name":"LArm_Hand","translation":[1,0,0]}"#;
+    const HANDS_NODES: &str = r#"{"name":"Root","children":[1]},
+        {"name":"LArm_Hand","children":[2]},
+        {"name":"LArm_Finger11","translation":[0,0.5,0]}"#;
+
+    /// Skeleton and bodies in separate folders, as the first-person assets are.
+    struct Folders {
+        _root: tempfile::TempDir,
+        skeleton: String,
+        body: String,
+        hands: String,
+    }
+
+    impl Folders {
+        fn bare(&self) -> Skeleton {
+            crate::anim::character_assets::load_skeleton(&self.skeleton).unwrap()
+        }
+    }
+
+    fn folders() -> Folders {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["player", "bodies"] {
+            std::fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        let path = |name: &str| root.path().join(name).to_string_lossy().into_owned();
+        let write_file = |name: &str, bytes: Vec<u8>| {
+            std::fs::write(root.path().join(name), bytes).unwrap();
+            path(name)
+        };
+        Folders {
+            skeleton: write_file("player/skeleton.glb", skeleton_glb(PLAYER_NODES)),
+            body: write_file(
+                "bodies/body.glb",
+                skinned_glb(
+                    r#"{"name":"Root","children":[1]},{"name":"LArm_Hand"}"#,
+                    &[0, 1],
+                ),
+            ),
+            hands: write_file("bodies/hands.glb", skinned_glb(HANDS_NODES, &[1, 2])),
+            _root: root,
+        }
     }
 
     #[test]
-    fn a_skeleton_beside_the_index_resolves_below_the_meshes_folder() {
+    fn bodies_of_another_folder_are_skinned_to_the_skeleton_with_the_missing_joints_merged() {
+        let folders = folders();
+
+        let assets = RigAssets::parse(
+            &folders.bare(),
+            &folders.skeleton,
+            &[&folders.body, &folders.hands],
+        )
+        .unwrap();
+
         assert_eq!(
-            resolved("meshes/Actors/Dog/CharacterAssets", "skeleton.glb").as_deref(),
-            Some("meshes/Actors/Dog/CharacterAssets/skeleton.glb")
+            assets.skeleton.names(),
+            ["Root", "LArm_Hand", "LArm_Finger11"]
+        );
+        assert_eq!(assets.rest_model_pose.len(), assets.skeleton.len());
+        assert_eq!(assets.bodies.len(), 2);
+        assert_eq!(assets.bodies[1].path, folders.hands);
+        let hands = &assets.bodies[1].mesh;
+        assert_eq!(hands.inverse_binds[0].len(), assets.skeleton.len());
+        let finger = assets.skeleton.index_of("LArm_Finger11").unwrap();
+        assert!(
+            hands
+                .parts
+                .iter()
+                .flat_map(|part| &part.skin_vertices)
+                .any(|vertex| vertex.joints[0] == finger && vertex.weights[0] > 0.0),
+            "a hands vertex is skinned to the merged finger joint"
         );
     }
 
     #[test]
-    fn a_skeleton_may_climb_out_of_its_unit_but_not_out_of_the_meshes_folder() {
-        assert_eq!(
-            resolved(
-                "meshes/Actors/Turret/CharacterAssets/Mounted",
-                "..\\TurretMountedSkeleton.glb"
-            )
-            .as_deref(),
-            Some("meshes/Actors/Turret/CharacterAssets/TurretMountedSkeleton.glb")
-        );
-        assert!(resolved("meshes/Actors/Dog", "../../../skeleton.glb").is_none());
+    fn hands_skinning_a_joint_the_skeleton_lacks_do_not_load_against_the_bare_skeleton() {
+        let folders = folders();
+        let bare = crate::anim::character_assets::load_skeleton(&folders.skeleton).unwrap();
+
+        let error = SkinnedMesh::load(&folders.hands, &bare).err().unwrap();
+
+        assert!(matches!(error, SkinnedMeshError::UnknownJoint { .. }));
     }
 
     #[test]
-    fn a_unit_outside_the_meshes_folder_of_the_layout_is_rejected() {
-        assert!(resolved("textures/Actors/Dog", "skeleton.glb").is_none());
+    fn a_missing_body_file_is_reported_with_its_path() {
+        let folders = folders();
+        let missing = format!("{}.missing", folders.body);
+
+        let error = RigAssets::parse(
+            &folders.bare(),
+            &folders.skeleton,
+            &[&folders.body, &missing],
+        )
+        .err()
+        .unwrap();
+
+        assert!(
+            matches!(&error, CreatureLoadError::BodyMissing { path } if *path == missing),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_rig_without_bodies_is_rejected() {
+        let folders = folders();
+
+        let error = RigAssets::parse(&folders.bare(), &folders.skeleton, &[] as &[&str])
+            .err()
+            .unwrap();
+
+        assert!(matches!(error, CreatureLoadError::NoBodies));
+    }
+
+    #[test]
+    fn an_unresolvable_finger_parent_fails_the_rig() {
+        let folders = folders();
+        let dir = tempfile::tempdir().unwrap();
+        let broken = write(
+            &dir,
+            "hands.glb",
+            &skinned_glb(
+                r#"{"name":"Root","children":[1]},{"name":"Knuckle","children":[2]},{"name":"Finger"}"#,
+                &[0, 2],
+            ),
+        );
+
+        let error = RigAssets::parse(&folders.bare(), &folders.skeleton, &[&broken])
+            .err()
+            .unwrap();
+
+        assert!(matches!(error, CreatureLoadError::JointMerge(_)), "{error}");
     }
 }

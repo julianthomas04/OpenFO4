@@ -5,8 +5,8 @@ use egui::{Color32, Pos2, Vec2};
 
 use super::layout::ChartLayout;
 use crate::rendering::pipboy::pages::perk_chart_layout::RankStar;
-use crate::rendering::pipboy::paint::faded;
 use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::paint::faded;
 
 /// The clip of the three rank star states.
 pub const RANK_STAR_CLIP: &str = "perkchart/rank_star";

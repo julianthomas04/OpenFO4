@@ -70,6 +70,45 @@ namespace InstallerTests
                 new NamedSymbolClipSource("icon/x", "Page.swf", new SymbolRef.ByClass("Icons"), new FrameSelection.Labelled("Missing")), tree));
         }
 
+        static ClassClipSource MapMarker(string className) => new("marker/0", PipboyArtCatalog.MapPage, className);
+
+        [Fact]
+        public void Marker_LocationMarker_IsItsDiscoveredFrameThenItsUndiscoveredFrame()
+        {
+            var tree = Tree(swf => Box(swf, 1)
+                .Sprite(2, t => t.Place(At(1, 1)).ShowFrame().Label("Discovered").ShowFrame().Label("Undiscovered").ShowFrame())
+                .SymbolClass((2, "CaveMarker")));
+
+            var resolved = PipboyArtSymbols.Marker(MapMarker("CaveMarker"), tree);
+
+            Assert.Equal(2, resolved.CharacterId);
+            Assert.Equal([2, 3], resolved.Frames);
+        }
+
+        [Fact]
+        public void Marker_ClassWithoutDiscoveryStates_IsItsFirstFrameOnly()
+        {
+            var tree = Tree(swf => Box(swf, 1)
+                .Sprite(2, t => t.Place(At(1, 1)).Label("LevelWithPlayer").ShowFrame().Label("AbovePlayer").ShowFrame())
+                .SymbolClass((2, "PowerArmorLocMarker")));
+
+            Assert.Equal([1], PipboyArtSymbols.Marker(MapMarker("PowerArmorLocMarker"), tree).Frames);
+        }
+
+        [Fact]
+        public void Marker_LocationMarkerWithoutBothStates_Throws()
+        {
+            var tree = Tree(swf => Box(swf, 1)
+                .Sprite(2, t => t.Place(At(1, 1)).Label("Discovered").ShowFrame().ShowFrame())
+                .Sprite(3, t => t.Place(At(1, 1)).Label("Undiscovered").ShowFrame().Label("Discovered").ShowFrame())
+                .SymbolClass((1, "ShapeMarker"), (2, "HalfMarker"), (3, "ReversedMarker")));
+
+            Assert.Throws<SwfFormatException>(() => PipboyArtSymbols.Marker(MapMarker("ShapeMarker"), tree));
+            Assert.Throws<SwfFormatException>(() => PipboyArtSymbols.Marker(MapMarker("HalfMarker"), tree));
+            var reversed = Assert.Throws<SwfFormatException>(() => PipboyArtSymbols.Marker(MapMarker("ReversedMarker"), tree));
+            Assert.Contains("ReversedMarker", reversed.Message);
+        }
+
         static PipboySwfTree IconsWithTextFrames(params bool[] frameShowsText) =>
             Tree(swf => Box(swf, 1)
                 .EditText(2, new TwipRect(0, 0, 10, 10))

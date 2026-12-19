@@ -57,5 +57,25 @@ namespace InstallerTests.UiLayout
             using var map = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(outDir, "Pipboy_MapPage.json")));
             Assert.True(map.RootElement.GetProperty("referenceLists").GetProperty(PipboyArtCatalog.MarkerListMember).GetArrayLength() > 0);
         }
+
+        [Fact(Explicit = true)]
+        public void ContainerMenu_StatesTheTextDefaultsAndTheHintFillOrder()
+        {
+            string game = Game();
+            string outDir = Path.Combine(_root.Path, "layout");
+
+            UiLayoutExtractor.Extract(game, Settings(), outDir);
+
+            using var container = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(outDir, "ContainerMenu.json")));
+            JsonElement literals = container.RootElement.GetProperty("literals");
+            foreach (string parameter in new[] { "$4", "$5" })
+                Assert.Equal([false], literals.GetProperty($"Shared.GlobalFunc.SetText#<default {parameter}>").GetProperty("values").EnumerateArray().Select(v => v.GetBoolean()));
+            Assert.False(literals.TryGetProperty("Shared.GlobalFunc.SetText#<default $3>", out _));
+            JsonElement hints = container.RootElement.GetProperty("referenceLists").GetProperty("ContainerMenu.PopulateButtonBar#$1.push(0)");
+            Assert.Equal(
+                ["SwitchToPlayerButton", "SwitchToContainerButton", "AcceptButton", "TakeAllButton", "EquipOrStoreButton", "InspectButton", "ExitButton",
+                 "QuantityAcceptButton", "QuantityCancelButton", "SortButton"],
+                hints.EnumerateArray().Select(name => name.GetString()));
+        }
     }
 }

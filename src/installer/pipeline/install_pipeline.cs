@@ -153,7 +153,17 @@ namespace AssetConverter.Pipeline
                 },
                 "MODC swaps + late palette bakes + LOD water + LOD backfill + normalize", after: [database, meshes, palettes, lodWater]);
 
-            return [pump, shaders, interfaceAssets, audio, video, meshes, collision, collisionBacklog, animations, database, palettes, lodWater, tail];
+            // Game archives and Fallout4.esm, read straight from the game; it writes its tables into the finished database, so it waits for the
+            // tail, and for the meshes like the other lanes whose archive reads must not slow the extraction every CPU lane needs.
+            var scripts = RunGroup(AssetGroup.Scripts, InstallSteps.ScriptLane, _stages.InstallScripts, "compiled scripts + script tables",
+                after: [_meshesExtracted, tail]);
+
+            // Not an asset group, so it runs even when every group is kept: the engine reads the converted meshes, the collision sidecars and
+            // the finished database, and rebuilds only what its own stamp says is stale. It waits for the script tables too, so it never reads
+            // the database while they are written. The game was installed before any lane started.
+            var physicsCache = _lanes.Run(InstallSteps.PhysicsCacheLane, _stages.BakePhysicsCache, "bake physics cache", after: [meshes, collision, tail, scripts]);
+
+            return [pump, shaders, interfaceAssets, audio, video, meshes, collision, collisionBacklog, animations, database, palettes, lodWater, tail, scripts, physicsCache];
         }
 
         /// <summary>

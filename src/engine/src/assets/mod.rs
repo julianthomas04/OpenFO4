@@ -1,4 +1,6 @@
+pub mod container_catalog;
 pub mod db;
+pub mod first_person_outfit;
 pub mod handle;
 pub mod ini;
 pub mod layout;
@@ -6,6 +8,7 @@ pub mod pipboy_art;
 pub mod pipboy_catalog;
 pub mod pipboy_playback;
 pub mod resolve;
+pub mod script_files;
 pub mod sky_game_settings;
 pub mod types;
 pub mod world_clock_start;

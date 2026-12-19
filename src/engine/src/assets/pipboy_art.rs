@@ -281,6 +281,21 @@ pub enum FixedArt {
     /// The Vault-Tec logo of the loading screen, an endless loop in the logo sprite's own
     /// coordinates; the loading screen's layout places it.
     LoadingIcon,
+    /// The container screen's list scroll arrow, pointing up; the down arrow is the same clip
+    /// turned round.
+    ContainerScrollArrow,
+    /// The container screen's list header arrow, pointing right; the left arrow is the same clip
+    /// mirrored.
+    ContainerHeaderArrow,
+    /// The container screen's list entry border: the selection bar of a row.
+    ContainerEntryBorder,
+    /// The container screen's row markers: a favourite stack and a legendary one.
+    ContainerFavourite,
+    ContainerLegendary,
+    /// The container screen's quantity menu: its side bracket, the right one is the same clip
+    /// mirrored, and its scroll bar's arrow, pointing right.
+    ContainerQuantityBracket,
+    ContainerScrollbarArrow,
 }
 
 impl FixedArt {
@@ -300,6 +315,13 @@ impl FixedArt {
                 FixedArt::QuestDefaultBoy,
                 FixedArt::ListScrollArrow,
                 FixedArt::LoadingIcon,
+                FixedArt::ContainerScrollArrow,
+                FixedArt::ContainerHeaderArrow,
+                FixedArt::ContainerEntryBorder,
+                FixedArt::ContainerFavourite,
+                FixedArt::ContainerLegendary,
+                FixedArt::ContainerQuantityBracket,
+                FixedArt::ContainerScrollbarArrow,
             ])
     }
 
@@ -316,6 +338,13 @@ impl FixedArt {
             FixedArt::QuestDefaultBoy => "quest/default_boy".to_owned(),
             FixedArt::ListScrollArrow => "list/scroll_arrow".to_owned(),
             FixedArt::LoadingIcon => "loading/vault_tec_logo".to_owned(),
+            FixedArt::ContainerScrollArrow => "container/scroll_arrow".to_owned(),
+            FixedArt::ContainerHeaderArrow => "container/header_arrow".to_owned(),
+            FixedArt::ContainerEntryBorder => "container/entry_border".to_owned(),
+            FixedArt::ContainerFavourite => "container/favourite".to_owned(),
+            FixedArt::ContainerLegendary => "container/legendary".to_owned(),
+            FixedArt::ContainerQuantityBracket => "container/quantity_bracket".to_owned(),
+            FixedArt::ContainerScrollbarArrow => "container/scrollbar_arrow".to_owned(),
         }
     }
 }
@@ -367,6 +396,16 @@ pub fn marker_clip_id(marker_type: u16) -> String {
     format!("marker/{marker_type}")
 }
 
+/// The HUD compass's clip of the player's own map marker.
+pub const HUD_PLAYER_SET_CLIP_ID: &str = "hud/player_set";
+
+const HUD_MARKER_CLIP_PREFIX: &str = "hud/marker/";
+
+/// `hud/marker/<type>` clip id of the HUD compass symbol of a map marker type.
+pub fn hud_marker_clip_id(marker_type: u16) -> String {
+    format!("{HUD_MARKER_CLIP_PREFIX}{marker_type}")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ArtManifestError {
     #[error("Pip-Boy art manifest '{path}' could not be read: {source}")]
@@ -403,6 +442,8 @@ pub enum ArtManifestError {
     MissingFixedClip(String),
     #[error("Pip-Boy art manifest has no clip for the map marker types {0:?}")]
     MissingMarkerClips(Vec<u16>),
+    #[error("Pip-Boy art manifest has no HUD compass clip for the map marker types {0:?}")]
+    MissingHudMarkerClips(Vec<u16>),
 }
 
 /// The loaded manifest, indexed for lookup by id, by source movie and by illustrated perk movie.
@@ -507,16 +548,35 @@ impl ArtLibrary {
         &self,
         marker_types: impl IntoIterator<Item = u16>,
     ) -> Result<(), ArtManifestError> {
+        self.require_clips_of(marker_types, marker_clip_id)
+            .map_err(ArtManifestError::MissingMarkerClips)
+    }
+
+    /// Fails when the manifest lacks the HUD compass clip of any of `marker_types`, so a map
+    /// marker the HUD art does not cover stops the start instead of vanishing from the compass.
+    pub fn require_hud_marker_clips(
+        &self,
+        marker_types: impl IntoIterator<Item = u16>,
+    ) -> Result<(), ArtManifestError> {
+        self.require_clips_of(marker_types, hud_marker_clip_id)
+            .map_err(ArtManifestError::MissingHudMarkerClips)
+    }
+
+    /// The marker types among `marker_types` whose `clip_id` the manifest lacks, once each in
+    /// ascending order.
+    fn require_clips_of(
+        &self,
+        marker_types: impl IntoIterator<Item = u16>,
+        clip_id: fn(u16) -> String,
+    ) -> Result<(), Vec<u16>> {
         let missing: BTreeSet<u16> = marker_types
             .into_iter()
-            .filter(|marker_type| !self.by_id.contains_key(&marker_clip_id(*marker_type)))
+            .filter(|marker_type| !self.by_id.contains_key(&clip_id(*marker_type)))
             .collect();
         if missing.is_empty() {
             Ok(())
         } else {
-            Err(ArtManifestError::MissingMarkerClips(
-                missing.into_iter().collect(),
-            ))
+            Err(missing.into_iter().collect())
         }
     }
 
@@ -636,9 +696,80 @@ pub fn normalize_swf_path(path: &str) -> String {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    pub const SHARED_FRAME: &str = "shared.svg";
+
+    pub fn clip(id: &str, frames: &[&str]) -> Value {
+        json!({
+            "id": id,
+            "source": "Components\\VaultBoys\\Perks\\StrongBack.swf",
+            "colour": "mask",
+            "fps": 30.0,
+            "script": [],
+            "bounds": [0.0, 0.0, 10.0, 10.0],
+            "frames": frames,
+        })
+    }
+
+    pub fn fixed_clips() -> Vec<Value> {
+        FixedArt::all()
+            .map(|art| clip(&art.clip_id(), &[SHARED_FRAME]))
+            .collect()
+    }
+
+    pub struct Fixture {
+        pub dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        /// An asset root whose manifest holds the fixed clips plus `extra`, with `files`
+        /// (relative to the art folder) present on disk.
+        pub fn new(extra: Vec<Value>, files: &[&str]) -> Self {
+            let mut clips = fixed_clips();
+            clips.extend(extra);
+            Self::with_manifest(&json!({ "format": 3, "clips": clips }).to_string(), files)
+        }
+
+        pub fn with_manifest(manifest: &str, files: &[&str]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let art = dir.path().join(INTERFACE_DIR).join(PIPBOY_DIR);
+            for file in std::iter::once(&SHARED_FRAME).chain(files) {
+                let path = art.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "<svg/>").unwrap();
+            }
+            std::fs::write(art.join(PIPBOY_ART_MANIFEST_FILE), manifest).unwrap();
+            Self { dir }
+        }
+
+        /// An asset root whose manifest holds the fixed clips alone, each spanning `bounds`.
+        pub fn with_fixed_bounds(bounds: [f32; 4]) -> Self {
+            let clips: Vec<Value> = fixed_clips()
+                .into_iter()
+                .map(|mut clip| {
+                    clip["bounds"] = json!(bounds);
+                    clip
+                })
+                .collect();
+            let manifest = json!({ "format": MANIFEST_FORMAT, "clips": clips });
+            Self::with_manifest(&manifest.to_string(), &[])
+        }
+
+        pub fn load(&self) -> Result<ArtLibrary, ArtManifestError> {
+            ArtLibrary::load(self.dir.path())
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
+    use super::test_support::{Fixture, SHARED_FRAME, clip, fixed_clips};
     use super::*;
     use crate::installer_source;
 
@@ -660,54 +791,18 @@ mod tests {
         );
     }
 
-    const SHARED_FRAME: &str = "shared.svg";
-
-    fn clip(id: &str, frames: &[&str]) -> Value {
-        json!({
-            "id": id,
-            "source": "Components\\VaultBoys\\Perks\\StrongBack.swf",
-            "colour": "mask",
-            "fps": 30.0,
-            "script": [],
-            "bounds": [0.0, 0.0, 10.0, 10.0],
-            "frames": frames,
-        })
-    }
-
-    fn fixed_clips() -> Vec<Value> {
-        FixedArt::all()
-            .map(|art| clip(&art.clip_id(), &[SHARED_FRAME]))
-            .collect()
-    }
-
-    struct Fixture {
-        dir: tempfile::TempDir,
-    }
-
-    impl Fixture {
-        /// An asset root whose manifest holds the fixed clips plus `extra`, with `files`
-        /// (relative to the art folder) present on disk.
-        fn new(extra: Vec<Value>, files: &[&str]) -> Self {
-            let mut clips = fixed_clips();
-            clips.extend(extra);
-            Self::with_manifest(&json!({ "format": 3, "clips": clips }).to_string(), files)
-        }
-
-        fn with_manifest(manifest: &str, files: &[&str]) -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let art = dir.path().join(INTERFACE_DIR).join(PIPBOY_DIR);
-            for file in std::iter::once(&SHARED_FRAME).chain(files) {
-                let path = art.join(file);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, "<svg/>").unwrap();
-            }
-            std::fs::write(art.join(PIPBOY_ART_MANIFEST_FILE), manifest).unwrap();
-            Self { dir }
-        }
-
-        fn load(&self) -> Result<ArtLibrary, ArtManifestError> {
-            ArtLibrary::load(self.dir.path())
-        }
+    #[test]
+    fn the_hud_clip_ids_are_the_ones_the_installer_exports() {
+        let catalog = include_str!("../../../installer/file_converters/pipboy_art_catalog.cs");
+        assert_eq!(
+            installer_source::constant(catalog, "HudPlayerSetClipId"),
+            HUD_PLAYER_SET_CLIP_ID
+        );
+        let installer_marker_id = format!("$\"{HUD_MARKER_CLIP_PREFIX}{{markerType}}\"");
+        assert!(
+            catalog.contains(&installer_marker_id),
+            "the installer no longer builds HUD marker ids as {installer_marker_id}"
+        );
     }
 
     #[test]
@@ -773,6 +868,24 @@ mod tests {
     }
 
     #[test]
+    fn hud_marker_types_without_a_clip_are_reported_apart_from_the_map_clips() {
+        let fixture = Fixture::new(
+            vec![
+                clip("marker/12", &[SHARED_FRAME]),
+                clip("hud/marker/11", &[SHARED_FRAME]),
+            ],
+            &[],
+        );
+        let library = fixture.load().unwrap();
+
+        assert!(library.require_hud_marker_clips([11, 11]).is_ok());
+        assert!(matches!(
+            library.require_hud_marker_clips([30, 11, 12, 30]),
+            Err(ArtManifestError::MissingHudMarkerClips(missing)) if missing == [12, 30]
+        ));
+    }
+
+    #[test]
     fn a_clip_without_a_vaultboy_id_is_not_found_by_source() {
         let fixture = Fixture::new(vec![clip("marker/11", &[SHARED_FRAME])], &[]);
         let library = fixture.load().unwrap();
@@ -788,7 +901,7 @@ mod tests {
         let ids: HashSet<String> = FixedArt::all().map(FixedArt::clip_id).collect();
         assert_eq!(
             ids.len(),
-            Icon::ALL.len() + DollPiece::ALL.len() + 17 + 1 + 7 + 6
+            Icon::ALL.len() + DollPiece::ALL.len() + 17 + 1 + 7 + 6 + 3 + 4
         );
     }
 
@@ -1061,5 +1174,7 @@ mod tests {
     fn marker_clip_ids_use_the_raw_type() {
         assert_eq!(marker_clip_id(0), "marker/0");
         assert_eq!(marker_clip_id(58), "marker/58");
+        assert_eq!(hud_marker_clip_id(0), "hud/marker/0");
+        assert_eq!(hud_marker_clip_id(87), "hud/marker/87");
     }
 }

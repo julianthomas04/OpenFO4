@@ -10,8 +10,24 @@ use std::time::Duration;
 use super::CellGrid;
 
 pub(super) enum Deferred<A> {
-    AddCell { grid: CellGrid, payload: A },
-    PhysicsCenter { grid: CellGrid, radius: i32 },
+    AddCell {
+        grid: CellGrid,
+        payload: A,
+    },
+    /// More objects for a cell that is already registered.
+    AddObjects {
+        grid: CellGrid,
+        payload: A,
+    },
+    PhysicsCenter {
+        grid: CellGrid,
+        radius: i32,
+    },
+    /// Take every body and collider of one reference out of a registered cell.
+    RemoveRef {
+        grid: CellGrid,
+        ref_key: String,
+    },
 }
 
 pub(super) struct DeferredQueue<A> {
@@ -37,6 +53,16 @@ impl<A> DeferredQueue<A> {
         self.entries.push_back(Deferred::AddCell { grid, payload });
     }
 
+    pub(super) fn push_add_objects(&mut self, grid: CellGrid, payload: A) {
+        self.entries
+            .push_back(Deferred::AddObjects { grid, payload });
+    }
+
+    pub(super) fn push_remove_ref(&mut self, grid: CellGrid, ref_key: String) {
+        self.entries
+            .push_back(Deferred::RemoveRef { grid, ref_key });
+    }
+
     /// A centre move supersedes the one queued right before it: nothing sits
     /// between them to observe the older value.
     pub(super) fn push_physics_center(&mut self, grid: CellGrid, radius: i32) {
@@ -47,10 +73,13 @@ impl<A> DeferredQueue<A> {
             .push_back(Deferred::PhysicsCenter { grid, radius });
     }
 
-    /// Drops the queued adds of `grid`.
+    /// Drops the queued adds of `grid`, the objects added to it included, and the removals in
+    /// it, which have nothing left to remove.
     pub(super) fn cancel_add(&mut self, grid: CellGrid) {
         self.entries.retain(|entry| match entry {
-            Deferred::AddCell { grid: queued, .. } => *queued != grid,
+            Deferred::AddCell { grid: queued, .. }
+            | Deferred::AddObjects { grid: queued, .. }
+            | Deferred::RemoveRef { grid: queued, .. } => *queued != grid,
             Deferred::PhysicsCenter { .. } => true,
         });
     }
@@ -96,7 +125,9 @@ mod tests {
     #[derive(Debug, PartialEq)]
     enum Applied {
         Add(CellGrid, &'static str),
+        Objects(CellGrid, &'static str),
         Center(CellGrid, i32),
+        RemoveRef(CellGrid, String),
     }
 
     fn queue_of(adds: &[(CellGrid, &'static str)]) -> DeferredQueue<&'static str> {
@@ -122,7 +153,9 @@ mod tests {
                 clock.set(clock.get() + cost);
                 applied.push(match entry {
                     Deferred::AddCell { grid, payload } => Applied::Add(grid, payload),
+                    Deferred::AddObjects { grid, payload } => Applied::Objects(grid, payload),
                     Deferred::PhysicsCenter { grid, radius } => Applied::Center(grid, radius),
+                    Deferred::RemoveRef { grid, ref_key } => Applied::RemoveRef(grid, ref_key),
                 });
             },
         );
@@ -191,6 +224,56 @@ mod tests {
         assert_eq!(
             applied,
             vec![Applied::Add((0, 0), "a"), Applied::Add((2, 0), "c")]
+        );
+    }
+
+    #[test]
+    fn a_queued_removal_follows_the_add_it_removes_from_and_is_cancelled_with_its_cell() {
+        let mut queue = queue_of(&[((0, 0), "a"), ((1, 0), "b")]);
+        queue.push_remove_ref((0, 0), "R0".to_owned());
+        queue.push_remove_ref((1, 0), "R1".to_owned());
+        queue.cancel_add((1, 0));
+
+        let applied = drain(&mut queue, Duration::MAX, ONE_ADD);
+
+        assert_eq!(
+            applied,
+            vec![
+                Applied::Add((0, 0), "a"),
+                Applied::RemoveRef((0, 0), "R0".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn objects_added_to_a_cell_are_cancelled_with_it_and_only_it() {
+        let mut queue = queue_of(&[((0, 0), "cell"), ((1, 0), "other")]);
+        queue.push_add_objects((0, 0), "drop");
+        queue.push_add_objects((1, 0), "other drop");
+        queue.cancel_add((0, 0));
+        let applied = drain(&mut queue, Duration::MAX, ONE_ADD);
+        assert_eq!(
+            applied,
+            vec![
+                Applied::Add((1, 0), "other"),
+                Applied::Objects((1, 0), "other drop"),
+            ]
+        );
+    }
+
+    #[test]
+    fn objects_added_to_a_cell_keep_their_place_in_the_queue() {
+        let mut queue = queue_of(&[((0, 0), "a")]);
+        queue.push_add_objects((0, 0), "drop");
+        queue.push_add((1, 0), "b");
+        let applied = drain(&mut queue, Duration::MAX, ONE_ADD);
+        assert_eq!(
+            applied,
+            vec![
+                Applied::Add((0, 0), "a"),
+                Applied::Objects((0, 0), "drop"),
+                Applied::Add((1, 0), "b"),
+            ]
         );
     }
 

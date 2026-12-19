@@ -1,6 +1,8 @@
 use crate::assets::db::cells::Cell;
 use crate::assets::db::schema::{
-    DbSchema, placed_object_light_select_list, placed_object_ragdoll_pose_select_list,
+    DbSchema, placed_object_item_select_list, placed_object_light_select_list,
+    placed_object_lock_select_list, placed_object_owner_rank_select_list,
+    placed_object_ragdoll_pose_select_list,
 };
 
 pub struct PlacedObject {
@@ -47,6 +49,26 @@ pub struct PlacedObject {
     /// per bone (`sim::ragdoll_pose` decodes it). `None` when the ref carries
     /// none or the database predates the column.
     pub ragdoll_pose: Option<Vec<u8>>,
+    /// XCNT: the stack count of a placed item; `None` when the ref carries none or the database
+    /// predates the column.
+    pub item_count: Option<i64>,
+    /// Form key of the NPC or faction owning the ref (its own XOWN, else its cell's); `None` when
+    /// unowned or the database predates the column.
+    pub owner: Option<String>,
+    /// XLIB: the leveled item the ref stands for; `None` when absent or the database predates the
+    /// column.
+    pub leveled_item: Option<String>,
+    /// XLOC lock level as stored (a byte: 1, 25, 50, 75, 100 for the picking levels, 251..=255 for
+    /// the special levels of the library's `LockLevel`); `None` when the ref has no lock or the database predates the column.
+    pub lock_level: Option<i64>,
+    /// XLOC key form key; `None` when the ref has no lock or names no key.
+    pub lock_key: Option<String>,
+    /// XLOC flag byte as the record library numbers it (`LeveledLock` is 0x1 there, raw leveled
+    /// locks hold 4, so the relation to the raw byte is unverified); `None` when the ref has no lock.
+    pub lock_flags: Option<i64>,
+    /// XRNK: the faction rank the owner requires (the ref's own, else its cell's when the ref has
+    /// no owner of its own); `None` when absent or the database predates the column.
+    pub owner_rank: Option<i64>,
 }
 
 fn row_to_placed_object(row: &rusqlite::Row) -> rusqlite::Result<PlacedObject> {
@@ -80,6 +102,13 @@ fn row_to_placed_object(row: &rusqlite::Row) -> rusqlite::Result<PlacedObject> {
         light_volumetric_intensity: row.get(26)?,
         record_flags: row.get(27)?,
         ragdoll_pose: row.get(28)?,
+        item_count: row.get(29)?,
+        owner: row.get(30)?,
+        leveled_item: row.get(31)?,
+        lock_level: row.get(32)?,
+        lock_key: row.get(33)?,
+        lock_flags: row.get(34)?,
+        owner_rank: row.get(35)?,
     })
 }
 
@@ -115,13 +144,66 @@ fn select_columns(schema: DbSchema, prefix: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "{base}, {}, {}",
+        "{base}, {}, {}, {}, {}, {}",
         placed_object_light_select_list(schema, prefix),
-        placed_object_ragdoll_pose_select_list(schema, prefix)
+        placed_object_ragdoll_pose_select_list(schema, prefix),
+        placed_object_item_select_list(schema, prefix),
+        placed_object_lock_select_list(schema, prefix),
+        placed_object_owner_rank_select_list(schema, prefix)
     )
 }
 
 impl PlacedObject {
+    /// A reference that exists only at runtime (a dropped item): enabled, not persistent, no
+    /// cell, unowned, scale 1, `item_count` set. `position` is in Bethesda space as the stored
+    /// rows carry it; `rotation_z` is the Bethesda Z rotation in radians (x and y are 0).
+    pub fn runtime(
+        form_key: String,
+        base_object: String,
+        position: [f64; 3],
+        rotation_z: f64,
+        item_count: i64,
+    ) -> Self {
+        Self {
+            form_key: Some(form_key),
+            cell_form_key: None,
+            base_object: Some(base_object),
+            object_type: Some("PlacedObject".to_owned()),
+            is_persistent: false,
+            position_x: position[0],
+            position_y: position[1],
+            position_z: position[2],
+            rotation_x: 0.0,
+            rotation_y: 0.0,
+            rotation_z,
+            scale: 1.0,
+            is_initially_disabled: false,
+            enable_parent: None,
+            enable_parent_opposite: false,
+            is_in_precombined: false,
+            has_primitive: false,
+            material_swap: None,
+            extra_data: None,
+            initially_hidden: false,
+            radius_delta: None,
+            light_fov_pm: None,
+            light_fade_pm: None,
+            light_end_distance_cap: None,
+            light_shadow_depth_bias: None,
+            light_near_clip: None,
+            light_volumetric_intensity: None,
+            record_flags: None,
+            ragdoll_pose: None,
+            item_count: Some(item_count),
+            owner: None,
+            leveled_item: None,
+            lock_level: None,
+            lock_key: None,
+            lock_flags: None,
+            owner_rank: None,
+        }
+    }
+
     pub fn get(
         cell: &str,
         conn: &rusqlite::Connection,
@@ -217,6 +299,33 @@ impl PlacedObject {
             .collect())
     }
 
+    /// The Z rotation, in radians, of the `NorthMarker` placed in each interior cell that has
+    /// one, by cell form key. The marker has no model, so nothing else reads it. Cells without
+    /// one are absent. A cell with several takes the one whose reference form key sorts first
+    /// (text order), so the result does not depend on the order the rows were inserted in.
+    pub fn interior_north_rotations(
+        conn: &rusqlite::Connection,
+    ) -> anyhow::Result<std::collections::HashMap<String, f64>> {
+        let mut stmt = conn.prepare(
+            "SELECT po.cell_form_key, po.rotation_z
+             FROM placed_objects po
+             JOIN cells c ON c.form_key = po.cell_form_key
+             WHERE po.base_object = ?
+               AND c.is_interior = 1
+               AND po.rotation_z IS NOT NULL
+             ORDER BY po.form_key ASC",
+        )?;
+        let rows = stmt.query_map([NORTH_MARKER_BASE_OBJECT], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+        })?;
+        let mut rotations = std::collections::HashMap::new();
+        for row in rows {
+            let (cell_form_key, rotation_z) = row?;
+            rotations.entry(cell_form_key).or_insert(rotation_z);
+        }
+        Ok(rotations)
+    }
+
     /// Worldspace-wide persistent REFRs. These live in WRLD.TopCell (flagged
     /// `is_worldspace_persistent_cell` by the installer), which the grid queries
     /// deliberately exclude — its grid coords collide with the real (0,0) cell.
@@ -241,7 +350,64 @@ impl PlacedObject {
             })?
             .collect::<Result<Vec<_>, _>>()?)
     }
+
+    /// Every persistent placed reference, in any cell of any worldspace or interior, that owns a
+    /// `ref` script attachment row or whose base form owns a `base` one, in database order. A
+    /// reference whose rows all take scripts away is among them; the merge of its rows drops it.
+    pub fn get_scripted_persistent(
+        conn: &rusqlite::Connection,
+        schema: DbSchema,
+    ) -> anyhow::Result<Vec<Self>> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {}
+             FROM placed_objects po
+             WHERE po.is_persistent = 1
+               AND (po.form_key IN (SELECT owner_form_key FROM script_attachments
+                                    WHERE owner_kind = 'ref')
+                    OR po.base_object IN (SELECT owner_form_key FROM script_attachments
+                                          WHERE owner_kind = 'base'))
+             ORDER BY po.rowid",
+            select_columns(schema, "po.")
+        ))?;
+
+        Ok(stmt
+            .query_map([], row_to_placed_object)?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
 }
+
+/// A placed actor (ACHR): `placed_objects` rows whose `object_type` is a placed NPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedActor {
+    pub form_key: String,
+    /// The NPC_ record the actor places.
+    pub base: String,
+}
+
+impl PlacedActor {
+    pub fn get_all(conn: &rusqlite::Connection) -> anyhow::Result<Vec<Self>> {
+        let mut stmt = conn.prepare(
+            "SELECT form_key, base_object FROM placed_objects \
+             WHERE object_type LIKE 'PlacedNpc%' ORDER BY form_key",
+        )?;
+        Ok(stmt
+            .query_map([], |row| {
+                Ok(Self {
+                    form_key: row.get(0)?,
+                    base: row.get(1)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+}
+
+/// The static `NorthMarker` (Fallout4.esm 0x000003), whose placement in an interior cell turns
+/// that cell's north. The installer writes a reference's base object as the Mutagen form key of
+/// the base record (`PlacedObject.Base.FormKey.ToString()`, `esm_placed_references.cs`), which
+/// names the plugin that owns the record, not the plugin that holds the reference: a cell of a
+/// DLC that places this marker carries the same string, so the match does not depend on the
+/// cell's plugin.
+const NORTH_MARKER_BASE_OBJECT: &str = "000003:Fallout4.esm";
 
 /// Base objects of the refs spawn locations name: the map marker (STAT `MapMarker`) and the
 /// heading marker (STAT `XMarkerHeading`). Filtering on them lets the lookup use `idx_placed_base`.
@@ -308,5 +474,307 @@ fn median(values: &mut [f64]) -> f64 {
         values[middle]
     } else {
         f64::midpoint(values[middle - 1], values[middle])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::db::test_support::{database_with, installed_database};
+
+    const INSERT_REFS: &str = "INSERT INTO placed_objects
+            (form_key, cell_form_key, base_object, object_type, position_x, position_y, position_z,
+             rotation_x, rotation_y, rotation_z, item_count, owner, leveled_item)
+        VALUES
+            ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0, 12, '0D:T.esm', '0E:T.esm'),
+            ('0F:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0, NULL, NULL, NULL);";
+
+    fn placed<'a>(refs: &'a [PlacedObject], form_key: &str) -> &'a PlacedObject {
+        refs.iter()
+            .find(|r| r.form_key.as_deref() == Some(form_key))
+            .unwrap()
+    }
+
+    #[test]
+    fn placed_actors_are_the_placed_npc_rows_with_their_base() {
+        let db = database_with(
+            "INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type) VALUES
+                 ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject'),
+                 ('0C:T.esm', 'C1:T.esm', '0D:T.esm', 'PlacedNpcBinaryOverlay'),
+                 ('0E:T.esm', 'C1:T.esm', '0F:T.esm', 'PlacedNpc');",
+        );
+
+        let actors = db.get_placed_actors().unwrap();
+
+        assert_eq!(
+            actors,
+            [
+                PlacedActor {
+                    form_key: "0C:T.esm".into(),
+                    base: "0D:T.esm".into()
+                },
+                PlacedActor {
+                    form_key: "0E:T.esm".into(),
+                    base: "0F:T.esm".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn item_count_owner_and_leveled_item_are_read() {
+        let db = database_with(INSERT_REFS);
+
+        let refs = db.get_placed_objects("C1:T.esm").unwrap();
+
+        let stocked = placed(&refs, "0A:T.esm");
+        assert_eq!(stocked.item_count, Some(12));
+        assert_eq!(stocked.owner.as_deref(), Some("0D:T.esm"));
+        assert_eq!(stocked.leveled_item.as_deref(), Some("0E:T.esm"));
+        let plain = placed(&refs, "0F:T.esm");
+        assert_eq!(plain.item_count, None);
+        assert_eq!(plain.owner, None);
+        assert_eq!(plain.leveled_item, None);
+    }
+
+    #[test]
+    fn a_database_without_the_item_columns_still_loads_with_nothing_known() {
+        let db = database_with(
+            "ALTER TABLE placed_objects DROP COLUMN item_count;
+             ALTER TABLE placed_objects DROP COLUMN owner;
+             ALTER TABLE placed_objects DROP COLUMN leveled_item;
+             INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                 position_x, position_y, position_z, rotation_x, rotation_y, rotation_z)
+             VALUES ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0);",
+        );
+
+        let refs = db.get_placed_objects("C1:T.esm").unwrap();
+
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].item_count, None);
+        assert_eq!(refs[0].owner, None);
+        assert_eq!(refs[0].leveled_item, None);
+    }
+
+    #[test]
+    fn only_a_north_marker_in_an_interior_cell_gives_the_cell_a_north_rotation() {
+        let db = database_with(
+            "INSERT INTO cells (form_key, is_interior) VALUES
+                 ('C1:T.esm', 1), ('C2:T.esm', 1), ('C3:T.esm', 0);
+             INSERT INTO placed_objects
+                 (form_key, cell_form_key, base_object, object_type, position_x, position_y,
+                  position_z, rotation_x, rotation_y, rotation_z)
+             VALUES
+                 ('0A:T.esm', 'C1:T.esm', '000003:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 5.25),
+                 ('0B:T.esm', 'C2:T.esm', '0C:T.esm', 'PlacedObject', 0, 0, 0, 0, 0, 1.0),
+                 ('0D:T.esm', 'C3:T.esm', '000003:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 2.0);",
+        );
+
+        let rotations = db.get_interior_north_rotations().unwrap();
+
+        assert_eq!(rotations, [("C1:T.esm".to_owned(), 5.25)].into());
+    }
+
+    #[test]
+    fn a_cell_with_two_north_markers_takes_the_one_with_the_first_form_key_whatever_the_insert_order()
+     {
+        let db = database_with(
+            "INSERT INTO cells (form_key, is_interior) VALUES ('C1:T.esm', 1);
+             INSERT INTO placed_objects
+                 (form_key, cell_form_key, base_object, object_type, position_x, position_y,
+                  position_z, rotation_x, rotation_y, rotation_z)
+             VALUES
+                 ('0B:T.esm', 'C1:T.esm', '000003:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 2.0),
+                 ('0A:T.esm', 'C1:T.esm', '000003:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 1.0),
+                 ('0C:T.esm', 'C1:T.esm', '000003:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 3.0);",
+        );
+
+        let rotations = db.get_interior_north_rotations().unwrap();
+
+        assert_eq!(rotations, [("C1:T.esm".to_owned(), 1.0)].into());
+    }
+
+    /// Measured in the original: `CambridgePD01` reads 300 degrees and `ConcordMuseum01` is
+    /// predicted at 137.29, both from the cell's `NorthMarker`.
+    #[test]
+    #[ignore = "needs an installation converted with the placed objects (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
+    fn the_installed_north_markers_of_two_interiors_have_the_measured_rotations() {
+        let db = installed_database();
+        let rotations = db.get_interior_north_rotations().unwrap();
+        let degrees_of = |editor_id: &str| {
+            let cell = db
+                .get_interior_cells()
+                .unwrap()
+                .into_iter()
+                .find(|cell| cell.editor_id.as_deref() == Some(editor_id))
+                .unwrap();
+            rotations[cell.form_key.as_deref().unwrap()].to_degrees()
+        };
+
+        assert!((degrees_of("CambridgePD01") - 300.0).abs() < 0.01);
+        assert!((degrees_of("ConcordMuseum01") - 137.29).abs() < 0.01);
+    }
+
+    #[test]
+    fn scripted_persistent_references_are_read_from_every_cell_by_own_or_base_scripts() {
+        let db = database_with(
+            "INSERT INTO cells (form_key, is_interior) VALUES ('INTERIOR', 1), ('EXTERIOR', 0);
+             INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                 is_persistent, position_x, position_y, position_z, rotation_x, rotation_y, rotation_z)
+             VALUES ('OWN', 'INTERIOR', 'PLAIN', 'PlacedObject', 1, 0, 0, 0, 0, 0, 0),
+                    ('BASED', 'EXTERIOR', 'SCRIPTED', 'PlacedObject', 1, 0, 0, 0, 0, 0, 0),
+                    ('TEMPORARY', 'INTERIOR', 'SCRIPTED', 'PlacedObject', 0, 0, 0, 0, 0, 0, 0),
+                    ('UNSCRIPTED', 'EXTERIOR', 'PLAIN', 'PlacedObject', 1, 0, 0, 0, 0, 0, 0),
+                    ('QUESTLIKE', 'EXTERIOR', 'QUEST', 'PlacedObject', 1, 0, 0, 0, 0, 0, 0);
+             INSERT INTO script_attachments VALUES
+               ('OWN', 'ref', NULL, 0, 'S', 0, '[]'),
+               ('SCRIPTED', 'base', NULL, 0, 'S', 0, '[]'),
+               ('QUEST', 'quest', NULL, 0, 'S', 0, '[]');",
+        );
+
+        let refs = db.get_scripted_persistent_objects().unwrap();
+
+        let keys: Vec<&str> = refs.iter().filter_map(|r| r.form_key.as_deref()).collect();
+        assert_eq!(keys, ["OWN", "BASED"]);
+    }
+
+    #[test]
+    fn the_lock_level_key_and_flags_are_read_and_a_ref_without_a_lock_reads_none() {
+        let db = database_with(
+            "INSERT INTO placed_objects
+                (form_key, cell_form_key, base_object, object_type, position_x, position_y, position_z,
+                 rotation_x, rotation_y, rotation_z, lock_level, lock_key, lock_flags)
+             VALUES
+                ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0, 50, '0K:T.esm', 1),
+                ('0F:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0, NULL, NULL, NULL);",
+        );
+
+        let refs = db.get_placed_objects("C1:T.esm").unwrap();
+
+        let locked = placed(&refs, "0A:T.esm");
+        assert_eq!(locked.lock_level, Some(50));
+        assert_eq!(locked.lock_key.as_deref(), Some("0K:T.esm"));
+        assert_eq!(locked.lock_flags, Some(1));
+        let open = placed(&refs, "0F:T.esm");
+        assert_eq!(
+            (open.lock_level, open.lock_key.clone(), open.lock_flags),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn the_owner_rank_is_read_and_an_older_database_reads_none() {
+        let with_rank = database_with(
+            "INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                 position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, owner_rank)
+             VALUES ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0, 3);",
+        );
+        assert_eq!(
+            with_rank.get_placed_objects("C1:T.esm").unwrap()[0].owner_rank,
+            Some(3)
+        );
+
+        let without = database_with(
+            "ALTER TABLE placed_objects DROP COLUMN owner_rank;
+             INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                 position_x, position_y, position_z, rotation_x, rotation_y, rotation_z)
+             VALUES ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0);",
+        );
+        assert!(!without.schema().placed_object_owner_rank_column_present);
+        assert_eq!(
+            without.get_placed_objects("C1:T.esm").unwrap()[0].owner_rank,
+            None
+        );
+    }
+
+    #[test]
+    fn a_database_without_the_lock_columns_still_loads_with_no_lock_known() {
+        let db = database_with(
+            "ALTER TABLE placed_objects DROP COLUMN lock_level;
+             ALTER TABLE placed_objects DROP COLUMN lock_key;
+             ALTER TABLE placed_objects DROP COLUMN lock_flags;
+             INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                 position_x, position_y, position_z, rotation_x, rotation_y, rotation_z)
+             VALUES ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0);",
+        );
+
+        let refs = db.get_placed_objects("C1:T.esm").unwrap();
+
+        assert!(!db.schema().placed_object_lock_columns_present);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(
+            (
+                refs[0].lock_level,
+                refs[0].lock_key.clone(),
+                refs[0].lock_flags
+            ),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn a_runtime_reference_is_enabled_unowned_and_carries_the_given_placement() {
+        let placed = PlacedObject::runtime(
+            "000001:*dropped".to_owned(),
+            "0B:T.esm".to_owned(),
+            [10.0, 20.0, 30.0],
+            0.3,
+            6,
+        );
+
+        assert_eq!(placed.form_key.as_deref(), Some("000001:*dropped"));
+        assert_eq!(placed.cell_form_key, None);
+        assert_eq!(placed.base_object.as_deref(), Some("0B:T.esm"));
+        assert_eq!(
+            [placed.position_x, placed.position_y, placed.position_z],
+            [10.0, 20.0, 30.0]
+        );
+        assert_eq!(
+            [placed.rotation_x, placed.rotation_y, placed.rotation_z],
+            [0.0, 0.0, 0.3]
+        );
+        assert_eq!(placed.item_count, Some(6));
+        assert!((placed.scale - 1.0).abs() < f64::EPSILON);
+        assert!(!placed.initially_hidden && !placed.is_initially_disabled && !placed.is_persistent);
+        assert_eq!(placed.owner, None);
+        assert_eq!(placed.leveled_item, None);
+        assert_eq!(placed.enable_parent, None);
+    }
+
+    /// The facts about the converted game data the pickup rules rest on: 97 placed refs carry an
+    /// XCNT, and 5,571 item refs are owned (their own owner, else their cell's).
+    #[test]
+    #[ignore = "needs an installation converted with the item pickup columns (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
+    fn the_installed_database_has_97_counted_and_5571_owned_placed_refs() {
+        let db = installed_database();
+        let mut stmt = db
+            .conn
+            .prepare(&format!(
+                "SELECT {} FROM placed_objects",
+                select_columns(db.schema(), "")
+            ))
+            .unwrap();
+        let refs = stmt
+            .query_map([], row_to_placed_object)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+
+        let item_keys: std::collections::HashSet<String> = db
+            .get_items()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.form_key)
+            .collect();
+        let item_refs = refs.iter().filter(|r| {
+            r.base_object
+                .as_ref()
+                .is_some_and(|base| item_keys.contains(base))
+        });
+        let counted = refs.iter().filter(|r| r.item_count.is_some()).count();
+        let owned = item_refs.filter(|r| r.owner.is_some()).count();
+
+        assert_eq!(counted, 97);
+        assert_eq!(owned, 5571);
     }
 }

@@ -63,7 +63,9 @@ impl GpuSkinnedMesh {
                         wgpu::BufferUsages::INDEX,
                     ),
                     index_count: part.indices.len() as u32,
-                    material: resolve_material(material_name, gpu),
+                    material: policy
+                        .node_material(&part.node)
+                        .unwrap_or_else(|| resolve_material(material_name, gpu)),
                     hidden_by_default: policy.hides_part_by_default(part.material_name.as_deref()),
                     skin: part.skin,
                 })

@@ -1,5 +1,7 @@
 pub mod activators;
 pub mod addon_nodes;
+pub mod animation_sounds;
+pub mod armor_addons;
 pub mod cells;
 pub mod collision_layers;
 pub mod conditions;
@@ -11,38 +13,55 @@ pub mod furniture;
 pub mod game_settings;
 pub mod globals;
 pub mod grass;
+pub mod item_components;
+pub mod item_sounds;
 pub mod items;
 pub mod landscape_textures;
 pub mod landscapes;
+pub mod leveled_items;
 pub mod lighting_templates;
 pub mod lights;
 pub mod load_screens;
 pub mod map_markers;
+pub mod map_regions;
 pub mod material_swaps;
 pub mod material_types;
 pub mod movable_statics;
 pub mod movement_types;
 pub mod music;
 pub mod navigation_meshes;
+pub mod npc_factions;
 pub mod perks;
 pub mod placed_objects;
+pub mod placed_primitives;
+pub mod quest_world;
+pub mod quests;
+pub mod race_subgraphs;
 mod rows;
 pub mod schema;
+pub mod scripts;
 pub mod sound_catalog;
 pub mod special_attributes;
 pub mod static_collections;
 pub mod statics;
+pub mod story_manager;
 pub mod teleports;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod trees;
 pub mod water_placement;
 pub mod waters;
+pub mod weapon_models;
+pub mod weapon_sounds;
 pub mod weapons;
 pub mod weather;
 pub mod weather_library;
 pub mod worldspace_lineage;
 pub mod worldspaces;
 
-use rusqlite::{Connection, OpenFlags};
+use std::collections::HashMap;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use tracing::instrument;
 
 use crate::assets::db::{
@@ -67,7 +86,7 @@ use crate::assets::db::{
     trees::Tree,
     water_placement::{CellWater, LodWaterQuad, PlacedWaterRef, WorldspaceWater},
     waters::Water,
-    weapons::{ModModelRow, WeaponRow},
+    weapons::{ModKeywordRow, ModModelRow, WeaponRow},
     worldspace_lineage::{ParentLink, owner_index, parent_use, walk_parents},
     worldspaces::Worldspace,
 };
@@ -144,6 +163,38 @@ impl DbClient {
         load_screens::LoadScreenCatalog::from_connection(&self.conn, self.schema).map(Some)
     }
 
+    /// The quests with their aliases and the location reference data, or `None` for a database
+    /// converted before the installer exported them; errors when a row is malformed.
+    #[instrument(skip(self))]
+    pub fn get_quest_catalog(&self) -> anyhow::Result<Option<quests::QuestCatalog>> {
+        if !self.schema.quest_tables_present {
+            return Ok(None);
+        }
+        quests::QuestCatalog::from_connection(&self.conn, self.schema).map(Some)
+    }
+
+    /// The Story Manager tree, or `None` for a database converted before the installer exported
+    /// it; errors when a row is malformed.
+    #[instrument(skip(self))]
+    pub fn get_story_manager_tree(
+        &self,
+    ) -> anyhow::Result<Option<story_manager::StoryManagerTree>> {
+        if !self.schema.story_manager_tables_present {
+            return Ok(None);
+        }
+        story_manager::StoryManagerTree::from_connection(&self.conn).map(Some)
+    }
+
+    /// The references, cells, locations and NPC bases quest fills read, or `None` for a database
+    /// without the quest tables; errors when a row is malformed.
+    #[instrument(skip(self))]
+    pub fn get_quest_world(&self) -> anyhow::Result<Option<quest_world::QuestWorldRows>> {
+        if !self.schema.quest_tables_present {
+            return Ok(None);
+        }
+        quest_world::QuestWorldRows::from_connection(&self.conn, self.schema).map(Some)
+    }
+
     /// The ambient music tables; errors when the installer has not extracted them.
     #[instrument(skip(self))]
     pub fn get_music_catalog(&self) -> anyhow::Result<music::MusicCatalog> {
@@ -154,6 +205,92 @@ impl DbClient {
     #[instrument(skip(self))]
     pub fn get_footstep_catalog(&self) -> anyhow::Result<footsteps::FootstepCatalog> {
         footsteps::FootstepCatalog::from_connection(&self.conn)
+    }
+
+    /// The pick-up and put-down sound descriptors of the items and the default-object slots they fall
+    /// back on, with the sound tables they reach; errors when a slot is unassigned or a descriptor is
+    /// missing.
+    #[instrument(skip(self))]
+    pub fn get_item_sound_catalog(&self) -> anyhow::Result<item_sounds::ItemSoundCatalog> {
+        item_sounds::ItemSoundCatalog::from_connection(&self.conn)
+    }
+
+    /// Every sound descriptor, found by editor id, for the sounds animations play; errors when the
+    /// installer has not extracted the sound tables or a record names a descriptor, output model or
+    /// category that does not exist.
+    #[instrument(skip(self))]
+    pub fn get_animation_sound_catalog(
+        &self,
+    ) -> anyhow::Result<animation_sounds::AnimationSoundCatalog> {
+        animation_sounds::AnimationSoundCatalog::from_connection(&self.conn)
+    }
+
+    /// The sounds each weapon plays when drawn and holstered, by weapon form key.
+    #[instrument(skip(self))]
+    pub fn get_weapon_equip_sounds(
+        &self,
+    ) -> anyhow::Result<HashMap<String, weapon_sounds::WeaponEquipSounds>> {
+        weapon_sounds::load(&self.conn)
+    }
+
+    /// The sound descriptors reachable from the descriptors `roots`, with the output models and
+    /// categories they name; errors when the installer has not extracted the sound tables, a root
+    /// is not a sound descriptor or a row is malformed.
+    #[instrument(skip(self, roots))]
+    pub fn get_sound_catalog(
+        &self,
+        roots: impl IntoIterator<Item = String>,
+    ) -> anyhow::Result<sound_catalog::SoundCatalog> {
+        schema::require_weather_sound_tables(&self.conn)?;
+        sound_catalog::SoundCatalog::load_reachable(&self.conn, roots)
+    }
+
+    /// The form key a record is stored under that is `key` but for the case of its letters;
+    /// `Ok(None)` when no record is.
+    #[instrument(skip(self))]
+    pub fn get_record_key(&self, key: &str) -> anyhow::Result<Option<String>> {
+        self.stored_key(
+            "SELECT form_key FROM records WHERE form_key = ?1",
+            "SELECT form_key FROM records WHERE form_key = ?1 COLLATE NOCASE",
+            key,
+        )
+    }
+
+    /// The form key a placed reference of a container record is stored under that is `key` but
+    /// for the case of its letters; `Ok(None)` when no such reference is.
+    #[instrument(skip(self))]
+    pub fn get_placed_container_key(&self, key: &str) -> anyhow::Result<Option<String>> {
+        const PLACED: &str = "SELECT placed.form_key FROM placed_objects AS placed \
+             JOIN containers ON containers.form_key = placed.base_object \
+             WHERE placed.form_key = ?1";
+        self.stored_key(PLACED, &format!("{PLACED} COLLATE NOCASE"), key)
+    }
+
+    /// The first key `exact` finds for `key`, else the first `ignoring_case` finds; the exact
+    /// query uses the key's index, the other scans.
+    fn stored_key(
+        &self,
+        exact: &str,
+        ignoring_case: &str,
+        key: &str,
+    ) -> anyhow::Result<Option<String>> {
+        for sql in [exact, ignoring_case] {
+            let found = self
+                .conn
+                .query_row(sql, [key], |row| row.get::<_, String>(0))
+                .optional()?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
+    /// The form key of the sound descriptor with the editor id `editor_id`; `Ok(None)` when the
+    /// database has none, an error when it has several.
+    #[instrument(skip(self))]
+    pub fn get_sound_descriptor_key(&self, editor_id: &str) -> anyhow::Result<Option<String>> {
+        sound_catalog::descriptor_key(&self.conn, editor_id)
     }
 
     /// The sound descriptors reachable from the weather sound descriptors `roots`, with the output
@@ -222,7 +359,93 @@ impl DbClient {
 
     #[instrument(skip(self))]
     pub fn get_items(&self) -> anyhow::Result<Vec<items::ItemRow>> {
-        items::ItemRow::list_all(&self.conn)
+        items::ItemRow::list_all(&self.conn, self.schema)
+    }
+
+    /// Every component entry of every miscellaneous item, or `None` for a database converted
+    /// before the installer extracted them.
+    #[instrument(skip(self))]
+    pub fn get_item_components(
+        &self,
+    ) -> anyhow::Result<Option<Vec<item_components::ItemComponentRow>>> {
+        item_components::ItemComponentRow::list_all(&self.conn, self.schema)
+    }
+
+    /// The display name of each named component record, by form key.
+    #[instrument(skip(self))]
+    pub fn get_component_names(&self) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        item_components::component_names(&self.conn)
+    }
+
+    /// The factions of an NPC base record, or `None` for a database converted before the
+    /// installer extracted them.
+    #[instrument(skip(self))]
+    pub fn get_npc_factions(
+        &self,
+        npc: &str,
+    ) -> anyhow::Result<Option<Vec<npc_factions::NpcFactionRow>>> {
+        npc_factions::NpcFactionRow::for_npc(&self.conn, self.schema, npc)
+    }
+
+    /// The form key of the keyword with this editor id; `None` when no keyword has it, an error
+    /// when several do.
+    #[instrument(skip(self))]
+    pub fn get_keyword_form_key(&self, editor_id: &str) -> anyhow::Result<Option<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT form_key FROM keywords WHERE editor_id = ?")?;
+        let mut form_keys = stmt
+            .query_map(rusqlite::params![editor_id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        match form_keys.len() {
+            0 | 1 => Ok(form_keys.pop()),
+            count => anyhow::bail!("{count} keywords have the editor id '{editor_id}'"),
+        }
+    }
+
+    /// The subgraph rows the race itself stores, in record order; empty for a race that takes
+    /// its subgraphs from a template. Errors when the installer has not extracted them.
+    #[instrument(skip(self))]
+    pub fn get_race_subgraph_rows(
+        &self,
+        race: &str,
+    ) -> anyhow::Result<Vec<race_subgraphs::RaceSubgraphRow>> {
+        race_subgraphs::RaceSubgraphRow::list_for_race(&self.conn, race)
+    }
+
+    /// The race the race takes its subgraphs from; errors when the race is unknown.
+    #[instrument(skip(self))]
+    pub fn get_race_template(&self, race: &str) -> anyhow::Result<Option<String>> {
+        race_subgraphs::template_race(&self.conn, race)
+    }
+
+    /// The addons the armor is worn through, in record order; errors when a link names an addon
+    /// the database lacks.
+    #[instrument(skip(self))]
+    pub fn get_armor_addons(
+        &self,
+        armor: &str,
+    ) -> anyhow::Result<Vec<armor_addons::ArmorAddonRow>> {
+        armor_addons::ArmorAddonRow::list_for_armor(&self.conn, armor)
+    }
+
+    /// The addon index the armor's default mods select, see [`armor_addons::default_addon_index`].
+    #[instrument(skip(self))]
+    pub fn get_default_addon_index(&self, armor: &str) -> anyhow::Result<Option<u32>> {
+        armor_addons::default_addon_index(&self.conn, armor)
+    }
+
+    /// The naked-skin armor and the armor race of the race; errors when the race is unknown.
+    #[instrument(skip(self))]
+    pub fn get_race_outfit(&self, race: &str) -> anyhow::Result<armor_addons::RaceOutfit> {
+        armor_addons::race_outfit(&self.conn, race)
+    }
+
+    /// The form key of the race with this editor id; `None` when no race has it, an error when
+    /// several do.
+    #[instrument(skip(self))]
+    pub fn get_race_form_key(&self, editor_id: &str) -> anyhow::Result<Option<String>> {
+        race_subgraphs::race_form_key(&self.conn, editor_id)
     }
 
     #[instrument(skip(self))]
@@ -234,6 +457,12 @@ impl DbClient {
             return Ok(Vec::new());
         }
         map_markers::MapMarkerRow::list_for_worldspace(worldspace, &self.conn)
+    }
+
+    /// Regions with a map entry; none for a database without the map priority column.
+    #[instrument(skip(self))]
+    pub fn get_map_regions(&self) -> anyhow::Result<Vec<map_regions::MapRegion>> {
+        map_regions::get_all(&self.conn, self.schema)
     }
 
     #[instrument(skip(self))]
@@ -381,6 +610,91 @@ impl DbClient {
         PlacedObject::get_for_cells(cells, &self.conn, self.schema)
     }
 
+    /// Whether the script tables are present; without them no reference carries scripts.
+    pub fn scripts_available(&self) -> bool {
+        self.schema.script_tables_present
+    }
+
+    /// The scripts of each placed reference, its base form's merged with its own (see
+    /// `scripts::merge_attachments`), by reference key; empty without the script tables.
+    pub fn get_ref_scripts(
+        &self,
+        owners: &[scripts::ScriptOwner<'_>],
+    ) -> anyhow::Result<std::collections::HashMap<String, Vec<scripts::AttachedScript>>> {
+        if !self.scripts_available() {
+            return Ok(std::collections::HashMap::new());
+        }
+        scripts::ref_scripts(&self.conn, owners)
+    }
+
+    /// The linked references of `refs`, by reference; empty without the script tables.
+    pub fn get_linked_refs(
+        &self,
+        refs: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, Vec<scripts::LinkedRef>>> {
+        if !self.scripts_available() {
+            return Ok(std::collections::HashMap::new());
+        }
+        scripts::linked_refs(&self.conn, refs)
+    }
+
+    /// The quest, alias and fragment script attachments not removed; empty without the script
+    /// tables.
+    pub fn get_quest_attachments(&self) -> anyhow::Result<Vec<scripts::QuestAttachment>> {
+        if !self.scripts_available() {
+            return Ok(Vec::new());
+        }
+        scripts::quest_attachments(&self.conn)
+    }
+
+    /// Every fragment function row; empty without the script tables.
+    pub fn get_script_fragments(&self) -> anyhow::Result<Vec<scripts::ScriptFragment>> {
+        if !self.scripts_available() {
+            return Ok(Vec::new());
+        }
+        scripts::script_fragments(&self.conn)
+    }
+
+    /// The record type (`ACTI`, `MISC`, ...) of every form of `forms` the database knows, by form
+    /// key.
+    pub fn get_record_types(
+        &self,
+        forms: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        scripts::record_types(&self.conn, forms)
+    }
+
+    /// The XPRM primitive volumes of `refs`, by reference; an error without the
+    /// `placed_primitives` table.
+    pub fn get_placed_primitives(
+        &self,
+        refs: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, placed_primitives::PlacedPrimitive>> {
+        placed_primitives::of_refs(&self.conn, refs)
+    }
+
+    /// The model path of every base form of `bases` that has one, by form key.
+    pub fn get_base_model_paths(
+        &self,
+        bases: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        placed_primitives::base_model_paths(&self.conn, bases)
+    }
+
+    /// Every enable-parent relation, by parent.
+    pub fn get_enable_children(&self) -> anyhow::Result<scripts::EnableChildren> {
+        scripts::enable_children(&self.conn)
+    }
+
+    /// The persistent placed references that carry scripts, own or of their base form, in every
+    /// cell; empty without the script tables.
+    pub fn get_scripted_persistent_objects(&self) -> anyhow::Result<Vec<PlacedObject>> {
+        if !self.scripts_available() {
+            return Ok(Vec::new());
+        }
+        PlacedObject::get_scripted_persistent(&self.conn, self.schema)
+    }
+
     #[instrument(skip(self))]
     pub fn get_worldspace_persistent_objects(
         &self,
@@ -403,15 +717,23 @@ impl DbClient {
         PlacedObject::interior_anchors(&self.conn)
     }
 
+    /// The Z rotation, in radians, of the `NorthMarker` of each interior cell that has one.
+    #[instrument(skip(self))]
+    pub fn get_interior_north_rotations(
+        &self,
+    ) -> anyhow::Result<std::collections::HashMap<String, f64>> {
+        PlacedObject::interior_north_rotations(&self.conn)
+    }
+
     #[instrument(skip(self))]
     pub fn get_placed_teleports(&self) -> anyhow::Result<Vec<teleports::TeleportRecord>> {
         teleports::get_all(&self.conn, self.schema)
     }
 
-    /// Enabled automatic load doors with their trigger volumes.
+    /// Enabled automatic load doors with their placements.
     #[instrument(skip(self))]
     pub fn get_walk_in_doors(&self) -> anyhow::Result<teleports::WalkInDoors> {
-        teleports::get_walk_in_doors(&self.conn, self.schema)
+        teleports::get_walk_in_doors(&self.conn)
     }
 
     #[instrument(skip(self))]
@@ -449,7 +771,7 @@ impl DbClient {
 
     #[instrument(skip(self))]
     pub fn get_containers(&self) -> anyhow::Result<Vec<Container>> {
-        Container::get_all(&self.conn)
+        Container::get_all(&self.conn, self.schema)
     }
 
     #[instrument(skip(self))]
@@ -488,9 +810,49 @@ impl DbClient {
         ModModelRow::get_for_keys(form_keys, &self.conn).map(Some)
     }
 
+    /// The models `form_key` is drawn from in the first-person view; `None` when it is not a
+    /// weapon. Fails for a database converted before the installer extracted the weapons' first-person
+    /// models and default mods.
+    #[instrument(skip(self))]
+    pub fn get_weapon_model(
+        &self,
+        form_key: &str,
+    ) -> anyhow::Result<Option<weapon_models::WeaponModelRow>> {
+        anyhow::ensure!(
+            self.schema.weapon_assembly_available(),
+            "the database predates weapon assembly"
+        );
+        weapon_models::WeaponModelRow::get(&self.conn, form_key)
+    }
+
+    /// The keywords of each weapon with its default mods on (see
+    /// `assets::types::weapon_keywords`), by weapon form key. A database converted before the
+    /// installer extracted the default combination gives the records' own keywords.
+    #[instrument(skip(self))]
+    pub fn get_weapon_keywords(&self) -> anyhow::Result<HashMap<String, Vec<String>>> {
+        let items = self.get_items()?;
+        let Some(weapons) = self.get_weapons()? else {
+            return Ok(weapons::weapon_keywords(&items, &[], &[]));
+        };
+        let mods: Vec<String> = weapons
+            .iter()
+            .flat_map(|weapon| weapon.default_mods.iter().flatten().cloned())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let edits = ModKeywordRow::get_for_keys(&mods, &self.conn)?;
+        Ok(weapons::weapon_keywords(&items, &weapons, &edits))
+    }
+
     #[instrument(skip(self))]
     pub fn get_movement_type(&self, editor_id: &str) -> anyhow::Result<MovementType> {
         MovementType::get(editor_id, &self.conn)
+    }
+
+    /// Every movement type record, each read on its own.
+    #[instrument(skip(self))]
+    pub fn get_movement_types(&self) -> anyhow::Result<Vec<anyhow::Result<MovementType>>> {
+        MovementType::get_all(&self.conn)
     }
 
     #[instrument(skip(self))]
@@ -550,15 +912,15 @@ impl DbClient {
     /// The form key the default object manager assigns to `slot` (`LSIS`, ...); `None` when the
     /// slot is unassigned or absent.
     pub fn get_default_object(&self, slot: &str) -> rusqlite::Result<Option<String>> {
-        use rusqlite::OptionalExtension;
-        self.conn
-            .query_row(
-                "SELECT target FROM default_object_slots WHERE slot = ?",
-                rusqlite::params![slot],
-                |row| row.get(0),
-            )
-            .optional()
-            .map(Option::flatten)
+        rows::default_object_slot(&self.conn, slot).map(|assigned| match assigned {
+            rows::DefaultObjectSlot::Target(target) => Some(target),
+            rows::DefaultObjectSlot::Absent | rows::DefaultObjectSlot::Empty => None,
+        })
+    }
+
+    /// Every leveled item list; errors on the first malformed row, naming the list.
+    pub fn get_leveled_items(&self) -> anyhow::Result<Vec<leveled_items::LeveledItemRow>> {
+        leveled_items::LeveledItemRow::list_all(&self.conn, self.schema)
     }
 
     pub fn get_weather(&self, form_key: &str) -> rusqlite::Result<weather::WeatherRow> {
@@ -614,10 +976,28 @@ impl DbClient {
         Ok(globals::get_global(editor_id, &self.conn)?)
     }
 
+    /// Every global with its start value, independent of the catalogs that compare against them.
+    #[instrument(skip(self))]
+    pub fn get_globals(&self) -> anyhow::Result<globals::GlobalTable> {
+        globals::load_global_table(&self.conn, self.schema)
+    }
+
+    /// Every placed actor (ACHR) with its base.
+    #[instrument(skip(self))]
+    pub fn get_placed_actors(&self) -> anyhow::Result<Vec<placed_objects::PlacedActor>> {
+        placed_objects::PlacedActor::get_all(&self.conn)
+    }
+
     /// `Ok(None)` when the database has no game setting with this editor id.
     #[instrument(skip(self))]
     pub fn get_game_setting_number(&self, editor_id: &str) -> anyhow::Result<Option<f32>> {
         game_settings::get_game_setting_number(editor_id, &self.conn)
+    }
+
+    /// `Ok(None)` when the database has no game setting with this editor id.
+    #[instrument(skip(self))]
+    pub fn get_game_setting_string(&self, editor_id: &str) -> anyhow::Result<Option<String>> {
+        game_settings::get_game_setting_string(editor_id, &self.conn)
     }
 
     #[instrument(skip(self))]
@@ -706,5 +1086,62 @@ impl DbClient {
         std::collections::HashMap<String, std::sync::Arc<Vec<material_swaps::SwapEntry>>>,
     > {
         material_swaps::get_material_swap_entries(&self.conn, self.schema)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::database_with;
+
+    #[test]
+    fn a_record_and_a_placed_container_are_found_whatever_the_case_of_the_key() {
+        let db = database_with(
+            "INSERT INTO records (form_key, record_type, source_plugin) VALUES ('0A0B0C:Test.esm', 'MISC', 'Test.esm');
+             INSERT INTO containers (form_key) VALUES ('0C0001:Test.esm');
+             INSERT INTO placed_objects (form_key, base_object, object_type)
+             VALUES ('0F0001:Test.esm', '0C0001:Test.esm', 'PlacedObject'),
+                    ('0F0002:Test.esm', '0A0B0C:Test.esm', 'PlacedObject');",
+        );
+
+        assert_eq!(
+            db.get_record_key("0a0b0c:TEST.ESM").unwrap().as_deref(),
+            Some("0A0B0C:Test.esm")
+        );
+        assert_eq!(db.get_record_key("0A0B0D:Test.esm").unwrap(), None);
+        assert_eq!(
+            db.get_placed_container_key("0f0001:test.esm")
+                .unwrap()
+                .as_deref(),
+            Some("0F0001:Test.esm")
+        );
+        assert_eq!(
+            db.get_placed_container_key("0F0002:Test.esm").unwrap(),
+            None,
+            "an item, not a container"
+        );
+    }
+
+    #[test]
+    fn a_keyword_is_found_by_its_editor_id() {
+        let db = database_with(
+            "INSERT INTO keywords (form_key, editor_id) VALUES ('0A:T.esm', 'Alpha'), ('0B:T.esm', 'Beta');",
+        );
+
+        assert_eq!(
+            db.get_keyword_form_key("Beta").unwrap().as_deref(),
+            Some("0B:T.esm")
+        );
+        assert_eq!(db.get_keyword_form_key("Gamma").unwrap(), None);
+    }
+
+    #[test]
+    fn two_keywords_with_one_editor_id_are_an_error() {
+        let db = database_with(
+            "INSERT INTO keywords (form_key, editor_id) VALUES ('0A:T.esm', 'Alpha'), ('0B:T.esm', 'Alpha');",
+        );
+
+        let error = db.get_keyword_form_key("Alpha").unwrap_err().to_string();
+
+        assert_eq!(error, "2 keywords have the editor id 'Alpha'");
     }
 }

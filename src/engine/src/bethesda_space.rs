@@ -49,10 +49,46 @@ pub fn rotation_to_engine(x: f32, y: f32, z: f32) -> Quat {
 
 /// Compass heading in degrees for an engine camera yaw (radians, `forward = (cos, _, sin)`):
 /// Bethesda north (+Y, engine -Z) is 0, increasing clockwise, rounded to 0.1 and in `[0, 360)`.
+/// For readouts; the compass strip takes [`exact_compass_heading_degrees`].
 pub fn compass_heading_degrees(yaw: f32) -> f32 {
-    let degrees = (yaw + FRAC_PI_2).to_degrees();
-    let rounded = (degrees.rem_euclid(360.0) * 10.0).round() / 10.0;
+    let rounded = (exact_compass_heading_degrees(yaw) * 10.0).round() / 10.0;
     if rounded >= 360.0 { 0.0 } else { rounded }
+}
+
+/// [`compass_heading_degrees`] without the rounding, so a slow turn moves the compass strip
+/// smoothly instead of in steps of 0.1 degree.
+pub fn exact_compass_heading_degrees(yaw: f32) -> f32 {
+    compass_degrees((yaw + FRAC_PI_2).to_degrees())
+}
+
+/// [`exact_compass_heading_degrees`] in an interior, whose north is turned by the Z rotation of
+/// its `NorthMarker` (`north_rotation_degrees`, 0 without one): the angle minus that rotation.
+/// Measured in the original in `CambridgePD01` (rotation 300, residual 0.09 degrees); the
+/// prediction for `ConcordMuseum01` (137.29) is still to be captured.
+pub fn interior_compass_heading_degrees(yaw: f32, north_rotation_degrees: f32) -> f32 {
+    compass_degrees(exact_compass_heading_degrees(yaw) - north_rotation_degrees)
+}
+
+/// Compass bearing in degrees from engine-space point `from` to point `to`, in the convention of
+/// [`exact_compass_heading_degrees`] (north 0, clockwise, unrounded, in `[0, 360)`); height is
+/// ignored. Coincident horizontal positions have no direction and read 0.
+pub fn compass_bearing_degrees(from: Vec3, to: Vec3) -> f32 {
+    let east = to.x - from.x;
+    let north = from.z - to.z;
+    compass_degrees(east.atan2(north).to_degrees())
+}
+
+/// Signed angle in degrees from a compass `heading` to a `bearing`, in `(-180, 180]`: positive
+/// when the bearing lies clockwise (to the right) of the heading, 180 straight behind.
+pub fn relative_bearing_degrees(bearing: f32, heading: f32) -> f32 {
+    let turn = (bearing - heading).rem_euclid(360.0);
+    if turn > 180.0 { turn - 360.0 } else { turn }
+}
+
+/// `degrees` wrapped into `[0, 360)`; `rem_euclid` alone returns 360 for a tiny negative angle.
+fn compass_degrees(degrees: f32) -> f32 {
+    let wrapped = degrees.rem_euclid(360.0);
+    if wrapped >= 360.0 { 0.0 } else { wrapped }
 }
 
 /// Engine camera yaw (radians) that faces a Bethesda Z rotation (radians): rotation 0 faces
@@ -66,6 +102,32 @@ pub fn yaw_from_rotation_z(rotation_z: f32) -> f32 {
 /// inverse of [`compass_heading_degrees`] after [`yaw_from_rotation_z`].
 pub fn rotation_z_from_compass_heading_degrees(degrees: f32) -> f32 {
     degrees.to_radians()
+}
+
+/// Ray casting with the boundary counted as inside.
+pub fn polygon_contains(polygon: &[(f32, f32)], point: (f32, f32)) -> bool {
+    let (px, py) = (f64::from(point.0), f64::from(point.1));
+    let mut inside = false;
+    for (index, &(ax, ay)) in polygon.iter().enumerate() {
+        let (bx, by) = polygon[(index + 1) % polygon.len()];
+        let (ax, ay, bx, by) = (f64::from(ax), f64::from(ay), f64::from(bx), f64::from(by));
+        if on_segment((ax, ay), (bx, by), (px, py)) {
+            return true;
+        }
+        if (ay > py) != (by > py) && px < (bx - ax) * (py - ay) / (by - ay) + ax {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+fn on_segment(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> bool {
+    let cross = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+    cross == 0.0
+        && p.0 >= a.0.min(b.0)
+        && p.0 <= a.0.max(b.0)
+        && p.1 >= a.1.min(b.1)
+        && p.1 <= a.1.max(b.1)
 }
 
 #[cfg(test)]
@@ -171,6 +233,145 @@ mod tests {
         );
     }
 
+    fn assert_degrees(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-3,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn bearing_to_the_cardinal_points_reads_the_compass_directions() {
+        let from = axes_to_engine(1000.0, -2000.0, 50.0);
+        let bearing =
+            |dx: f32, dy: f32| compass_bearing_degrees(from, from + axes_to_engine(dx, dy, 0.0));
+        assert_degrees(bearing(0.0, 5.0), 0.0);
+        assert_degrees(bearing(5.0, 0.0), 90.0);
+        assert_degrees(bearing(0.0, -5.0), 180.0);
+        assert_degrees(bearing(-5.0, 0.0), 270.0);
+        assert_degrees(bearing(5.0, 5.0), 45.0);
+    }
+
+    #[test]
+    fn bearing_wraps_at_north_is_unrounded_and_ignores_height() {
+        let from = Vec3::ZERO;
+        let north_by = |east: f32| axes_to_engine(east, 100.0, 7000.0);
+        let small = 0.01_f32.atan2(100.0).to_degrees();
+        assert_degrees(
+            compass_bearing_degrees(from, north_by(-0.01)),
+            360.0 - small,
+        );
+        assert_degrees(compass_bearing_degrees(from, north_by(0.01)), small);
+        assert!(compass_bearing_degrees(from, north_by(0.01)) > 0.0);
+        assert_eq!(compass_bearing_degrees(from, from), 0.0);
+    }
+
+    #[test]
+    fn bearing_between_game_positions_is_the_bethesda_atan_of_east_over_north() {
+        let from = position_to_engine(-80768.0, 88175.0, 9000.0);
+        let to = position_to_engine(-89272.0, 91369.0, 8924.0);
+        let expected = (-89272.0f32 + 80768.0)
+            .atan2(91369.0 - 88175.0)
+            .to_degrees();
+        assert_degrees(
+            compass_bearing_degrees(from, to),
+            expected.rem_euclid(360.0),
+        );
+    }
+
+    #[test]
+    fn a_heading_toward_a_point_reads_as_the_bearing_of_that_point() {
+        let from = position_to_engine(0.0, 0.0, 0.0);
+        let to = position_to_engine(3000.0, -4000.0, 0.0);
+        let toward = (to - from).normalize();
+        let heading = exact_compass_heading_degrees(yaw_facing(toward));
+        assert_degrees(compass_bearing_degrees(from, to), heading);
+    }
+
+    #[test]
+    fn the_exact_heading_moves_by_less_than_the_rounding_step_and_rounds_to_the_readout() {
+        let yaw = -FRAC_PI_2 + 12.34_f32.to_radians();
+        let exact = exact_compass_heading_degrees(yaw);
+        assert_degrees(exact, 12.34);
+        assert_eq!(compass_heading_degrees(yaw), 12.3);
+        assert!(exact_compass_heading_degrees(yaw + 0.01_f32.to_radians()) > exact);
+    }
+
+    #[test]
+    fn the_exact_heading_wraps_into_zero_inclusive_to_360_exclusive() {
+        for yaw in [
+            -FRAC_PI_2 - 1e-9,
+            -FRAC_PI_2 - 1e-7,
+            -FRAC_PI_2 + 4.0 * std::f32::consts::TAU,
+        ] {
+            let heading = exact_compass_heading_degrees(yaw);
+            assert!((0.0..360.0).contains(&heading), "yaw {yaw}: {heading}");
+        }
+    }
+
+    #[test]
+    fn an_interior_heading_is_the_angle_minus_the_north_marker_rotation() {
+        let facing = |degrees: f32| -FRAC_PI_2 + degrees.to_radians();
+        for (angle, expected) in [(0.0, 60.0), (90.0, 150.0), (205.0, 265.0), (300.0, 0.0)] {
+            assert_degrees(
+                interior_compass_heading_degrees(facing(angle), 300.0),
+                expected,
+            );
+        }
+        let yaw = facing(33.3);
+        assert_eq!(
+            interior_compass_heading_degrees(yaw, 0.0),
+            exact_compass_heading_degrees(yaw)
+        );
+    }
+
+    #[test]
+    fn relative_bearing_is_signed_and_wraps_at_north_and_south() {
+        assert_eq!(relative_bearing_degrees(90.0, 0.0), 90.0);
+        assert_eq!(relative_bearing_degrees(270.0, 0.0), -90.0);
+        assert_eq!(relative_bearing_degrees(10.0, 350.0), 20.0);
+        assert_eq!(relative_bearing_degrees(350.0, 10.0), -20.0);
+        assert_eq!(relative_bearing_degrees(180.0, 0.0), 180.0);
+        assert_eq!(relative_bearing_degrees(0.0, 180.0), 180.0);
+        assert_eq!(relative_bearing_degrees(0.0, 0.0), 0.0);
+    }
+
+    proptest! {
+        #[test]
+        fn a_point_straight_ahead_has_a_relative_bearing_of_zero(
+            yaw in -7.0f32..7.0,
+            distance in 1_000.0f32..50_000.0,
+            from in prop::array::uniform3(-100_000.0f32..100_000.0),
+        ) {
+            let from = Vec3::from(from);
+            let ahead = from + Vec3::new(yaw.cos(), 0.0, yaw.sin()) * distance;
+            let heading = exact_compass_heading_degrees(yaw);
+            let relative = relative_bearing_degrees(compass_bearing_degrees(from, ahead), heading);
+            // A coordinate up to 150 000 is rounded to 2^-6 at most, so each of the two ground
+            // coordinates of `ahead` is off by 2^-7 and the direction by about 0.02 / distance
+            // radians: at the shortest distance here 0.0012 degrees, far inside the tolerance.
+            prop_assert!(relative.abs() <= 0.1, "relative {relative}");
+        }
+
+        #[test]
+        fn a_relative_bearing_stays_in_the_half_open_half_circle(
+            bearing in 0.0f32..360.0,
+            heading in 0.0f32..360.0,
+        ) {
+            let relative = relative_bearing_degrees(bearing, heading);
+            prop_assert!(relative > -180.0 && relative <= 180.0, "relative {relative}");
+        }
+
+        #[test]
+        fn a_bearing_is_a_compass_degree_in_range(
+            from in prop::array::uniform3(-100_000.0f32..100_000.0),
+            to in prop::array::uniform3(-100_000.0f32..100_000.0),
+        ) {
+            let bearing = compass_bearing_degrees(Vec3::from(from), Vec3::from(to));
+            prop_assert!((0.0..360.0).contains(&bearing), "bearing {bearing}");
+        }
+    }
+
     proptest! {
         #[test]
         fn rotation_preserves_vector_length_for_arbitrary_angles(
@@ -200,6 +401,41 @@ mod tests {
             let yaw = yaw_from_rotation_z(rotation_z_from_compass_heading_degrees(degrees));
             assert_eq!(compass_heading_degrees(yaw), degrees);
         }
+    }
+
+    const SQUARE: [(f32, f32); 4] = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+
+    #[test]
+    fn polygon_inside_outside_and_edges() {
+        assert!(polygon_contains(&SQUARE, (50.0, 50.0)));
+        assert!(!polygon_contains(&SQUARE, (150.0, 50.0)));
+        assert!(!polygon_contains(&SQUARE, (50.0, -0.5)));
+        assert!(polygon_contains(&SQUARE, (100.0, 50.0)));
+        assert!(polygon_contains(&SQUARE, (50.0, 0.0)));
+        assert!(polygon_contains(&SQUARE, (0.0, 0.0)));
+    }
+
+    #[test]
+    fn concave_polygon_excludes_its_notch() {
+        let u_shape = [
+            (0.0, 0.0),
+            (30.0, 0.0),
+            (30.0, 70.0),
+            (70.0, 70.0),
+            (70.0, 0.0),
+            (100.0, 0.0),
+            (100.0, 100.0),
+            (0.0, 100.0),
+        ];
+        assert!(!polygon_contains(&u_shape, (50.0, 30.0)));
+        assert!(polygon_contains(&u_shape, (50.0, 85.0)));
+        assert!(polygon_contains(&u_shape, (10.0, 30.0)));
+        assert!(polygon_contains(&u_shape, (90.0, 30.0)));
+    }
+
+    #[test]
+    fn an_empty_polygon_contains_nothing() {
+        assert!(!polygon_contains(&[], (0.0, 0.0)));
     }
 
     #[test]

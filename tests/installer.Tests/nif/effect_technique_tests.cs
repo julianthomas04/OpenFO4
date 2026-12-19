@@ -3,6 +3,7 @@ using AssetConverter;
 using AssetConverter.ShaderTranslation;
 using AssetConverter.ShaderTranslation.Archive;
 using AssetConverter.ShaderTranslation.Dxbc;
+using AssetConverter.ShaderTranslation.Installation;
 using InstallerTests.Support;
 using Xunit;
 using static InstallerTests.Support.Sm5Assembler;
@@ -256,7 +257,41 @@ namespace InstallerTests.Nif
         {
             var fxp = new FxpFile([new FxpGroupHeader(0, 0, 0, 0, 0)], []);
 
-            Assert.Throws<InvalidDataException>(() => new FxpEffectShaderCatalog(fxp));
+            var ex = Assert.Throws<ShaderTranslateStepException>(() => new FxpEffectShaderCatalog(fxp, EffectCatalogFixture.Family(new string('a', 64))));
+
+            Assert.Contains("not the expected one", ex.Message);
+        }
+
+        [Fact]
+        public void SelectFamily_ManifestWithSeveralFamilies_PicksTheEffectOne()
+        {
+            var effect = EffectCatalogFixture.Family("effect-fingerprint");
+            var manifest = new ShaderManifest([], [effect with { Family = "other", FxpGroup = 1 }, effect]);
+
+            Assert.Same(effect, FxpEffectShaderCatalog.SelectFamily(manifest));
+        }
+
+        [Fact]
+        public void SelectFamily_ManifestWithoutAnEffectFamily_IsRejected()
+        {
+            var manifest = new ShaderManifest([], [EffectCatalogFixture.Family("fingerprint") with { Family = "other" }]);
+
+            var ex = Assert.Throws<ShaderManifestException>(() => FxpEffectShaderCatalog.SelectFamily(manifest));
+
+            Assert.Contains("declares no 'effect' family", ex.Message);
+        }
+
+        [Fact]
+        public void Catalog_ArchiveWithAChangedEffectGroup_IsRejectedBeforeAnythingIsPaired()
+        {
+            var vertex = Vertex([], []);
+            var good = FxpCatalogArchive((vertex, true), (Pixel([]), false));
+            var changed = FxpCatalogArchive((vertex, true), (Pixel([]), false), (Pixel([]), false));
+
+            var ex = Assert.Throws<ShaderTranslateStepException>(() => new FxpEffectShaderCatalog(changed, EffectCatalogFixture.Family(FxpFamilyLocator.Fingerprint(good, EffectCatalogFixture.EffectGroup))));
+
+            Assert.Contains("family 'effect'", ex.Message);
+            Assert.Contains("not the expected one", ex.Message);
         }
 
         private static byte[] Vertex(SignatureElements inputs, SignatureElements outputs) => Shader(ShaderStage.Vertex, inputs, outputs);
@@ -269,16 +304,19 @@ namespace InstallerTests.Nif
                 .Chunk("OSGN", Signature(outputs))
                 .BuildDxbc();
 
-        private static FxpEffectShaderCatalog FxpCatalog(params (byte[] Dxbc, bool IsVertex)[] shaders)
+        private static FxpEffectShaderCatalog FxpCatalog(params (byte[] Dxbc, bool IsVertex)[] shaders) =>
+            EffectCatalogFixture.Over(FxpCatalogArchive(shaders));
+
+        private static FxpFile FxpCatalogArchive(params (byte[] Dxbc, bool IsVertex)[] shaders)
         {
             var vertexShaders = shaders.Where(s => s.IsVertex).ToList();
             var ordered = vertexShaders.Concat(shaders.Where(s => !s.IsVertex)).ToList();
-            var groups = Enumerable.Range(0, FxpEffectShaderCatalog.EffectGroup + 1)
-                .Select(i => i == FxpEffectShaderCatalog.EffectGroup
+            var groups = Enumerable.Range(0, EffectCatalogFixture.EffectGroup + 1)
+                .Select(i => i == EffectCatalogFixture.EffectGroup
                     ? new FxpGroupHeader((uint)vertexShaders.Count, 0, 0, (uint)(ordered.Count - vertexShaders.Count), 0)
                     : new FxpGroupHeader(0, 0, 0, 0, 0)).ToList();
-            var entries = ordered.Select((s, i) => new FxpEntry(i, FxpEffectShaderCatalog.EffectGroup, 0x4u, ReadOnlyMemory<byte>.Empty, s.Dxbc)).ToList();
-            return new FxpEffectShaderCatalog(new FxpFile(groups, entries));
+            var entries = ordered.Select((s, i) => new FxpEntry(i, EffectCatalogFixture.EffectGroup, 0x4u, ReadOnlyMemory<byte>.Empty, s.Dxbc)).ToList();
+            return new FxpFile(groups, entries);
         }
 
         private static StubCatalog Catalog(params (uint Vertex, uint Pixel)[] pairs) =>

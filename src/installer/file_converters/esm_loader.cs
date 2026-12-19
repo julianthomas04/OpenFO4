@@ -28,6 +28,9 @@ namespace AssetConverter
         private int _progressPhase = -1;
         private CancellationToken _ct;
 
+        /// <summary>Read failures of this loader's loads only; the summary printed at the end of a load covers them.</summary>
+        internal ReadFailureTally ReadFailures { get; } = new();
+
         /// <summary>The installed language's <c>Fallout4_&lt;lang&gt;.*STRINGS</c> tables; required when the plugin is localized.</summary>
         public StringTableSet? Strings { get; init; }
 
@@ -84,7 +87,7 @@ namespace AssetConverter
             // The two raw-ESM scans (XCRI precombined refs, material-swap
             // links) need only the file bytes — start them now so they run
             // under Wave 1 instead of serializing after it.
-            var rawScansTask = Task.Run(() => ScanRawEsm(path));
+            var rawScansTask = Task.Run(() => ScanRawEsm(path, ReadFailures));
 
             try
             {
@@ -155,7 +158,7 @@ namespace AssetConverter
             InstallProgress.SetDetail(_progressPhase, "Finalizing database");
             await dbManager.FinalizeBulkLoadAsync();
 
-            ReadFailureTally.Shared.WriteSummaryAndReset(Console.Out);
+            ReadFailures.WriteSummaryAndReset(Console.Out);
             Console.WriteLine("Import complete!");
         }
 
@@ -298,12 +301,12 @@ namespace AssetConverter
             HashSet<string> precombinedSet, Dictionary<string, string> refrSwaps, Dictionary<string, string> waterCurrents)
         {
             _ct.ThrowIfCancellationRequested();
-            var topCells = TopLevelCells(file);
+            var topCells = TopLevelCells(file, ReadFailures);
             if (topCells.Count == 0) return;
 
             InstallProgress.SetDetail(_progressPhase, "CELL (interiors)");
             Console.WriteLine($"Processing Top-Level Cells ({topCells.Count})...");
-            var cellProcessor = new CellProcessor(null, precombinedSet, refrSwaps, waterCurrents);
+            var cellProcessor = new CellProcessor(null, precombinedSet, refrSwaps, waterCurrents) { ReadFailures = ReadFailures };
             await cellProcessor.ProcessRecordsAsync(topCells, "CELL", conn, transaction, progressPhase: _progressPhase, ct: _ct);
         }
 
@@ -316,13 +319,13 @@ namespace AssetConverter
             foreach (var wrld in worldspaces)
             {
                 _ct.ThrowIfCancellationRequested();
-                var cells = WorldspaceCells(wrld);
+                var cells = WorldspaceCells(wrld, ReadFailures);
                 if (wrld.TopCell != null) topCellKeys.Add(wrld.TopCell.FormKey.ToString());
                 if (cells.Count == 0) continue;
 
                 InstallProgress.SetDetail(_progressPhase, $"CELL ({wrld.EditorID ?? wrld.FormKey.ToString()})");
                 Console.WriteLine($"  Processing {cells.Count} cells in worldspace {wrld.FormKey}...");
-                var cellProcessor = new CellProcessor(wrld.FormKey.ToString(), precombinedSet, refrSwaps, waterCurrents);
+                var cellProcessor = new CellProcessor(wrld.FormKey.ToString(), precombinedSet, refrSwaps, waterCurrents) { ReadFailures = ReadFailures };
                 await cellProcessor.ProcessRecordsAsync(cells, "CELL", conn, transaction, progressPhase: _progressPhase, ct: _ct);
             }
 
@@ -360,7 +363,7 @@ namespace AssetConverter
                 rows);
         }
 
-        private static void ExtractCellsRecursive(object node, List<ICellGetter> results, int depth = 0)
+        private static void ExtractCellsRecursive(object node, List<ICellGetter> results, ReadFailureTally readFailures, int depth = 0)
         {
             if (node == null || depth > 5) return; // Limit depth to prevent infinite loops/stack overflow
 
@@ -393,7 +396,7 @@ namespace AssetConverter
                 }
                 catch (Exception ex) when (ReadFailureTally.IsReadFailure(ex))
                 {
-                    ReadFailureTally.Shared.Record("ESM tree walk: collection property lookup", ex, node.GetType().Name);
+                    readFailures.Record("ESM tree walk: collection property lookup", ex, node.GetType().Name);
                 }
             }
 
@@ -402,7 +405,7 @@ namespace AssetConverter
             {
                 foreach (var item in collection)
                 {
-                    ExtractCellsRecursive(item, results, depth + 1);
+                    ExtractCellsRecursive(item, results, readFailures, depth + 1);
                 }
             }
         }
@@ -414,14 +417,7 @@ namespace AssetConverter
 
         public DatabaseManager(string dbPath)
         {
-            var connectionString = new SqliteConnectionStringBuilder
-            {
-                DataSource = dbPath,
-                Mode = SqliteOpenMode.ReadWriteCreate,
-                Cache = SqliteCacheMode.Shared
-            }.ToString();
-
-            _connection = new SqliteConnection(connectionString);
+            _connection = new SqliteConnection(EsmDatabaseConnections.ManagerConnectionString(dbPath));
             _connection.Open();
         }
 
@@ -538,8 +534,22 @@ namespace AssetConverter
             ("placed_objects", "light_volumetric_intensity", "REAL"),
             ("placed_objects", "record_flags", "INTEGER"),
             ("placed_objects", "ragdoll_pose", "BLOB"),
+            ("placed_objects", "item_count", "INTEGER"),
+            ("placed_objects", "owner", "TEXT"),
+            ("placed_objects", "leveled_item", "TEXT"),
+            ("placed_objects", "lock_level", "INTEGER"),
+            ("placed_objects", "lock_key", "TEXT"),
+            ("placed_objects", "lock_flags", "INTEGER"),
+            ("placed_objects", "owner_rank", "INTEGER"),
+            ("containers", "take_all_sound", "TEXT"),
+            ("containers", "filter_list", "TEXT"),
+            ("leveled_items", "chance_none_global", "TEXT"),
+            ("leveled_items", "max_count", "INTEGER"),
+            ("items", "is_marker", "INTEGER DEFAULT 0"),
             ("cells", "is_worldspace_persistent_cell", "INTEGER DEFAULT 0"),
             ("cells", "lighting_template", "TEXT"),
+            ("cells", "name", "TEXT"),
+            ("regions", "map_priority", "INTEGER"),
             ("lights", "constant", "REAL"),
             ("lights", "scalar", "REAL"),
             ("lights", "exponent", "REAL"),
@@ -623,6 +633,8 @@ namespace AssetConverter
             ("navigation_meshes", "door_links", "BLOB"),
             ("weapons", "default_mods", "TEXT"),
             ("weapons", "object_template", "TEXT"),
+            ("armors", "default_mods", "TEXT"),
+            ("armors", "object_template", "TEXT"),
             ("object_modifications", "model_path", "TEXT"),
             ("object_modifications", "attach_point_name", "TEXT"),
             ("object_modifications", "attach_parent_slots", "TEXT"),
@@ -674,6 +686,39 @@ namespace AssetConverter
             ("transforms", "zoom_max", "REAL"),
             ("placed_teleports", "flags", "INTEGER NOT NULL DEFAULT 0"),
             ("worldspaces", "location", "TEXT"),
+            ("globals", "constant", "INTEGER"),
+            ("dialog_topics", "quest", "TEXT"),
+            ("packages", "owner_quest", "TEXT"),
+            ("quests", "quest_group", "TEXT"),
+            ("races", "template_race", "TEXT"),
+            ("races", "additive_race", "TEXT"),
+            ("races", "behavior_graph", "TEXT"),
+            ("weapons", "fp_model_path", "TEXT"),
+            ("weapons", "equip_sound", "TEXT"),
+            ("weapons", "unequip_sound", "TEXT"),
+            ("weapons", "equip_fast_sound", "TEXT"),
+            ("weapons", "equipment_type", "TEXT"),
+            ("armor_addons", "race", "TEXT"),
+            ("armor_addons", "additional_races", "TEXT"),
+            ("armor_addons", "biped_slots", "INTEGER"),
+            ("armor_addons", "male_model", "TEXT"),
+            ("armor_addons", "female_model", "TEXT"),
+            ("armor_addons", "male_fp_model", "TEXT"),
+            ("armor_addons", "female_fp_model", "TEXT"),
+            ("races", "skeleton_male", "TEXT"),
+            ("races", "skeleton_female", "TEXT"),
+            ("races", "movt_walk", "TEXT"),
+            ("races", "movt_sneak", "TEXT"),
+            ("races", "height_male", "REAL"),
+            ("races", "height_female", "REAL"),
+            ("races", "armor_race", "TEXT"),
+            ("armor_addons", "priority_male", "INTEGER"),
+            ("armor_addons", "priority_female", "INTEGER"),
+            ("armor_addons", "skin_texture_male", "TEXT"),
+            ("armor_addons", "skin_texture_female", "TEXT"),
+            ("npcs", "template", "TEXT"),
+            ("npcs", "template_flags", "INTEGER"),
+            ("npcs", "keywords", "TEXT"),
         };
 
         private async Task AddColumnIfMissingAsync(string table, string column, string type)
@@ -719,13 +764,7 @@ namespace AssetConverter
         // under shared-cache + WAL when multiple connections commit concurrently.
         public static SqliteConnection OpenWorkerConnection(string dbPath)
         {
-            var cs = new SqliteConnectionStringBuilder
-            {
-                DataSource = dbPath,
-                Mode = SqliteOpenMode.ReadWrite,
-                Cache = SqliteCacheMode.Default
-            }.ToString();
-            var conn = new SqliteConnection(cs);
+            var conn = new SqliteConnection(EsmDatabaseConnections.WorkerConnectionString(dbPath));
             conn.Open();
             // Execute each PRAGMA separately — multi-statement commands are unreliable
             // across SQLite driver versions (some only run the first statement).
@@ -760,7 +799,7 @@ namespace AssetConverter
         };
         public static readonly string[] Cells =
         {
-            "form_key", "editor_id", "worldspace", "grid_x", "grid_y",
+            "form_key", "editor_id", "name", "worldspace", "grid_x", "grid_y",
             "is_interior", "flags", "lighting", "lighting_template", "encounter_zone",
             "has_water", "no_lod_water", "water_height", "water_type", "water_environment_map", "water_currents",
         };
@@ -774,6 +813,8 @@ namespace AssetConverter
             "radius_override", "light_fov_pm", "light_fade_pm",
             "light_end_distance_cap", "light_shadow_depth_bias", "light_near_clip",
             "light_volumetric_intensity", "record_flags", "ragdoll_pose", "water_currents",
+            "item_count", "owner", "leveled_item",
+            "lock_level", "lock_key", "lock_flags", "owner_rank",
         };
         public static readonly string[] PlacedTeleports =
         {
@@ -904,6 +945,9 @@ namespace AssetConverter
             _currentEditorId = editorId;
         }
 
+        /// <summary>A display name that is empty or only whitespace is no name: SQL NULL.</summary>
+        protected static string? NullWhenBlank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text;
+
         // Absent data is SQL NULL. A failed serialization is reported against the
         // record and column (the caller's argument expression) and also stored as
         // NULL, so a broken column is never mistaken for an empty "{}".
@@ -924,6 +968,9 @@ namespace AssetConverter
 
         protected string? SerializeObjectBounds(IObjectBoundsGetter? bounds) =>
             SafeSerialize(bounds == null ? null : ObjectBoundsJson.From(bounds), "ObjectBounds");
+
+        /// <summary>Where this processor's tolerated read failures are tallied; the loader that runs it passes its own.</summary>
+        internal ReadFailureTally ReadFailures { get; init; } = new();
 
         protected int TotalProcessed { get; set; }
 
@@ -1081,7 +1128,7 @@ namespace AssetConverter
                 }
                 catch (Exception ex) when (ReadFailureTally.IsReadFailure(ex))
                 {
-                    ReadFailureTally.Shared.Record("MSWP ColorRemappingIndex", ex, record.EditorID);
+                    ReadFailures.Record("MSWP ColorRemappingIndex", ex, record.EditorID);
                 }
 
                 // MSWP paths are sloppy (bare filenames, missing materials/
@@ -1261,8 +1308,8 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IGlobalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string sql = @"
-                INSERT OR REPLACE INTO globals (form_key, editor_id, value_type, value)
-                VALUES (@FormKey, @EditorId, @ValueType, @Value)";
+                INSERT OR REPLACE INTO globals (form_key, editor_id, value_type, value, constant)
+                VALUES (@FormKey, @EditorId, @ValueType, @Value, @Constant)";
 
             var (valueType, value) = Read(record, $"GLOB {formKey} ({record.EditorID})");
             if (value is double number)
@@ -1276,7 +1323,8 @@ namespace AssetConverter
                 FormKey = formKey,
                 EditorId = record.EditorID,
                 ValueType = valueType,
-                Value = value
+                Value = value,
+                Constant = record.MajorFlags.HasFlag(Global.MajorFlag.Constant)
             }, transaction);
         }
 
@@ -1308,8 +1356,10 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IRaceGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string sql = @"
-                INSERT OR REPLACE INTO races (form_key, editor_id, name, description, skin, body_data, flags, starting_stats, size, spells)
-                VALUES (@FormKey, @EditorId, @Name, @Description, @Skin, @BodyData, @Flags, @StartingStats, @Size, @Spells)";
+                INSERT OR REPLACE INTO races (form_key, editor_id, name, description, skin, body_data, flags, starting_stats, size, spells, template_race, additive_race, behavior_graph, armor_race,
+                    skeleton_male, skeleton_female, movt_walk, movt_sneak, height_male, height_female)
+                VALUES (@FormKey, @EditorId, @Name, @Description, @Skin, @BodyData, @Flags, @StartingStats, @Size, @Spells, @TemplateRace, @AdditiveRace, @BehaviorGraph, @ArmorRace,
+                    @SkeletonMale, @SkeletonFemale, @MovtWalk, @MovtSneak, @HeightMale, @HeightFemale)";
 
             var spells = record.ActorEffect?.Select(s => s.FormKey.ToString()).ToList();
 
@@ -1324,8 +1374,46 @@ namespace AssetConverter
                 Flags = SafeSerialize(record.Flags),
                 StartingStats = (string?)null,
                 Size = record.Size.ToString(),
-                Spells = SafeSerialize(spells)
+                Spells = SafeSerialize(spells),
+                TemplateRace = LinkKey.Text(record.SubgraphTemplateRace),
+                AdditiveRace = LinkKey.Text(record.SubgraphAdditiveRace),
+                BehaviorGraph = BehaviorGraphJson(record),
+                ArmorRace = LinkKey.Text(record.ArmorRace),
+                SkeletonMale = ModelPaths.Lower(record.SkeletalModel?.Male?.File),
+                SkeletonFemale = ModelPaths.Lower(record.SkeletalModel?.Female?.File),
+                MovtWalk = LinkKey.Text(record.BaseMovementDefault),
+                MovtSneak = LinkKey.Text(record.BaseMovementDefaultSneak),
+                HeightMale = record.Height?.Male,
+                HeightFemale = record.Height?.Female
             }, transaction);
+
+            const string subgraphSql = @"
+                INSERT OR REPLACE INTO race_subgraphs (race, ordinal, role, perspective, behavior_graph, actor_keywords, target_keywords, anim_paths)
+                VALUES (@Race, @Ordinal, @Role, @Perspective, @BehaviorGraph, @ActorKeywords, @TargetKeywords, @AnimPaths)";
+
+            int ordinal = 0;
+            foreach (var subgraph in record.Subgraphs)
+            {
+                await conn.ExecuteAsync(subgraphSql, new
+                {
+                    Race = formKey,
+                    Ordinal = ordinal++,
+                    Role = subgraph.Role.ToString(),
+                    Perspective = subgraph.Perspective.ToString(),
+                    subgraph.BehaviorGraph,
+                    ActorKeywords = SafeSerialize(FormKeyStrings.Of(subgraph.ActorKeywords)),
+                    TargetKeywords = SafeSerialize(FormKeyStrings.Of(subgraph.TargetKeywords)),
+                    AnimPaths = SafeSerialize(subgraph.AnimationPaths)
+                }, transaction);
+            }
+        }
+
+        // {"male": path, "female": path}; a sex without a graph has no key, a race without any has no value.
+        private string? BehaviorGraphJson(IRaceGetter record)
+        {
+            string? male = NullWhenBlank(record.BehaviorGraph?.Male?.File);
+            string? female = NullWhenBlank(record.BehaviorGraph?.Female?.File);
+            return male is null && female is null ? null : SafeSerialize(new { male, female });
         }
     }
 
@@ -1337,11 +1425,13 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(INpcGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string sql = @"
-                INSERT OR REPLACE INTO npcs (form_key, editor_id, name, race, class, voice_type, health, magicka, stamina, level, disposition, aggression, confidence, flags, appearance, ai_data)
-                VALUES (@FormKey, @EditorId, @Name, @Race, @Class, @VoiceType, @Health, @Magicka, @Stamina, @Level, @Disposition, @Aggression, @Confidence, @Flags, @Appearance, @AiData)";
+                INSERT OR REPLACE INTO npcs (form_key, editor_id, name, race, class, voice_type, health, magicka, stamina, level, disposition, aggression, confidence, flags, appearance, ai_data,
+                                             template, template_flags, keywords)
+                VALUES (@FormKey, @EditorId, @Name, @Race, @Class, @VoiceType, @Health, @Magicka, @Stamina, @Level, @Disposition, @Aggression, @Confidence, @Flags, @Appearance, @AiData,
+                        @Template, @TemplateFlags, @Keywords)";
 
             short level = 0;
-            level = ReadFailureTally.Shared.Read("NPC_ Level", record.EditorID, () => (short)((dynamic)record.Level).Level, (short)0);
+            level = ReadFailures.Read("NPC_ Level", record.EditorID, () => (short)((dynamic)record.Level).Level, (short)0);
             if (level > _maxLevel) _maxLevel = level;
 
             int health = (int)record.CalculatedHealth;
@@ -1373,8 +1463,18 @@ namespace AssetConverter
                 Confidence = (int)record.Confidence,
                 Flags = flags,
                 Appearance = SafeSerialize(record.Weight),
-                AiData = aiData
+                AiData = aiData,
+                Template = LinkKey.Text(record.DefaultTemplate),
+                TemplateFlags = (int)record.UseTemplateActors,
+                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords))
             }, transaction);
+
+            const string factionSql = "INSERT INTO npc_factions (npc, faction, rank) VALUES (@Npc, @Faction, @Rank)";
+            foreach (var membership in record.Factions)
+                await conn.ExecuteAsync(factionSql, new { Npc = formKey, Faction = membership.Faction.FormKey.ToString(), Rank = (int)membership.Rank }, transaction);
+
+            await conn.ExecuteAsync("INSERT OR REPLACE INTO npc_template_actors (npc, slot, template) VALUES (@Npc, @Slot, @Template)",
+                NpcTemplateSlots.Rows(formKey, record.TemplateActors), transaction);
         }
 
         protected override void PrintSummary()
@@ -1391,8 +1491,8 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IWeaponGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string itemSql = @"
-                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords)
-                VALUES (@FormKey, 'WEAP', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords)";
+                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords, is_marker)
+                VALUES (@FormKey, 'WEAP', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords, @IsMarker)";
 
             await conn.ExecuteAsync(itemSql, new
             {
@@ -1404,12 +1504,13 @@ namespace AssetConverter
                 ModelPath = record.Model?.File,
                 PickupSound = record.PickUpSound.IsNull ? (string?)null : record.PickUpSound.FormKey.ToString(),
                 DropSound = record.PutDownSound.IsNull ? (string?)null : record.PutDownSound.FormKey.ToString(),
-                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords))
+                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords)),
+                IsMarker = MarkerModels.IsMarker(record.Model?.File)
             }, transaction);
 
             const string weapSql = @"
-                INSERT OR REPLACE INTO weapons (form_key, weapon_type, damage, attack_speed, reach, crit_damage, crit_multiplier, ammo_type, magazine_size, fire_rate, range, accuracy, aim_model, enchantment, template, default_mods, object_template)
-                VALUES (@FormKey, @WeaponType, @Damage, @AttackSpeed, @Reach, @CritDamage, @CritMultiplier, @AmmoType, @MagazineSize, @FireRate, @Range, @Accuracy, @AimModel, @Enchantment, @Template, @DefaultMods, @ObjectTemplate)";
+                INSERT OR REPLACE INTO weapons (form_key, weapon_type, damage, attack_speed, reach, crit_damage, crit_multiplier, ammo_type, magazine_size, fire_rate, range, accuracy, aim_model, enchantment, template, default_mods, object_template, fp_model_path, equip_sound, unequip_sound, equip_fast_sound, equipment_type)
+                VALUES (@FormKey, @WeaponType, @Damage, @AttackSpeed, @Reach, @CritDamage, @CritMultiplier, @AmmoType, @MagazineSize, @FireRate, @Range, @Accuracy, @AimModel, @Enchantment, @Template, @DefaultMods, @ObjectTemplate, @FirstPersonModelPath, @EquipSound, @UnequipSound, @EquipFastSound, @EquipmentType)";
 
             int currentDamage = (int)record.BaseDamage;
             if (currentDamage > _maxBaseDamage) _maxBaseDamage = currentDamage;
@@ -1432,7 +1533,12 @@ namespace AssetConverter
                 Enchantment = record.ObjectEffect.IsNull ? (string?)null : record.ObjectEffect.FormKey.ToString(),
                 Template = record.Template.IsNull ? (string?)null : record.Template.FormKey.ToString(),
                 DefaultMods = WeaponModJson.DefaultMods(record),
-                ObjectTemplate = WeaponModJson.ObjectTemplates(record)
+                ObjectTemplate = WeaponModJson.ObjectTemplates(record),
+                FirstPersonModelPath = ModelPaths.Lower(record.FirstPersonModel?.File),
+                EquipSound = LinkKey.Text(record.EquipSound),
+                UnequipSound = LinkKey.Text(record.UnequipSound),
+                EquipFastSound = LinkKey.Text(record.FastEquipSound),
+                EquipmentType = LinkKey.Text(record.EquipmentType)
             }, transaction);
         }
 
@@ -1447,8 +1553,8 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IArmorGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string itemSql = @"
-                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, keywords)
-                VALUES (@FormKey, 'ARMO', @EditorId, @Name, @Value, @Weight, @ModelPath, @Keywords)";
+                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords, is_marker)
+                VALUES (@FormKey, 'ARMO', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords, @IsMarker)";
 
             // Armor uses WorldModel (GenderedItem) usually
             string? modelPath = null;
@@ -1465,12 +1571,15 @@ namespace AssetConverter
                 Value = record.Value,
                 Weight = record.Weight,
                 ModelPath = modelPath,
-                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords))
+                PickupSound = record.PickUpSound.IsNull ? (string?)null : record.PickUpSound.FormKey.ToString(),
+                DropSound = record.PutDownSound.IsNull ? (string?)null : record.PutDownSound.FormKey.ToString(),
+                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords)),
+                IsMarker = MarkerModels.IsMarker(modelPath)
             }, transaction);
 
             const string armorSql = @"
-                INSERT OR REPLACE INTO armors (form_key, armor_rating, body_slot, armor_type, race, enchantment, template)
-                VALUES (@FormKey, @ArmorRating, @BodySlot, @ArmorType, @Race, @Enchantment, @Template)";
+                INSERT OR REPLACE INTO armors (form_key, armor_rating, body_slot, armor_type, race, enchantment, template, default_mods, object_template)
+                VALUES (@FormKey, @ArmorRating, @BodySlot, @ArmorType, @Race, @Enchantment, @Template, @DefaultMods, @ObjectTemplate)";
 
             int rating = record.ArmorRating;
 
@@ -1491,8 +1600,18 @@ namespace AssetConverter
                 ArmorType = "Unknown",
                 Race = record.Race.IsNull ? null : record.Race.FormKey.ToString(),
                 Enchantment = enchantment,
-                Template = template
+                Template = template,
+                DefaultMods = WeaponModJson.DefaultMods(record),
+                ObjectTemplate = WeaponModJson.ObjectTemplates(record)
             }, transaction);
+
+            const string linkSql = "INSERT OR REPLACE INTO armor_addon_links (armor, ordinal, addon, addon_index) VALUES (@Armor, @Ordinal, @Addon, @AddonIndex)";
+            for (int ordinal = 0; ordinal < record.Armatures.Count; ordinal++)
+            {
+                var armature = record.Armatures[ordinal];
+                if (armature.ArmorAddon.IsNull) continue;
+                await conn.ExecuteAsync(linkSql, new { Armor = formKey, Ordinal = ordinal, Addon = armature.ArmorAddon.FormKey.ToString(), AddonIndex = (int?)armature.AddonIndex }, transaction);
+            }
         }
     }
 
@@ -1501,8 +1620,8 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IAmmunitionGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string itemSql = @"
-                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords)
-                VALUES (@FormKey, 'AMMO', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords)";
+                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords, is_marker)
+                VALUES (@FormKey, 'AMMO', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords, @IsMarker)";
 
             await conn.ExecuteAsync(itemSql, new
             {
@@ -1514,7 +1633,8 @@ namespace AssetConverter
                 ModelPath = record.Model?.File,
                 PickupSound = record.PickUpSound.IsNull ? (string?)null : record.PickUpSound.FormKey.ToString(),
                 DropSound = record.PutDownSound.IsNull ? (string?)null : record.PutDownSound.FormKey.ToString(),
-                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords))
+                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords)),
+                IsMarker = MarkerModels.IsMarker(record.Model?.File)
             }, transaction);
         }
     }
@@ -1524,8 +1644,8 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IMiscItemGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string itemSql = @"
-                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords)
-                VALUES (@FormKey, 'MISC', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords)";
+                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords, is_marker)
+                VALUES (@FormKey, 'MISC', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords, @IsMarker)";
 
             await conn.ExecuteAsync(itemSql, new
             {
@@ -1537,8 +1657,13 @@ namespace AssetConverter
                 ModelPath = record.Model?.File,
                 PickupSound = record.PickUpSound.IsNull ? (string?)null : record.PickUpSound.FormKey.ToString(),
                 DropSound = record.PutDownSound.IsNull ? (string?)null : record.PutDownSound.FormKey.ToString(),
-                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords))
+                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords)),
+                IsMarker = MarkerModels.IsMarker(record.Model?.File)
             }, transaction);
+
+            const string componentSql = "INSERT INTO misc_components (form_key, component, count) VALUES (@FormKey, @Component, @Count)";
+            foreach (var component in record.Components ?? [])
+                await conn.ExecuteAsync(componentSql, new { FormKey = formKey, Component = component.Component.FormKey.ToString(), Count = (long)component.Count }, transaction);
         }
     }
 
@@ -1547,8 +1672,8 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IBookGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string itemSql = @"
-                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords)
-                VALUES (@FormKey, 'BOOK', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords)";
+                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords, is_marker)
+                VALUES (@FormKey, 'BOOK', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords, @IsMarker)";
 
             await conn.ExecuteAsync(itemSql, new
             {
@@ -1560,7 +1685,8 @@ namespace AssetConverter
                 ModelPath = record.Model?.File,
                 PickupSound = record.PickUpSound.IsNull ? (string?)null : record.PickUpSound.FormKey.ToString(),
                 DropSound = record.PutDownSound.IsNull ? (string?)null : record.PutDownSound.FormKey.ToString(),
-                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords))
+                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords)),
+                IsMarker = MarkerModels.IsMarker(record.Model?.File)
             }, transaction);
         }
     }
@@ -1570,8 +1696,8 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IIngestibleGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string itemSql = @"
-                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords)
-                VALUES (@FormKey, 'ALCH', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords)";
+                INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords, is_marker)
+                VALUES (@FormKey, 'ALCH', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords, @IsMarker)";
 
             await conn.ExecuteAsync(itemSql, new
             {
@@ -1583,7 +1709,8 @@ namespace AssetConverter
                 ModelPath = record.Model?.File,
                 PickupSound = record.PickUpSound.IsNull ? (string?)null : record.PickUpSound.FormKey.ToString(),
                 DropSound = record.PutDownSound.IsNull ? (string?)null : record.PutDownSound.FormKey.ToString(),
-                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords))
+                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords)),
+                IsMarker = MarkerModels.IsMarker(record.Model?.File)
             }, transaction);
         }
     }
@@ -2016,6 +2143,39 @@ namespace AssetConverter
             }
         }
 
+        /// <summary>The owner a cell gives the refs that have none, with the faction rank (XRNK) that goes with it.</summary>
+        private readonly record struct CellOwnership(string? Owner, int? Rank);
+
+        // XCNT stack count, XLIB leveled-item base and the effective owner (the ref's XOWN, else the cell's) of an item ref.
+        // All null for refs that carry none of them.
+        private readonly record struct PlacedItemFields(int? ItemCount, string? Owner, int? OwnerRank, string? LeveledItem)
+        {
+            public static PlacedItemFields From(IPlacedGetter obj, CellOwnership cell)
+            {
+                if (obj is not IPlacedObjectGetter placedObject) return new PlacedItemFields(null, cell.Owner, cell.Rank, null);
+                string? ownOwner = OwnerKeys.Of(placedObject.Ownership);
+                return new PlacedItemFields(
+                    placedObject.ItemCount,
+                    ownOwner ?? cell.Owner,
+                    placedObject.FactionRank ?? (ownOwner == null ? cell.Rank : null),
+                    placedObject.LeveledItemBaseObject.IsNull ? null : placedObject.LeveledItemBaseObject.FormKey.ToString());
+            }
+        }
+
+        // XLOC of a reference: the lock level byte, the key and the flag byte. All null for a ref without XLOC. The record pads each
+        // byte to four, and the game's data leaves junk in the padding, so only the low byte of Mutagen's values is the stored value.
+        private readonly record struct PlacedLockFields(int? Level, string? Key, int? Flags)
+        {
+            private const int ByteMask = 0xFF;
+
+            public static PlacedLockFields From(IPlacedGetter obj)
+            {
+                if (obj is not IPlacedObjectGetter { Lock: { } lockData }) return default;
+                return new PlacedLockFields(
+                    (int)lockData.Level & ByteMask, lockData.Key.IsNull ? null : lockData.Key.FormKey.ToString(), (int)lockData.Flags & ByteMask);
+            }
+        }
+
         // XRGD ragdoll pose: one 28-byte entry per skeleton bone (bone id byte, 3 unused
         // bytes, 3 f32 position, 3 f32 euler rotation), serialized back to the raw layout.
         private static class PlacedRagdollPose
@@ -2075,14 +2235,18 @@ namespace AssetConverter
             public readonly int RecordFlags;
             public readonly byte[]? RagdollPose;
             public readonly string? WaterCurrents;
+            public readonly PlacedItemFields Item;
+            public readonly PlacedLockFields Lock;
 
-            public PlacedObjectRow(IPlacedGetter src, string cellFk, bool isPersistent,
+            public PlacedObjectRow(IPlacedGetter src, string cellFk, CellOwnership cellOwner, bool isPersistent,
                 string baseObj, float px, float py, float pz,
                 float rx, float ry, float rz, float scale,
                 int initiallyDisabled, string? enableParent, int enableParentOpposite,
                 int hasPrimitive, string? materialSwap, string? waterCurrents)
             {
                 Light = PlacedLightFields.From(src);
+                Item = PlacedItemFields.From(src, cellOwner);
+                Lock = PlacedLockFields.From(src);
                 RecordFlags = src.MajorRecordFlagsRaw;
                 RagdollPose = PlacedRagdollPose.From(src);
                 WaterCurrents = waterCurrents;
@@ -2111,7 +2275,9 @@ namespace AssetConverter
                 HasPrimitive, MaterialSwap,
                 Light.RadiusOverride, Light.FovPlusMinus, Light.FadePlusMinus,
                 Light.EndDistanceCap, Light.ShadowDepthBias, Light.NearClip,
-                Light.VolumetricIntensity, RecordFlags, RagdollPose, WaterCurrents
+                Light.VolumetricIntensity, RecordFlags, RagdollPose, WaterCurrents,
+                Item.ItemCount, Item.Owner, Item.LeveledItem,
+                Lock.Level, Lock.Key, Lock.Flags, Item.OwnerRank
             };
 
             public object?[] ToRecordValues() => new object?[] { FormKey, "REFR", EditorId, SourcePlugin };
@@ -2162,6 +2328,7 @@ namespace AssetConverter
                 // ── Cell field extraction (sequential, cheap) ──────────────────────
                 var cellFormKeys = new string[cellCount];
                 var cellEditorIds = new string?[cellCount];
+                var cellNames = new string?[cellCount];
                 var cellPlugins = new string[cellCount];
                 var cellWorldspace = new string?[cellCount];
                 var cellGridX = new int?[cellCount];
@@ -2177,6 +2344,7 @@ namespace AssetConverter
                 var cellWaterType = new string?[cellCount];
                 var cellWaterEnvMap = new string?[cellCount];
                 var cellWaterCurrents = new string?[cellCount];
+                var cellOwners = new CellOwnership[cellCount];
 
                 long cellFieldsStart = EsmTiming.Now();
                 for (int ci = 0; ci < cellCount; ci++)
@@ -2184,6 +2352,7 @@ namespace AssetConverter
                     var cell = list[ci];
                     cellFormKeys[ci] = cell.FormKey.ToString();
                     cellEditorIds[ci] = cell.EditorID;
+                    cellNames[ci] = NullWhenBlank(cell.Name?.ToString());
                     cellPlugins[ci] = cell.FormKey.ModKey.FileName.ToString();
 
                     bool isInterior = cell.Flags.HasFlag(Cell.Flag.IsInteriorCell);
@@ -2198,7 +2367,7 @@ namespace AssetConverter
                         try { cellGridX[ci] = grid.Point.X; cellGridY[ci] = grid.Point.Y; _withGrid++; }
                         catch (Exception ex) when (ReadFailureTally.IsReadFailure(ex))
                         {
-                            ReadFailureTally.Shared.Record("CELL Grid.Point", ex, cell.EditorID);
+                            ReadFailures.Record("CELL Grid.Point", ex, cell.EditorID);
                         }
                     }
 
@@ -2213,6 +2382,7 @@ namespace AssetConverter
                     cellWaterType[ci] = cell.Water.IsNull ? null : cell.Water.FormKey.ToString();
                     cellWaterEnvMap[ci] = cell.WaterEnvironmentMap;
                     cellWaterCurrents[ci] = _waterCurrents.GetValueOrDefault(cellFormKeys[ci]);
+                    cellOwners[ci] = new CellOwnership(OwnerKeys.Of(cell.Ownership), cell.FactionRank);
                 }
                 EsmTiming.Add("cells.fields", cellFieldsStart, cellCount);
 
@@ -2228,7 +2398,7 @@ namespace AssetConverter
                 var cellRows = new object?[cellCount][];
                 for (int ci = 0; ci < cellCount; ci++)
                     cellRows[ci] = new object?[] {
-                        cellFormKeys[ci], cellEditorIds[ci], cellWorldspace[ci],
+                        cellFormKeys[ci], cellEditorIds[ci], cellNames[ci], cellWorldspace[ci],
                         cellGridX[ci], cellGridY[ci], cellIsInterior[ci],
                         cellFlags[ci], cellLighting[ci], cellLightingTemplate[ci], cellEZone[ci],
                         cellHasWater[ci], cellNoLodWater[ci], cellWaterHeight[ci], cellWaterType[ci], cellWaterEnvMap[ci], cellWaterCurrents[ci]
@@ -2245,8 +2415,8 @@ namespace AssetConverter
                 for (int ci = 0; ci < cellCount; ci++)
                 {
                     var cell = list[ci];
-                    if (cell.Persistent != null) ExtractPlaced(cell.Persistent, cellFormKeys[ci], true, _refrMaterialSwaps, _waterCurrents, allPlaced, allTeleports);
-                    if (cell.Temporary != null) ExtractPlaced(cell.Temporary, cellFormKeys[ci], false, _refrMaterialSwaps, _waterCurrents, allPlaced, allTeleports);
+                    if (cell.Persistent != null) ExtractPlaced(cell.Persistent, cellFormKeys[ci], cellOwners[ci], true, _refrMaterialSwaps, _waterCurrents, allPlaced, allTeleports);
+                    if (cell.Temporary != null) ExtractPlaced(cell.Temporary, cellFormKeys[ci], cellOwners[ci], false, _refrMaterialSwaps, _waterCurrents, allPlaced, allTeleports);
                 }
                 int poCount = allPlaced.Count;
                 EsmTiming.Add("cells.flatten", flattenStart, poCount);
@@ -2330,7 +2500,7 @@ namespace AssetConverter
             }
         }
 
-        private static void ExtractPlaced(IEnumerable<IPlacedGetter> objects, string cellFk, bool isPersistent, Dictionary<string, string> refrSwaps, Dictionary<string, string> waterCurrents, List<PlacedObjectRow> results, List<TeleportRow> teleports)
+        private void ExtractPlaced(IEnumerable<IPlacedGetter> objects, string cellFk, CellOwnership cellOwner, bool isPersistent, Dictionary<string, string> refrSwaps, Dictionary<string, string> waterCurrents, List<PlacedObjectRow> results, List<TeleportRow> teleports)
         {
             foreach (var obj in objects)
             {
@@ -2390,7 +2560,7 @@ namespace AssetConverter
                 }
                 catch (Exception ex) when (ReadFailureTally.IsReadFailure(ex))
                 {
-                    ReadFailureTally.Shared.Record("REFR Primitive", ex, obj.FormKey.ToString());
+                    ReadFailures.Record("REFR Primitive", ex, obj.FormKey.ToString());
                 }
 
 
@@ -2404,7 +2574,7 @@ namespace AssetConverter
                         dest.Rotation.X, dest.Rotation.Y, dest.Rotation.Z, (int)dest.Flags));
                 }
 
-                results.Add(new PlacedObjectRow(obj, cellFk, isPersistent,
+                results.Add(new PlacedObjectRow(obj, cellFk, cellOwner, isPersistent,
                     baseObj, px, py, pz, rx, ry, rz, scale, disabled, enableParent, enableParentOpposite,
                     hasPrimitive, materialSwap, waterCurrents.GetValueOrDefault(obj.FormKey.ToString())));
             }
@@ -2442,7 +2612,7 @@ namespace AssetConverter
                 INSERT OR REPLACE INTO collision_layers (form_key, editor_id, layer_index, flags, collides_with)
                 VALUES (@FormKey, @EditorId, @LayerIndex, @Flags, @CollidesWith)";
 
-            var tally = ReadFailureTally.Shared;
+            var tally = ReadFailures;
             long? layerIndex = tally.Read("COLL Index", record.EditorID, () => (long?)record.Index, (long?)null);
             long? flags = tally.Read("COLL Flags", record.EditorID, () => (long?)(uint)record.Flags, (long?)null);
             string? collidesWith = tally.Read("COLL CollidesWith", record.EditorID, () => SafeSerialize(CollidesWithKeys(record), "CollidesWith"), (string?)null);
@@ -2567,7 +2737,7 @@ namespace AssetConverter
                 INSERT OR REPLACE INTO landscape_textures (form_key, editor_id, texture_set, material_type, friction, restitution, havok_data)
                 VALUES (@FormKey, @EditorId, @TextureSet, @MaterialType, @Friction, @Restitution, @HavokData)";
 
-            var tally = ReadFailureTally.Shared;
+            var tally = ReadFailures;
             string? textureSet = tally.Read("LTEX TextureSet", record.EditorID, () => record.TextureSet.IsNull ? null : record.TextureSet.FormKey.ToString(), (string?)null);
             string? materialType = tally.Read("LTEX MaterialType", record.EditorID, () => record.MaterialType.FormKey.ToString(), (string?)null);
             byte friction = tally.Read("LTEX HavokFriction", record.EditorID, () => record.HavokFriction, (byte)0);
@@ -2716,8 +2886,8 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(IContainerGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            const string sql = @"INSERT OR REPLACE INTO containers (form_key, editor_id, name, model_path, open_sound, close_sound, flags, items, is_marker)
-                VALUES (@FormKey, @EditorId, @Name, @ModelPath, @OpenSound, @CloseSound, @Flags, @Items, @IsMarker)";
+            const string sql = @"INSERT OR REPLACE INTO containers (form_key, editor_id, name, model_path, open_sound, close_sound, flags, items, is_marker, take_all_sound, filter_list)
+                VALUES (@FormKey, @EditorId, @Name, @ModelPath, @OpenSound, @CloseSound, @Flags, @Items, @IsMarker, @TakeAllSound, @FilterList)";
             await conn.ExecuteAsync(sql, new
             {
                 FormKey = formKey,
@@ -2727,8 +2897,10 @@ namespace AssetConverter
                 OpenSound = record.OpenSound.IsNull ? (string?)null : record.OpenSound.FormKey.ToString(),
                 CloseSound = record.CloseSound.IsNull ? (string?)null : record.CloseSound.FormKey.ToString(),
                 Flags = SafeSerialize(record.Flags),
-                Items = SafeSerialize(record.Items?.Select(i => new { item = i.Item.Item.FormKey.ToString(), count = i.Item.Count }).ToList()),
-                IsMarker = (record.MajorRecordFlagsRaw & 0x800000) != 0 ? 1 : 0
+                Items = SafeSerialize(record.Items?.Select(ContainerEntryJson.Of).ToList()),
+                IsMarker = (record.MajorRecordFlagsRaw & 0x800000) != 0 ? 1 : 0,
+                TakeAllSound = record.TakeAllSound.IsNull ? (string?)null : record.TakeAllSound.FormKey.ToString(),
+                FilterList = record.FilterList.IsNull ? (string?)null : record.FilterList.FormKey.ToString()
             }, transaction);
         }
     }
@@ -2928,6 +3100,23 @@ namespace AssetConverter
                 Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords)),
                 Flags = (string?)null
             }, transaction);
+
+            await conn.ExecuteAsync(
+                @"INSERT OR REPLACE INTO location_ref_entries (location, list, ord, is_actor, ref, ref_type, at_location, grid_x, grid_y, actor_base)
+                  VALUES (@Location, @List, @Ord, @IsActor, @Ref, @RefType, @AtLocation, @GridX, @GridY, @ActorBase)",
+                LocationRefEntries.Rows(record).Select(entry => new
+                {
+                    Location = formKey,
+                    entry.List,
+                    entry.Ord,
+                    entry.IsActor,
+                    entry.Ref,
+                    entry.RefType,
+                    entry.AtLocation,
+                    entry.GridX,
+                    entry.GridY,
+                    entry.ActorBase,
+                }).ToList(), transaction);
         }
     }
 
@@ -2982,25 +3171,6 @@ namespace AssetConverter
         // overlay type, with no weapon, armor or NPC target and no property list. Expected data, not a conversion failure.
         internal IEnumerable<string> UntargetedSummaryLines() =>
             _untargeted.Select(entry => $"  WARNING: {entry.Value} {entry.Key} object modification(s) have no weapon, armor or NPC target; target_type stored as NULL.");
-    }
-
-    public class QuestProcessor : BaseRecordProcessor<IQuestGetter>
-    {
-        protected override async Task ProcessSpecificRecordAsync(IQuestGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
-        {
-            const string sql = @"INSERT OR REPLACE INTO quests (form_key, editor_id, name, priority, quest_type, flags, conditions)
-                VALUES (@FormKey, @EditorId, @Name, @Priority, @QuestType, @Flags, @Conditions)";
-            await conn.ExecuteAsync(sql, new
-            {
-                FormKey = formKey,
-                EditorId = record.EditorID,
-                Name = record.Name?.ToString(),
-                Priority = 0,
-                QuestType = record.Type.ToString(),
-                Flags = (string?)null,
-                Conditions = (string?)null
-            }, transaction);
-        }
     }
 
     public class MagicEffectProcessor : BaseRecordProcessor<IMagicEffectGetter>
@@ -3271,7 +3441,7 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(IGodRaysGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            var data = ReadFailureTally.Shared.Read("GDRY DATA", record.EditorID, () => GodRaysJson.Data(record), null);
+            var data = ReadFailures.Read("GDRY DATA", record.EditorID, () => GodRaysJson.Data(record), null);
             await conn.ExecuteAsync("INSERT OR REPLACE INTO god_rayses (form_key, editor_id, data) VALUES (@FormKey, @EditorId, @Data)",
                 new { FormKey = formKey, EditorId = record.EditorID, Data = SafeSerialize(data) }, transaction);
         }
@@ -3298,21 +3468,17 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(ILeveledItemGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            const string sql = @"INSERT OR REPLACE INTO leveled_items (form_key, editor_id, chance_none, flags, entries)
-                VALUES (@FormKey, @EditorId, @ChanceNone, @Flags, @Entries)";
-            var entries = record.Entries?.Select(e => new
-            {
-                @ref = e.Data?.Reference.FormKey.ToString(),
-                level = (int)(e.Data?.Level ?? 0),
-                count = (int)(e.Data?.Count ?? 1)
-            }).ToList();
+            const string sql = @"INSERT OR REPLACE INTO leveled_items (form_key, editor_id, chance_none, flags, entries, chance_none_global, max_count)
+                VALUES (@FormKey, @EditorId, @ChanceNone, @Flags, @Entries, @ChanceNoneGlobal, @MaxCount)";
             await conn.ExecuteAsync(sql, new
             {
                 FormKey = formKey,
                 EditorId = record.EditorID,
-                ChanceNone = 0,
+                ChanceNone = (int)Math.Round(record.ChanceNone.Value * 100),
                 Flags = SafeSerialize(record.Flags),
-                Entries = SafeSerialize(entries)
+                Entries = SafeSerialize(record.Entries?.Select(LeveledEntryJson.Of).ToList()),
+                ChanceNoneGlobal = record.Global.IsNull ? (string?)null : record.Global.FormKey.ToString(),
+                MaxCount = record.MaxCount.HasValue ? (int?)record.MaxCount.Value : null
             }, transaction);
         }
     }
@@ -3333,7 +3499,7 @@ namespace AssetConverter
             {
                 FormKey = formKey,
                 EditorId = record.EditorID,
-                ChanceNone = 0,
+                ChanceNone = (int)Math.Round(record.ChanceNone.Value * 100),
                 Flags = SafeSerialize(record.Flags),
                 Entries = SafeSerialize(entries)
             }, transaction);
@@ -3423,7 +3589,7 @@ namespace AssetConverter
                 Values (@FormKey, @EditorId, @ModelPath, @Flags, @Density, @MinSlope, @MaxSlope,
                      @UnitsFromWater, @UnitsFromWaterType, @PositionRange, @HeightRange, @ColorRange, @WavePeriod)";
 
-            var tally = ReadFailureTally.Shared;
+            var tally = ReadFailures;
             string? id = record.EditorID;
             await conn.ExecuteAsync(sql, new
             {
@@ -3579,8 +3745,8 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(IIngredientGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            const string sql = @"INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords)
-                VALUES (@FormKey, 'INGR', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords)";
+            const string sql = @"INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords, is_marker)
+                VALUES (@FormKey, 'INGR', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords, @IsMarker)";
             await conn.ExecuteAsync(sql, new
             {
                 FormKey = formKey,
@@ -3591,7 +3757,8 @@ namespace AssetConverter
                 ModelPath = record.Model?.File,
                 PickupSound = record.PickUpSound.IsNull ? (string?)null : record.PickUpSound.FormKey.ToString(),
                 DropSound = record.PutDownSound.IsNull ? (string?)null : record.PutDownSound.FormKey.ToString(),
-                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords))
+                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords)),
+                IsMarker = MarkerModels.IsMarker(record.Model?.File)
             }, transaction);
         }
     }
@@ -3600,8 +3767,8 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(IKeyGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            const string sql = @"INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords)
-                VALUES (@FormKey, 'KEYM', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords)";
+            const string sql = @"INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords, is_marker)
+                VALUES (@FormKey, 'KEYM', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords, @IsMarker)";
             await conn.ExecuteAsync(sql, new
             {
                 FormKey = formKey,
@@ -3612,7 +3779,8 @@ namespace AssetConverter
                 ModelPath = record.Model?.File,
                 PickupSound = record.PickUpSound.IsNull ? (string?)null : record.PickUpSound.FormKey.ToString(),
                 DropSound = record.PutDownSound.IsNull ? (string?)null : record.PutDownSound.FormKey.ToString(),
-                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords))
+                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords)),
+                IsMarker = MarkerModels.IsMarker(record.Model?.File)
             }, transaction);
         }
     }
@@ -3621,8 +3789,8 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(IHolotapeGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            const string sql = @"INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords)
-                VALUES (@FormKey, 'HOLT', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords)";
+            const string sql = @"INSERT OR REPLACE INTO items (form_key, item_type, editor_id, name, value, weight, model_path, pickup_sound, drop_sound, keywords, is_marker)
+                VALUES (@FormKey, 'HOLT', @EditorId, @Name, @Value, @Weight, @ModelPath, @PickupSound, @DropSound, @Keywords, @IsMarker)";
             await conn.ExecuteAsync(sql, new
             {
                 FormKey = formKey,
@@ -3633,7 +3801,8 @@ namespace AssetConverter
                 ModelPath = record.Model?.File,
                 PickupSound = record.PickUpSound.IsNull ? (string?)null : record.PickUpSound.FormKey.ToString(),
                 DropSound = record.PutDownSound.IsNull ? (string?)null : record.PutDownSound.FormKey.ToString(),
-                Keywords = (string?)null
+                Keywords = (string?)null,
+                IsMarker = MarkerModels.IsMarker(record.Model?.File)
             }, transaction);
         }
     }
@@ -3774,7 +3943,7 @@ namespace AssetConverter
                     EditorId = record.EditorID,
                     Name = record.Name?.ToString(),
                     Material = record.Material.IsNull ? (string?)null : record.Material.FormKey.ToString(),
-                    Data = WaterJson.Project(record).ToJsonString()
+                    Data = WaterJson.Project(record, ReadFailures).ToJsonString()
                 }, transaction);
         }
     }
@@ -3832,8 +4001,8 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(IPackageGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            await conn.ExecuteAsync(@"INSERT OR REPLACE INTO packages (form_key, editor_id, flags, procedure_type, interrupt_override, data) VALUES (@FormKey, @EditorId, @Flags, @ProcType, @IntOverride, @Data)",
-                new { FormKey = formKey, EditorId = record.EditorID, Flags = SafeSerialize(record.Flags), ProcType = (string?)null, IntOverride = (string?)null, Data = (string?)null }, transaction);
+            await conn.ExecuteAsync(@"INSERT OR REPLACE INTO packages (form_key, editor_id, flags, procedure_type, interrupt_override, data, owner_quest) VALUES (@FormKey, @EditorId, @Flags, @ProcType, @IntOverride, @Data, @OwnerQuest)",
+                new { FormKey = formKey, EditorId = record.EditorID, Flags = SafeSerialize(record.Flags), ProcType = (string?)null, IntOverride = (string?)null, Data = (string?)null, OwnerQuest = LinkKey.Text(record.OwnerQuest) }, transaction);
         }
     }
 
@@ -3859,16 +4028,18 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(IRegionGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            const string sql = @"INSERT OR REPLACE INTO regions (form_key, editor_id, name, worldspace, objects, flags)
-                VALUES (@FormKey, @EditorId, @Name, @Worldspace, @Objects, @Flags)";
+            const string sql = @"INSERT OR REPLACE INTO regions (form_key, editor_id, name, worldspace, objects, flags, map_priority)
+                VALUES (@FormKey, @EditorId, @Name, @Worldspace, @Objects, @Flags, @MapPriority)";
+            string? mapName = record.Map?.Name?.ToString();
             await conn.ExecuteAsync(sql, new
             {
                 FormKey = formKey,
                 EditorId = record.EditorID,
-                Name = (string?)null,
+                Name = NullWhenBlank(mapName),
                 Worldspace = record.Worldspace.IsNull ? (string?)null : record.Worldspace.FormKey.ToString(),
                 Objects = (string?)null,
-                Flags = (string?)null
+                Flags = (string?)null,
+                MapPriority = (int?)record.Map?.Priority
             }, transaction);
         }
     }
@@ -3884,7 +4055,7 @@ namespace AssetConverter
                 FormKey = formKey,
                 EditorId = record.EditorID,
                 Title = record.Name?.ToString(),
-                Body = (string?)null,
+                Body = NullWhenBlank(record.Description.String),
                 Flags = SafeSerialize(record.Flags)
             }, transaction);
         }

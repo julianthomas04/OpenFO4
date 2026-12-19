@@ -16,7 +16,7 @@ use super::document::{
     TRANSLATE_KIND, TranslateDocument,
 };
 use super::error::UiLayoutError;
-use super::keys::{Key, KeyCheck, KeyKind, LiteralKey, NumberKey};
+use super::keys::{Key, KeyCheck, KeyKind, LiteralKey, NumberKey, ReferenceListKey};
 use super::movie::Movie;
 use super::scaleform_text::FontMetrics;
 use super::values::Scalar;
@@ -142,6 +142,15 @@ impl UiLayout {
         whole(self.get(key)?, key.movie, key.path)
     }
 
+    pub fn lit_flag(&self, key: &LiteralKey, index: usize) -> Result<bool, UiLayoutError> {
+        match self.lit_at(key, index)? {
+            Scalar::Flag(value) => Ok(value),
+            other => Err(self
+                .movie(key.movie)?
+                .wrong_scalar(key.path, "a boolean", &other)),
+        }
+    }
+
     pub fn lit_string(&self, key: &LiteralKey, index: usize) -> Result<String, UiLayoutError> {
         match self.lit_at(key, index)? {
             Scalar::Text(value) => Ok(value),
@@ -155,6 +164,12 @@ impl UiLayout {
         self.movie(key.movie)?
             .literals(key.path, key.count)
             .map(<[Scalar]>::to_vec)
+    }
+
+    pub fn reference_list(&self, key: &ReferenceListKey) -> Result<Vec<String>, UiLayoutError> {
+        self.movie(key.movie)?
+            .reference_list(key.path, key.count)
+            .map(<[String]>::to_vec)
     }
 
     pub fn translate_text(&self, key: &str) -> Result<String, UiLayoutError> {

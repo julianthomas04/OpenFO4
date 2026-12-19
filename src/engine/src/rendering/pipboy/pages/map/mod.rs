@@ -23,11 +23,10 @@ use self::stand_ins::{
 use self::view::{MapMode, MapView};
 use super::glyph::{draw_clip_registered, draw_sprite_rotated};
 use crate::assets::pipboy_art::{FixedArt, Icon, marker_clip_id};
-use crate::rendering::pipboy::paint::{self, TextField, TextStyle, text_field};
-use crate::rendering::pipboy::tab::{
-    BottomBar, ButtonHint, HintKey, InputResult, NavInput, PointerButton, ShellRequest, Tab,
-    TabContext,
-};
+use crate::rendering::pipboy::tab::{BottomBar, InputResult, ShellRequest, Tab, TabContext};
+use crate::rendering::scaleform::hint_bar::{ButtonHint, HintKey};
+use crate::rendering::scaleform::nav_input::{NavInput, PointerButton};
+use crate::rendering::scaleform::paint::{self, TextField, TextStyle, text_field};
 use crate::sim::pipboy::{MapMarker, PipBoyAction, PipBoyModel, PipBoySnapshot, WorldMap};
 
 pub use self::layout::{LAYOUT_KEYS, MapLayout};
@@ -934,7 +933,7 @@ mod tests {
             button: MouseButton::Left,
         };
         let mut feed = |event: &WindowEvent, page: &mut MapPage, harness: &mut Harness| {
-            for input in translator.translate(event, fit).inputs {
+            for input in translator.translate(event, &fit).inputs {
                 if let ShellInput::Nav(nav) = input {
                     harness.send(page, &model, nav);
                 }

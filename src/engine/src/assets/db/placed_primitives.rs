@@ -1,0 +1,199 @@
+//! The XPRM volumes of placed references: the box or sphere a trigger, sound zone or sandbox
+//! location describes, centred on its reference and turned with it.
+
+use std::collections::HashMap;
+
+use rusqlite::{Connection, params_from_iter};
+
+use super::rows::{KEYS_PER_QUERY, placeholders, real32};
+
+/// XPRM type, by the code the installer stores (`placed_primitives.type`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimitiveShape {
+    None,
+    Box,
+    Sphere,
+    Plane,
+    Line,
+    Ellipsoid,
+}
+
+impl PrimitiveShape {
+    fn from_code(code: i64, row: &str) -> anyhow::Result<Self> {
+        Ok(match code {
+            0 => Self::None,
+            1 => Self::Box,
+            2 => Self::Sphere,
+            3 => Self::Plane,
+            4 => Self::Line,
+            5 => Self::Ellipsoid,
+            other => anyhow::bail!("{row}: type {other} is not a primitive type"),
+        })
+    }
+}
+
+/// How many times the half-extent the stored bounds are. The database stores twice the raw `XPRM`
+/// value on every axis (the doubling is in the plugin reader library), so the stored value is the
+/// full edge length of a box and, as all three axes hold the same value, the diameter of a sphere.
+/// Box: derived on room marker `19D676` (`MassStateHouse01`), checked on room markers `04B89F`,
+/// `0897D2` and `0A1490`. Sphere: derived on collision marker `2487CD` (`LongneckLukowskis01`),
+/// checked on the Nuka-World trigger `01043B88`.
+const STORED_BOUNDS_PER_HALF_EXTENT: f32 = 2.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedPrimitive {
+    pub shape: PrimitiveShape,
+    /// Half-extents along the reference's local x, y and z, in game units and before the
+    /// reference's scale. A sphere's radius is the x half-extent.
+    pub half_extents: [f32; 3],
+}
+
+/// The primitives of `refs`, by reference key; a reference without a row carries none.
+pub(super) fn of_refs(
+    conn: &Connection,
+    refs: &[&str],
+) -> anyhow::Result<HashMap<String, PlacedPrimitive>> {
+    let mut primitives = HashMap::new();
+    for chunk in refs.chunks(KEYS_PER_QUERY) {
+        let sql = format!(
+            "SELECT ref, type, bounds_x, bounds_y, bounds_z FROM placed_primitives WHERE ref IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let mut rows = statement.query(params_from_iter(chunk.iter()))?;
+        while let Some(row) = rows.next()? {
+            let reference: String = row.get(0)?;
+            let name = format!("placed primitive of {reference}");
+            let bounds: [f64; 3] = [row.get(2)?, row.get(3)?, row.get(4)?];
+            let primitive = PlacedPrimitive {
+                shape: PrimitiveShape::from_code(row.get(1)?, &name)?,
+                half_extents: bounds.map(|full| real32(full) / STORED_BOUNDS_PER_HALF_EXTENT),
+            };
+            primitives.insert(reference, primitive);
+        }
+    }
+    Ok(primitives)
+}
+
+/// The model path (`.nif`, as the base record stores it) of every base form of `bases` that has
+/// one, by form key.
+pub(super) fn base_model_paths(
+    conn: &Connection,
+    bases: &[&str],
+) -> anyhow::Result<HashMap<String, String>> {
+    const MODEL_TABLES: [&str; 12] = [
+        "activators",
+        "talking_activators",
+        "movable_statics",
+        "statics",
+        "static_collections",
+        "doors",
+        "containers",
+        "furniture",
+        "flora",
+        "trees",
+        "lights",
+        "items",
+    ];
+    let mut models = HashMap::new();
+    for chunk in bases.chunks(KEYS_PER_QUERY) {
+        let keys = placeholders(chunk.len());
+        let sql = MODEL_TABLES
+            .iter()
+            .map(|table| {
+                format!(
+                    "SELECT form_key, model_path FROM {table} WHERE model_path IS NOT NULL AND form_key IN ({keys})"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
+        let mut statement = conn.prepare(&sql)?;
+        let parameters = chunk.iter().cycle().take(chunk.len() * MODEL_TABLES.len());
+        let mut rows = statement.query(params_from_iter(parameters))?;
+        while let Some(row) = rows.next()? {
+            models.entry(row.get(0)?).or_insert(row.get(1)?);
+        }
+    }
+    Ok(models)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::db::test_support::database_with;
+
+    #[test]
+    fn a_box_reads_half_its_stored_size_and_a_reference_without_a_row_has_none() {
+        let db = database_with(
+            "INSERT INTO placed_primitives VALUES
+               ('A', 1, 240.0, 161.0, 80.0, 0, 0, 0, 0.0), ('B', 2, 50.0, 50.0, 50.0, 0, 0, 0, 0.0);",
+        );
+
+        let primitives = of_refs(&db.conn, &["A", "C"]).unwrap();
+
+        assert_eq!(
+            primitives,
+            HashMap::from([(
+                "A".to_owned(),
+                PlacedPrimitive {
+                    shape: PrimitiveShape::Box,
+                    half_extents: [120.0, 80.5, 40.0],
+                }
+            )])
+        );
+    }
+
+    #[test]
+    fn an_unknown_type_fails_the_read_naming_the_reference() {
+        let db =
+            database_with("INSERT INTO placed_primitives VALUES ('A', 9, 1, 1, 1, 0, 0, 0, 0);");
+
+        let message = format!("{:#}", of_refs(&db.conn, &["A"]).unwrap_err());
+
+        assert!(message.contains("placed primitive of A"), "{message}");
+    }
+
+    #[test]
+    fn a_database_without_the_table_is_an_error() {
+        let db = database_with("DROP TABLE placed_primitives;");
+
+        assert!(of_refs(&db.conn, &["A"]).is_err());
+    }
+
+    #[test]
+    fn base_models_come_from_every_base_table_and_a_base_without_one_is_absent() {
+        let db = database_with(
+            "INSERT INTO activators (form_key, model_path) VALUES ('ACTI', 'Traps\\Wire.nif');
+             INSERT INTO movable_statics (form_key, model_path) VALUES ('MSTT', 'Props\\Can.nif');
+             INSERT INTO activators (form_key, model_path) VALUES ('BARE', NULL);",
+        );
+
+        let models = base_model_paths(&db.conn, &["ACTI", "MSTT", "BARE", "NONE"]).unwrap();
+
+        assert_eq!(
+            models,
+            HashMap::from([
+                ("ACTI".to_owned(), "Traps\\Wire.nif".to_owned()),
+                ("MSTT".to_owned(), "Props\\Can.nif".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    #[ignore = "needs an installation converted with the placed_primitives table (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
+    fn the_installed_database_has_a_non_empty_placed_primitives_table() {
+        let db = crate::assets::db::test_support::installed_database();
+
+        let rows: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM placed_primitives", [], |row| {
+                row.get(0)
+            })
+            .expect("the installed database has no placed_primitives table; run the installer's esm-only with `--tables placed_primitives`");
+
+        assert!(
+            rows > 0,
+            "the installed database's placed_primitives table is empty: no trigger volume would exist"
+        );
+    }
+}

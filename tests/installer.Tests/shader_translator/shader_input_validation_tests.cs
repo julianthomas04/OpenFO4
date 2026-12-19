@@ -61,7 +61,7 @@ namespace InstallerTests.ShaderTranslation
     public class ShaderNameCollisionTests
     {
         private static string Names(params string[] names) =>
-            "{\"shaders\":[" + string.Join(",", names.Select((n, i) => $"{{\"name\":\"{n}\",\"blob\":{i},\"stage\":\"vertex\"}}")) + "]}";
+            "{\"shaders\":[" + string.Join(",", names.Select((n, i) => $"{{\"name\":\"{n}\",\"sha256\":\"{i:x64}\",\"stage\":\"vertex\"}}")) + "]}";
 
         [Fact]
         public void Parse_NamesDifferingOnlyInCase_Throw()

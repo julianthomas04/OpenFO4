@@ -10,12 +10,12 @@
 //! bottom.
 
 use super::loading_icon::MOVIE;
-use super::safe_rect::{Anchor, plain_origin};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::hud::field_text::{ScreenMap, TextExtent, TextItem};
 use crate::rendering::hud::layout::Layout;
 use crate::rendering::hud::quad::PxRect;
 use crate::rendering::hud::shape::{StageRect, shown_fill, stage_rect};
+use crate::rendering::safe_rect::{SafeRectAnchor, plain_origin};
 use crate::rendering::ui_colour::UiTint;
 use crate::ui_layout::scaleform_text::FieldGeometry;
 use crate::ui_layout::{
@@ -285,7 +285,8 @@ impl PanelLayout {
     /// clip's registration point on the left edge of the safe zone; down, the bottom of the tip's
     /// box goes to the script's anchor.
     fn safe_rect_shift(&self, fit: &Layout, safe_zone: SafeZone) -> (f32, f32) {
-        let (sideways, _) = Anchor::Left.shift(fit, safe_zone, self.origin);
+        let (sideways, _) =
+            SafeRectAnchor::Left.shift(fit.visible_stage_rect(), safe_zone, self.origin);
         let lower_bound = self.tip.geometry.bottom + self.border_padding.bottom;
         (
             sideways,
@@ -388,6 +389,7 @@ fn item(
         shadow: None,
         wrap_width: None,
         max_height: None,
+        clip: None,
     }
 }
 
@@ -406,6 +408,7 @@ fn wrapped_item(
         wrap_width: Some(fit.s(geometry.content_width())),
         // Half a line short of the last whole line, so no rounding shows a line past the field.
         max_height: Some(fit.s((whole_lines - 0.5) * pitch)),
+        clip: None,
         ..item(
             &TextStyle {
                 geometry,

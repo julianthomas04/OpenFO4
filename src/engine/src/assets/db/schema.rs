@@ -31,6 +31,14 @@ const PLACED_OBJECT_LIGHT_COLUMNS: &[&str] = &[
 ];
 
 const PLACED_OBJECT_RAGDOLL_POSE_COLUMNS: &[&str] = &["ragdoll_pose"];
+const PLACED_OBJECT_ITEM_COLUMNS: &[&str] = &["item_count", "owner", "leveled_item"];
+const PLACED_OBJECT_LOCK_COLUMNS: &[&str] = &["lock_level", "lock_key", "lock_flags"];
+const PLACED_OBJECT_OWNER_RANK_COLUMNS: &[&str] = &["owner_rank"];
+const CONTAINER_COLUMNS: &[&str] = &["take_all_sound", "filter_list"];
+const LEVELED_ITEM_COLUMNS: &[&str] = &["chance_none_global", "max_count"];
+const ITEM_MARKER_COLUMNS: &[&str] = &["is_marker"];
+const MISC_COMPONENT_COLUMNS: &[&str] = &["form_key", "component", "count"];
+const NPC_FACTION_COLUMNS: &[&str] = &["npc", "faction", "rank"];
 const MATERIAL_SWAP_COLUMNS: &[&str] = &["material_name"];
 const WORLDSPACE_WEATHER_COLUMNS: &[&str] = &["climate"];
 const WEATHER_COLUMNS: &[&str] = &["directional_ambient"];
@@ -81,12 +89,45 @@ const WEATHER_FOG_SCALES_TABLES_FIX: &str = "esm-only --tables weather";
 pub const WEATHER_LIBRARY_TABLES_FIX: &str =
     "esm-only --tables weather,climates,shader_particle_geometries";
 
+/// The installer command that fills the cell names and the region map entries.
+const CELL_AND_REGION_TABLES_FIX: &str = "esm-only --tables cells,regions";
+
 /// The installer command that fills the Pip-Boy tables and columns.
 const PIPBOY_TABLES_FIX: &str =
     "esm-only --tables worldspaces,map_markers,perks,perk_chart,special_attributes";
+/// The installer command that fills the quest tables.
+const QUEST_TABLES_FIX: &str =
+    "esm-only --tables quests,locations,messages,placed_location_ref_types";
+const SCENE_QUEST_COLUMNS: &[&str] = &["quest"];
+/// The installer command that fills the scene quest column.
+const SCENE_QUEST_TABLES_FIX: &str = "esm-only --tables scenes";
+/// `dialog_topics.quest` (DIAL QNAM) and the `topic_infos` table (each INFO with its DIAL).
+const TOPIC_QUEST_COLUMNS: &[&str] = &["quest"];
+const TOPIC_INFO_COLUMNS: &[&str] = &["form_key", "topic"];
+/// The installer command that fills the topic quest column and the topic infos.
+const TOPIC_INFO_TABLES_FIX: &str = "esm-only --tables dialog_topics,topic_infos";
+/// `packages.owner_quest` (PACK QNAM).
+const PACKAGE_OWNER_QUEST_COLUMNS: &[&str] = &["owner_quest"];
+/// The installer command that fills the package owner quest column.
+const PACKAGE_OWNER_QUEST_TABLES_FIX: &str = "esm-only --tables packages";
+/// `globals.constant` (GLOB record flag 0x40).
+const GLOBAL_CONSTANT_COLUMNS: &[&str] = &["constant"];
+/// The installer command that fills the global constant column.
+const GLOBAL_CONSTANT_TABLES_FIX: &str = "esm-only --tables globals";
+/// The installer command that fills the placed primitive table.
+const PLACED_PRIMITIVES_TABLES_FIX: &str = "esm-only --tables placed_primitives";
+/// `npcs.template` and `npcs.template_flags` (TPLT and the template use flags).
+const NPC_TEMPLATE_COLUMNS: &[&str] = &["template", "template_flags"];
+/// `npc_template_actors`: the template actor of each template use (TPTA).
+const NPC_TEMPLATE_ACTOR_COLUMNS: &[&str] = &["npc", "slot", "template"];
+/// `npcs.keywords` (KWDA).
+const NPC_KEYWORD_COLUMNS: &[&str] = &["keywords"];
+/// `placed_linked_refs`: the linked references of placed references (XLKR).
+const PLACED_LINKED_REF_COLUMNS: &[&str] = &["ref", "ord", "keyword", "target"];
+/// `placed_primitives`: the XPRM volume of placed references, the columns the trigger volumes read.
+const PLACED_PRIMITIVE_COLUMNS: &[&str] = &["ref", "type", "bounds_x", "bounds_y", "bounds_z"];
 const WEAPON_DEFAULT_MODS_COLUMNS: &[&str] = &["default_mods"];
-const OBJECT_MOD_MODEL_COLUMNS: &[&str] = &["model_path", "attach_point_name"];
-const DOOR_TRIGGER_BOUNDS_COLUMNS: &[&str] = &["trigger_bounds"];
+const OBJECT_MOD_MODEL_COLUMNS: &[&str] = &["model_path", "attach_point_name", "properties"];
 const LOAD_SCREEN_COLUMNS: &[&str] = &[
     "tip",
     "model",
@@ -120,6 +161,9 @@ const TRANSFORM_COLUMNS: &[&str] = &[
     "pos_x", "pos_y", "pos_z", "rot_x", "rot_y", "rot_z", "scale", "flags", "zoom_min", "zoom_max",
 ];
 const WORLDSPACE_LOCATION_COLUMNS: &[&str] = &["location"];
+const CELL_NAME_COLUMNS: &[&str] = &["name"];
+/// `regions.name` exists in every schema; only the map priority arrived later.
+const REGION_MAP_COLUMNS: &[&str] = &["map_priority"];
 const TELEPORT_FLAGS_COLUMNS: &[&str] = &["flags"];
 const COLLISION_LAYER_COLUMNS: &[&str] = &["layer_index", "flags", "collides_with"];
 const NAVMESH_COLUMNS: &[&str] = &[
@@ -140,11 +184,195 @@ const NAVMESH_COLUMNS: &[&str] = &[
     "door_links",
 ];
 
+/// The tables of the quest catalog. `quests` is listed by the column the installer added to the
+/// older stub table, so a database from before the export reads as absent instead of half converted.
+const QUEST_TABLES: &[(&str, &[&str])] = &[
+    ("quests", &["event"]),
+    ("quest_text_globals", &["quest", "ord", "global"]),
+    ("quest_stages", &["quest", "stage", "flags"]),
+    (
+        "quest_log_entries",
+        &[
+            "id",
+            "quest",
+            "stage",
+            "entry_index",
+            "flags",
+            "text",
+            "next_quest",
+        ],
+    ),
+    ("quest_objectives", &["quest", "objective", "flags", "text"]),
+    (
+        "quest_objective_targets",
+        &[
+            "id",
+            "quest",
+            "objective",
+            "ord",
+            "alias",
+            "flags",
+            "keyword",
+        ],
+    ),
+    (
+        "quest_aliases",
+        &[
+            "id",
+            "quest",
+            "alias_id",
+            "ord",
+            "kind",
+            "name",
+            "flags",
+            "fill_type",
+            "forced_ref",
+            "unique_actor",
+            "specific_location",
+            "location_alias",
+            "location_keyword",
+            "ref_type",
+            "near_alias",
+            "near_type",
+            "event",
+            "event_data",
+            "external_quest",
+            "external_alias",
+            "create_object",
+            "create_alias",
+            "create_mode",
+            "create_level",
+            "closest_to_alias",
+            "force_into_alias",
+            "display_name",
+            "max_initial_fill",
+        ],
+    ),
+    (
+        "quest_alias_forms",
+        &["alias_row", "kind", "ord", "form", "count"],
+    ),
+    (
+        "quest_alias_linked_aliases",
+        &["alias_row", "ord", "keyword", "linked_alias"],
+    ),
+    ("placed_location_ref_types", &["ref", "ord", "ref_type"]),
+    (
+        "location_ref_entries",
+        &[
+            "id",
+            "location",
+            "list",
+            "ord",
+            "is_actor",
+            "ref",
+            "ref_type",
+            "at_location",
+            "grid_x",
+            "grid_y",
+            "actor_base",
+        ],
+    ),
+];
+
+/// The five condition tables of the quest catalog and the column each names its owner by.
+const QUEST_CONDITION_TABLES: &[(&str, &str)] = &[
+    ("quest_dialogue_conditions", "quest"),
+    ("quest_event_conditions", "quest"),
+    ("quest_log_entry_conditions", "entry"),
+    ("quest_objective_target_conditions", "target"),
+    ("quest_alias_conditions", "alias_row"),
+];
+
+/// The condition columns every condition table has besides its owner column.
+const QUEST_CONDITION_VALUE_COLUMNS: &[&str] = &[
+    "ord",
+    "function",
+    "compare_op",
+    "or_flag",
+    "flags",
+    "compare_value",
+    "compare_global",
+    "run_on",
+    "reference",
+    "param1_num",
+    "param1_record",
+    "param1_string",
+    "param2_num",
+    "param2_record",
+    "param2_string",
+    "param3",
+];
+
+/// The tables of the Story Manager tree.
+const STORY_MANAGER_TABLES: &[(&str, &[&str])] = &[
+    (
+        "story_manager_nodes",
+        &[
+            "form_key",
+            "editor_id",
+            "kind",
+            "parent",
+            "previous_sibling",
+            "flags",
+            "quest_flags",
+            "max_concurrent_quests",
+            "max_quests_to_run",
+            "hours_until_reset",
+            "event",
+        ],
+    ),
+    (
+        "story_manager_node_quests",
+        &["node", "ord", "quest", "flags", "hours_until_reset"],
+    ),
+];
+
+/// The condition table of the Story Manager nodes and the column it names its owner by.
+const STORY_MANAGER_CONDITION_TABLE: (&str, &str) = ("story_manager_node_conditions", "node");
+/// The installer command that fills the Story Manager tables.
+const STORY_MANAGER_TABLES_FIX: &str =
+    "esm-only --tables story_manager_nodes,story_manager_node_quests,story_manager_node_conditions";
+
+const SCRIPT_ATTACHMENT_COLUMNS: &[&str] = &[
+    "owner_form_key",
+    "owner_kind",
+    "alias_id",
+    "ord",
+    "script_name",
+    "flags",
+    "properties",
+];
+const SCRIPT_FRAGMENT_COLUMNS: &[&str] = &[
+    "owner_form_key",
+    "kind",
+    "ord",
+    "stage",
+    "stage_index",
+    "fragment_index",
+    "flags",
+    "script_name",
+    "function_name",
+];
+const LINKED_REF_COLUMNS: &[&str] = &["ref", "ord", "keyword", "target"];
+const FORM_KEYWORD_COLUMNS: &[&str] = &["form_key", "keyword_form_key"];
+
+/// The installer command that fills the script tables of an existing install.
+pub const SCRIPT_TABLES_FIX: &str = "scripts-only";
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ColumnGroup {
     Light,
     PlacedObjectLight,
     PlacedObjectRagdollPose,
+    PlacedObjectItem,
+    PlacedObjectLock,
+    PlacedObjectOwnerRank,
+    Container,
+    LeveledItem,
+    ItemMarker,
+    MiscComponent,
+    NpcFaction,
     MaterialSwap,
     WorldspaceWeather,
     Weather,
@@ -167,12 +395,28 @@ pub enum ColumnGroup {
     ObjectModModel,
     Navmesh,
     CollisionLayer,
-    DoorTriggerBounds,
+    Quest,
+    StoryManager,
+    SceneQuest,
+    TopicQuest,
+    TopicInfo,
+    PackageOwnerQuest,
+    GlobalConstant,
     LoadScreen,
     LoadScreenCondition,
     Transform,
     TeleportFlags,
     WorldspaceLocation,
+    CellName,
+    RegionMap,
+    NpcTemplate,
+    NpcKeywords,
+    PlacedLinkedRefs,
+    PlacedPrimitives,
+    ScriptAttachment,
+    ScriptFragment,
+    LinkedRef,
+    FormKeyword,
 }
 
 impl std::fmt::Display for ColumnGroup {
@@ -181,6 +425,14 @@ impl std::fmt::Display for ColumnGroup {
             Self::Light => "light",
             Self::PlacedObjectLight => "placed object light",
             Self::PlacedObjectRagdollPose => "placed object ragdoll pose",
+            Self::PlacedObjectItem => "placed object item",
+            Self::PlacedObjectLock => "placed object lock",
+            Self::PlacedObjectOwnerRank => "placed object owner rank",
+            Self::Container => "container",
+            Self::LeveledItem => "leveled item",
+            Self::ItemMarker => "item marker",
+            Self::MiscComponent => "misc component",
+            Self::NpcFaction => "NPC faction",
             Self::MaterialSwap => "material swap",
             Self::WorldspaceWeather => "worldspace weather",
             Self::Weather => "weather",
@@ -203,12 +455,28 @@ impl std::fmt::Display for ColumnGroup {
             Self::ObjectModModel => "object modification model",
             Self::Navmesh => "navmesh",
             Self::CollisionLayer => "collision layer",
-            Self::DoorTriggerBounds => "door trigger bounds",
+            Self::Quest => "quest",
+            Self::StoryManager => "Story Manager",
+            Self::SceneQuest => "scene quest",
+            Self::TopicQuest => "topic quest",
+            Self::TopicInfo => "topic info",
+            Self::PackageOwnerQuest => "package owner quest",
+            Self::GlobalConstant => "global constant",
             Self::LoadScreen => "load screen",
             Self::LoadScreenCondition => "load screen condition",
             Self::Transform => "transform",
             Self::TeleportFlags => "teleport flags",
             Self::WorldspaceLocation => "worldspace location",
+            Self::CellName => "cell name",
+            Self::RegionMap => "region map",
+            Self::NpcTemplate => "NPC template",
+            Self::NpcKeywords => "NPC keywords",
+            Self::PlacedLinkedRefs => "placed linked references",
+            Self::PlacedPrimitives => "placed primitives",
+            Self::ScriptAttachment => "script attachment",
+            Self::ScriptFragment => "script fragment",
+            Self::LinkedRef => "linked reference",
+            Self::FormKeyword => "form keyword",
         })
     }
 }
@@ -394,6 +662,12 @@ pub enum SchemaError {
     },
     #[error("the load screen data is present in some tables but missing from the {} columns; the database is half converted, re-run the installer", missing.iter().map(ToString::to_string).collect::<Vec<_>>().join(" and "))]
     PartialLoadScreenTables { missing: Vec<ColumnGroup> },
+    #[error("the quest data is present in some tables but missing from {}; the database is half converted, re-run the installer", missing.join(", "))]
+    PartialQuestTables { missing: Vec<&'static str> },
+    #[error("the Story Manager data is present in some tables but missing from {}; the database is half converted, re-run the installer", missing.join(", "))]
+    PartialStoryManagerTables { missing: Vec<&'static str> },
+    #[error("the script data is present in some tables but missing from the {} tables; the database is half converted, re-run the installer with `{SCRIPT_TABLES_FIX}`", missing.iter().map(ToString::to_string).collect::<Vec<_>>().join(" and "))]
+    PartialScriptTables { missing: Vec<ColumnGroup> },
     #[error("table `{table}` has only some of its {group} columns; missing: {}", missing.join(", "))]
     PartialColumnGroup {
         group: ColumnGroup,
@@ -410,6 +684,19 @@ pub struct DbSchema {
     pub light_columns_present: bool,
     pub placed_object_light_columns_present: bool,
     pub placed_object_ragdoll_pose_column_present: bool,
+    /// `placed_objects.item_count`, `owner` and `leveled_item`, all or none.
+    pub placed_object_item_columns_present: bool,
+    /// `placed_objects.lock_level`, `lock_key` and `lock_flags`, all or none.
+    pub placed_object_lock_columns_present: bool,
+    /// `placed_objects.owner_rank`.
+    pub placed_object_owner_rank_column_present: bool,
+    /// `containers.take_all_sound` and `filter_list`, both or none.
+    pub container_columns_present: bool,
+    /// `leveled_items.chance_none_global` and `max_count`, both or none.
+    pub leveled_item_columns_present: bool,
+    pub item_marker_column_present: bool,
+    pub misc_components_table_present: bool,
+    pub npc_factions_table_present: bool,
     pub material_swap_name_column_present: bool,
     pub weather_columns_present: bool,
     pub weather_fog_column_present: bool,
@@ -432,12 +719,38 @@ pub struct DbSchema {
     pub object_mod_model_columns_present: bool,
     pub navmesh_columns_present: bool,
     pub collision_layer_columns_present: bool,
-    pub door_trigger_bounds_column_present: bool,
     /// The load screen, load screen condition and transform tables the loading screen catalog
     /// reads, all or none.
     pub load_screen_columns_present: bool,
+    /// The quest, alias, location reference and placed reference type tables the quest catalog
+    /// reads, all or none.
+    pub quest_tables_present: bool,
+    /// The Story Manager node, node quest and node condition tables, all or none.
+    pub story_manager_tables_present: bool,
+    /// `scenes.quest`, the parent quest of a scene.
+    pub scene_quest_column_present: bool,
+    /// `dialog_topics.quest` and `topic_infos`, which link a topic info to its quest.
+    pub topic_info_quest_columns_present: bool,
+    /// `packages.owner_quest`.
+    pub package_owner_quest_column_present: bool,
+    /// `globals.constant`.
+    pub global_constant_column_present: bool,
     pub teleport_flags_column_present: bool,
     pub worldspace_location_column_present: bool,
+    pub cell_name_column_present: bool,
+    pub region_map_column_present: bool,
+    /// `npcs.template`, `npcs.template_flags` and `npc_template_actors`, which say which NPC
+    /// traits come from a template.
+    pub npc_template_columns_present: bool,
+    /// `npcs.keywords`.
+    pub npc_keyword_column_present: bool,
+    /// `placed_linked_refs`.
+    pub placed_linked_refs_table_present: bool,
+    /// `placed_primitives`.
+    pub placed_primitives_table_present: bool,
+    /// The script attachment, script fragment, linked reference and form keyword tables, all or
+    /// none. Without them scripts stay off.
+    pub script_tables_present: bool,
 }
 
 impl DbSchema {
@@ -460,6 +773,54 @@ impl DbSchema {
                 ColumnGroup::PlacedObjectRagdollPose,
                 "placed_objects",
                 PLACED_OBJECT_RAGDOLL_POSE_COLUMNS,
+            )?,
+            placed_object_item_columns_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedObjectItem,
+                "placed_objects",
+                PLACED_OBJECT_ITEM_COLUMNS,
+            )?,
+            placed_object_lock_columns_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedObjectLock,
+                "placed_objects",
+                PLACED_OBJECT_LOCK_COLUMNS,
+            )?,
+            placed_object_owner_rank_column_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedObjectOwnerRank,
+                "placed_objects",
+                PLACED_OBJECT_OWNER_RANK_COLUMNS,
+            )?,
+            container_columns_present: column_group_present(
+                conn,
+                ColumnGroup::Container,
+                "containers",
+                CONTAINER_COLUMNS,
+            )?,
+            leveled_item_columns_present: column_group_present(
+                conn,
+                ColumnGroup::LeveledItem,
+                "leveled_items",
+                LEVELED_ITEM_COLUMNS,
+            )?,
+            item_marker_column_present: column_group_present(
+                conn,
+                ColumnGroup::ItemMarker,
+                "items",
+                ITEM_MARKER_COLUMNS,
+            )?,
+            misc_components_table_present: column_group_present(
+                conn,
+                ColumnGroup::MiscComponent,
+                "misc_components",
+                MISC_COMPONENT_COLUMNS,
+            )?,
+            npc_factions_table_present: column_group_present(
+                conn,
+                ColumnGroup::NpcFaction,
+                "npc_factions",
+                NPC_FACTION_COLUMNS,
             )?,
             material_swap_name_column_present: column_group_present(
                 conn,
@@ -590,13 +951,38 @@ impl DbSchema {
                 "collision_layers",
                 COLLISION_LAYER_COLUMNS,
             )?,
-            door_trigger_bounds_column_present: column_group_present(
-                conn,
-                ColumnGroup::DoorTriggerBounds,
-                "doors",
-                DOOR_TRIGGER_BOUNDS_COLUMNS,
-            )?,
             load_screen_columns_present: load_screen_tables_present(conn)?,
+            quest_tables_present: quest_tables_present(conn)?,
+            story_manager_tables_present: story_manager_tables_present(conn)?,
+            scene_quest_column_present: column_group_present(
+                conn,
+                ColumnGroup::SceneQuest,
+                "scenes",
+                SCENE_QUEST_COLUMNS,
+            )?,
+            topic_info_quest_columns_present: column_group_present(
+                conn,
+                ColumnGroup::TopicQuest,
+                "dialog_topics",
+                TOPIC_QUEST_COLUMNS,
+            )? & column_group_present(
+                conn,
+                ColumnGroup::TopicInfo,
+                "topic_infos",
+                TOPIC_INFO_COLUMNS,
+            )?,
+            package_owner_quest_column_present: column_group_present(
+                conn,
+                ColumnGroup::PackageOwnerQuest,
+                "packages",
+                PACKAGE_OWNER_QUEST_COLUMNS,
+            )?,
+            global_constant_column_present: column_group_present(
+                conn,
+                ColumnGroup::GlobalConstant,
+                "globals",
+                GLOBAL_CONSTANT_COLUMNS,
+            )?,
             teleport_flags_column_present: column_group_present(
                 conn,
                 ColumnGroup::TeleportFlags,
@@ -609,6 +995,48 @@ impl DbSchema {
                 "worldspaces",
                 WORLDSPACE_LOCATION_COLUMNS,
             )?,
+            cell_name_column_present: column_group_present(
+                conn,
+                ColumnGroup::CellName,
+                "cells",
+                CELL_NAME_COLUMNS,
+            )?,
+            region_map_column_present: column_group_present(
+                conn,
+                ColumnGroup::RegionMap,
+                "regions",
+                REGION_MAP_COLUMNS,
+            )?,
+            npc_template_columns_present: column_group_present(
+                conn,
+                ColumnGroup::NpcTemplate,
+                "npcs",
+                NPC_TEMPLATE_COLUMNS,
+            )? & column_group_present(
+                conn,
+                ColumnGroup::NpcTemplate,
+                "npc_template_actors",
+                NPC_TEMPLATE_ACTOR_COLUMNS,
+            )?,
+            npc_keyword_column_present: column_group_present(
+                conn,
+                ColumnGroup::NpcKeywords,
+                "npcs",
+                NPC_KEYWORD_COLUMNS,
+            )?,
+            placed_linked_refs_table_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedLinkedRefs,
+                "placed_linked_refs",
+                PLACED_LINKED_REF_COLUMNS,
+            )?,
+            placed_primitives_table_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedPrimitives,
+                "placed_primitives",
+                PLACED_PRIMITIVE_COLUMNS,
+            )?,
+            script_tables_present: script_tables_present(conn)?,
         })
     }
 
@@ -633,6 +1061,46 @@ impl DbSchema {
             if !self.placed_object_ragdoll_pose_column_present {
                 tracing::warn!(
                     "placed_objects.ragdoll_pose column missing (database predates ragdoll pose conversion); ragdoll props show and collide in their model's rest pose"
+                );
+            }
+            if !self.placed_object_item_columns_present {
+                tracing::warn!(
+                    "placed_objects.item_count/owner/leveled_item columns missing (database predates item pickup conversion); every placed item counts as one unit and none is owned"
+                );
+            }
+            if !self.placed_object_lock_columns_present {
+                tracing::warn!(
+                    "placed_objects.lock_level/lock_key/lock_flags columns missing (database predates lock conversion); every placed container counts as unlocked"
+                );
+            }
+            if !self.placed_object_owner_rank_column_present {
+                tracing::warn!(
+                    "placed_objects.owner_rank column missing (database predates owner rank conversion); no faction rank is required to use an owned container"
+                );
+            }
+            if !self.container_columns_present {
+                tracing::warn!(
+                    "containers.take_all_sound/filter_list columns missing (database predates container extras conversion); containers play no take-all sound and accept any item"
+                );
+            }
+            if !self.leveled_item_columns_present {
+                tracing::warn!(
+                    "leveled_items.chance_none_global/max_count columns missing (database predates leveled list extras conversion); no list has a chance none global or a maximum count"
+                );
+            }
+            if !self.item_marker_column_present {
+                tracing::warn!(
+                    "items.is_marker column missing (database predates item pickup conversion); whether an item is a CK-only marker is unknown, so no non-weapon item spawns in the world"
+                );
+            }
+            if !self.misc_components_table_present {
+                tracing::warn!(
+                    "misc_components table missing (database predates item pickup conversion); no miscellaneous item is listed as junk"
+                );
+            }
+            if !self.npc_factions_table_present {
+                tracing::warn!(
+                    "npc_factions table missing (database predates item pickup conversion); NPC faction memberships are unknown, so faction-owned items read as not belonging to the player"
                 );
             }
             if !(self.cell_water_columns_present
@@ -673,7 +1141,7 @@ impl DbSchema {
             }
             if !self.weapon_assembly_available() {
                 tracing::warn!(
-                    "weapons.default_mods / object_modifications model columns missing (database predates weapon assembly); placed weapons are not drawn, reinstall"
+                    "weapons.default_mods / object_modifications model and properties columns missing (database predates weapon assembly); placed weapons are not drawn and carried weapons keep their own keywords, reinstall"
                 );
             }
             if !self.navmesh_columns_present {
@@ -686,6 +1154,36 @@ impl DbSchema {
                     "load screen columns missing (database predates the load screen extraction); large loading screens fall back to the small one"
                 );
             }
+            if !self.quest_tables_present {
+                tracing::warn!(
+                    "quest tables missing (database predates the quest export); no quest starts and quest conditions read as unknown. Fix: run the installer with `{QUEST_TABLES_FIX}`"
+                );
+            }
+            if !self.story_manager_tables_present {
+                tracing::warn!(
+                    "Story Manager tables missing (database predates the Story Manager export); no story event starts a quest. Fix: run the installer with `{STORY_MANAGER_TABLES_FIX}`"
+                );
+            }
+            if !self.scene_quest_column_present {
+                tracing::warn!(
+                    "scenes.quest column missing (database predates the scene quest export); scenes have no known parent quest. Fix: run the installer with `{SCENE_QUEST_TABLES_FIX}`"
+                );
+            }
+            if !self.topic_info_quest_columns_present {
+                tracing::warn!(
+                    "dialog_topics.quest / topic_infos missing (database predates the topic info export); no topic info has a known owning quest. Fix: run the installer with `{TOPIC_INFO_TABLES_FIX}`"
+                );
+            }
+            if !self.package_owner_quest_column_present {
+                tracing::warn!(
+                    "packages.owner_quest column missing (database predates the package owner export); no package has a known owning quest. Fix: run the installer with `{PACKAGE_OWNER_QUEST_TABLES_FIX}`"
+                );
+            }
+            if !self.global_constant_column_present {
+                tracing::warn!(
+                    "globals.constant column missing (database predates the global constant export); scripts may set every global. Fix: run the installer with `{GLOBAL_CONSTANT_TABLES_FIX}`"
+                );
+            }
             if !self.worldspace_location_column_present {
                 tracing::warn!(
                     "worldspaces.location column missing (database predates the worldspace location export); exterior cells without a location of their own are in no location"
@@ -694,6 +1192,41 @@ impl DbSchema {
             if !self.teleport_flags_column_present {
                 tracing::warn!(
                     "placed_teleports.flags column missing (database predates the teleport flags export); every load door shows its loading screen"
+                );
+            }
+            if !self.cell_name_column_present {
+                tracing::warn!(
+                    "cells.name column missing (database predates the cell name export); doors into interior cells show no name. Fix: run the installer with `{CELL_AND_REGION_TABLES_FIX}`"
+                );
+            }
+            if !self.script_tables_present {
+                tracing::warn!(
+                    "script tables missing (database predates the script data export); scripts stay off. Fix: run the installer with `{SCRIPT_TABLES_FIX}`"
+                );
+            }
+            if !self.region_map_column_present {
+                tracing::warn!(
+                    "regions.map_priority column missing (database predates the region map export); doors into the open world show the worldspace name instead of the map region. Fix: run the installer with `{CELL_AND_REGION_TABLES_FIX}`"
+                );
+            }
+            if !self.npc_template_columns_present {
+                tracing::warn!(
+                    "npcs.template/template_flags or npc_template_actors missing (database predates the NPC template export); the race, sex, voice type, factions and keywords of NPCs are unknown to quest conditions"
+                );
+            }
+            if !self.npc_keyword_column_present {
+                tracing::warn!(
+                    "npcs.keywords column missing (database predates the NPC keyword export); quest conditions cannot tell an actor's keywords"
+                );
+            }
+            if !self.placed_linked_refs_table_present {
+                tracing::warn!(
+                    "placed_linked_refs table missing (database predates the linked reference export); quest conditions cannot tell linked references"
+                );
+            }
+            if !self.placed_primitives_table_present {
+                tracing::warn!(
+                    "placed_primitives table missing (database predates the placed primitive export); no primitive is a trigger volume. Fix: run the installer with `{PLACED_PRIMITIVES_TABLES_FIX}`"
                 );
             }
         });
@@ -736,6 +1269,50 @@ pub fn placed_object_ragdoll_pose_select_list(schema: DbSchema, prefix: &str) ->
     )
 }
 
+pub fn placed_object_item_select_list(schema: DbSchema, prefix: &str) -> String {
+    select_list(
+        PLACED_OBJECT_ITEM_COLUMNS,
+        schema.placed_object_item_columns_present,
+        prefix,
+    )
+}
+
+pub fn placed_object_lock_select_list(schema: DbSchema, prefix: &str) -> String {
+    select_list(
+        PLACED_OBJECT_LOCK_COLUMNS,
+        schema.placed_object_lock_columns_present,
+        prefix,
+    )
+}
+
+pub fn placed_object_owner_rank_select_list(schema: DbSchema, prefix: &str) -> String {
+    select_list(
+        PLACED_OBJECT_OWNER_RANK_COLUMNS,
+        schema.placed_object_owner_rank_column_present,
+        prefix,
+    )
+}
+
+pub fn container_select_list(schema: DbSchema) -> String {
+    select_list(CONTAINER_COLUMNS, schema.container_columns_present, "")
+}
+
+pub fn leveled_item_select_list(schema: DbSchema) -> String {
+    select_list(
+        LEVELED_ITEM_COLUMNS,
+        schema.leveled_item_columns_present,
+        "",
+    )
+}
+
+pub fn item_marker_select_list(schema: DbSchema, prefix: &str) -> String {
+    select_list(
+        ITEM_MARKER_COLUMNS,
+        schema.item_marker_column_present,
+        prefix,
+    )
+}
+
 pub fn cell_water_select_list(schema: DbSchema) -> String {
     select_list(CELL_WATER_COLUMNS, schema.cell_water_columns_present, "")
 }
@@ -756,20 +1333,16 @@ pub fn activator_water_select_list(schema: DbSchema, prefix: &str) -> String {
     )
 }
 
-pub fn door_trigger_bounds_select_list(schema: DbSchema, prefix: &str) -> String {
-    select_list(
-        DOOR_TRIGGER_BOUNDS_COLUMNS,
-        schema.door_trigger_bounds_column_present,
-        prefix,
-    )
-}
-
 pub fn teleport_flags_select_list(schema: DbSchema, prefix: &str) -> String {
     select_list(
         TELEPORT_FLAGS_COLUMNS,
         schema.teleport_flags_column_present,
         prefix,
     )
+}
+
+pub fn cell_name_select_list(schema: DbSchema, prefix: &str) -> String {
+    select_list(CELL_NAME_COLUMNS, schema.cell_name_column_present, prefix)
 }
 
 pub fn placed_object_light_select_list(schema: DbSchema, prefix: &str) -> String {
@@ -851,32 +1424,150 @@ fn table_columns(conn: &Connection, table: &str) -> anyhow::Result<Vec<String>> 
         .collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Whether the load screen, load screen condition and transform tables are all complete. Absent
-/// everywhere is a database from before the export; a mix means a half converted database.
-fn load_screen_tables_present(conn: &Connection) -> anyhow::Result<bool> {
-    let groups = [
-        (ColumnGroup::LoadScreen, "load_screens", LOAD_SCREEN_COLUMNS),
-        (
-            ColumnGroup::LoadScreenCondition,
-            "load_screen_conditions",
-            LOAD_SCREEN_CONDITION_COLUMNS,
-        ),
-        (ColumnGroup::Transform, "transforms", TRANSFORM_COLUMNS),
-    ];
+/// Whether the script tables are all complete. Absent everywhere is a database from before the
+/// script data export; a mix means a half converted database.
+fn script_tables_present(conn: &Connection) -> anyhow::Result<bool> {
+    let (present, missing) = partition_groups(
+        conn,
+        &[
+            (
+                ColumnGroup::ScriptAttachment,
+                "script_attachments",
+                SCRIPT_ATTACHMENT_COLUMNS,
+            ),
+            (
+                ColumnGroup::ScriptFragment,
+                "script_fragments",
+                SCRIPT_FRAGMENT_COLUMNS,
+            ),
+            (
+                ColumnGroup::LinkedRef,
+                "placed_linked_refs",
+                LINKED_REF_COLUMNS,
+            ),
+            (
+                ColumnGroup::FormKeyword,
+                "form_keywords",
+                FORM_KEYWORD_COLUMNS,
+            ),
+        ],
+    )?;
+    if present.is_empty() || missing.is_empty() {
+        Ok(missing.is_empty())
+    } else {
+        Err(SchemaError::PartialScriptTables { missing }.into())
+    }
+}
+
+/// The groups of `groups` that are complete and those that are absent; a partial group is an error.
+fn partition_groups(
+    conn: &Connection,
+    groups: &[(ColumnGroup, &'static str, &[&'static str])],
+) -> anyhow::Result<(Vec<ColumnGroup>, Vec<ColumnGroup>)> {
     let mut present = Vec::new();
     let mut missing = Vec::new();
-    for (group, table, columns) in groups {
+    for &(group, table, columns) in groups {
         if column_group_present(conn, group, table, columns)? {
             present.push(group);
         } else {
             missing.push(group);
         }
     }
+    Ok((present, missing))
+}
+
+/// Whether the load screen, load screen condition and transform tables are all complete. Absent
+/// everywhere is a database from before the export; a mix means a half converted database.
+fn load_screen_tables_present(conn: &Connection) -> anyhow::Result<bool> {
+    let (present, missing) = partition_groups(
+        conn,
+        &[
+            (ColumnGroup::LoadScreen, "load_screens", LOAD_SCREEN_COLUMNS),
+            (
+                ColumnGroup::LoadScreenCondition,
+                "load_screen_conditions",
+                LOAD_SCREEN_CONDITION_COLUMNS,
+            ),
+            (ColumnGroup::Transform, "transforms", TRANSFORM_COLUMNS),
+        ],
+    )?;
     if present.is_empty() || missing.is_empty() {
         Ok(missing.is_empty())
     } else {
         Err(SchemaError::PartialLoadScreenTables { missing }.into())
     }
+}
+
+/// Which of a group of tables the database has, each judged by its columns.
+struct TableCensus {
+    any_present: bool,
+    missing: Vec<&'static str>,
+}
+
+impl TableCensus {
+    /// Absent everywhere is a database from before the export; a mix means a half converted
+    /// database, which `partial` names as an error.
+    fn complete(
+        self,
+        partial: impl FnOnce(Vec<&'static str>) -> SchemaError,
+    ) -> anyhow::Result<bool> {
+        if !self.any_present || self.missing.is_empty() {
+            Ok(self.missing.is_empty())
+        } else {
+            Err(partial(self.missing).into())
+        }
+    }
+}
+
+fn census(
+    conn: &Connection,
+    group: ColumnGroup,
+    tables: impl IntoIterator<Item = (&'static str, Vec<&'static str>)>,
+) -> anyhow::Result<TableCensus> {
+    let mut census = TableCensus {
+        any_present: false,
+        missing: Vec::new(),
+    };
+    for (table, columns) in tables {
+        if column_group_present(conn, group, table, &columns)? {
+            census.any_present = true;
+        } else {
+            census.missing.push(table);
+        }
+    }
+    Ok(census)
+}
+
+/// The condition table's owner column followed by the columns every condition table has.
+fn condition_table(
+    (table, owner): (&'static str, &'static str),
+) -> (&'static str, Vec<&'static str>) {
+    let columns = std::iter::once(owner)
+        .chain(QUEST_CONDITION_VALUE_COLUMNS.iter().copied())
+        .collect();
+    (table, columns)
+}
+
+/// Whether every quest catalog table is complete.
+fn quest_tables_present(conn: &Connection) -> anyhow::Result<bool> {
+    let tables = QUEST_TABLES
+        .iter()
+        .map(|&(table, columns)| (table, columns.to_vec()))
+        .chain(QUEST_CONDITION_TABLES.iter().copied().map(condition_table));
+    census(conn, ColumnGroup::Quest, tables)?
+        .complete(|missing| SchemaError::PartialQuestTables { missing })
+}
+
+/// Whether every Story Manager table is complete.
+fn story_manager_tables_present(conn: &Connection) -> anyhow::Result<bool> {
+    let tables = STORY_MANAGER_TABLES
+        .iter()
+        .map(|&(table, columns)| (table, columns.to_vec()))
+        .chain(std::iter::once(condition_table(
+            STORY_MANAGER_CONDITION_TABLE,
+        )));
+    census(conn, ColumnGroup::StoryManager, tables)?
+        .complete(|missing| SchemaError::PartialStoryManagerTables { missing })
 }
 
 fn column_group_present(
@@ -907,5 +1598,63 @@ fn column_group_present(
             missing,
         }
         .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::db::test_support::{database_with, open_database_with};
+
+    #[test]
+    fn the_installer_schema_has_the_placed_primitives_table() {
+        let db = database_with("");
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(schema.placed_primitives_table_present);
+    }
+
+    #[test]
+    fn a_database_without_the_placed_primitives_table_reports_it_missing() {
+        let db = database_with("DROP TABLE placed_primitives;");
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(!schema.placed_primitives_table_present);
+    }
+
+    #[test]
+    fn a_placed_primitives_table_missing_a_column_the_engine_reads_is_an_error() {
+        let error = open_database_with("ALTER TABLE placed_primitives DROP COLUMN bounds_z;")
+            .err()
+            .expect("a torn placed_primitives table must not open");
+
+        assert!(format!("{error:#}").contains("bounds_z"), "{error:#}");
+    }
+
+    #[test]
+    fn the_installer_schema_turns_off_the_npc_template_and_keyword_warnings() {
+        let db = database_with("");
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(schema.npc_template_columns_present);
+        assert!(schema.npc_keyword_column_present);
+    }
+
+    #[test]
+    fn a_database_without_the_npc_template_and_keyword_columns_reports_them_missing() {
+        let db = database_with(
+            "DROP TABLE npc_template_actors;
+             ALTER TABLE npcs DROP COLUMN template;
+             ALTER TABLE npcs DROP COLUMN template_flags;
+             ALTER TABLE npcs DROP COLUMN keywords;",
+        );
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(!schema.npc_template_columns_present);
+        assert!(!schema.npc_keyword_column_present);
     }
 }

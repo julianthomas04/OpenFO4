@@ -256,8 +256,8 @@ impl ConditionContext for Situation {
     fn stage_done(&self, _quest: &str, _stage: i32) -> bool {
         false
     }
-    fn vm_quest_variable(&self, _quest: &str, _variable: &str) -> f32 {
-        0.0
+    fn vm_quest_variable(&self, _quest: &str, _variable: &str) -> Option<f32> {
+        Some(0.0)
     }
     fn is_first_person(&self) -> bool {
         self.first_person

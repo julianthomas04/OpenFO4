@@ -34,12 +34,21 @@ pub const DATA_DIR: &str = "data";
 pub const DATABASE_FILE: &str = "data.db";
 /// The WGSL the installer translates from the game's shaders.
 pub const SHADERS_DIR: &str = "shaders";
+/// The game's compiled Papyrus scripts (`.pex`, bytes unchanged), each at the lowercased path of
+/// its script name with `:` as the folder separator: `Fragments:Quests:QF_X` is
+/// `fragments/quests/qf_x.pex`.
+pub const SCRIPTS_DIR: &str = "scripts";
 /// Runtime caches the engine bakes itself; a sibling of [`ASSETS_DIR`], never written by the installer.
 pub const CACHE_DIR: &str = "cache";
 pub const PHYSICS_CACHE_DIR: &str = "physics";
 
 pub fn data_dir(asset_root: &str) -> String {
     format!("{asset_root}/{DATA_DIR}")
+}
+
+/// The installer's index of every mesh that has collision.
+pub fn collision_manifest_path(asset_root: &str) -> String {
+    format!("{asset_root}/{MESHES_DIR}/collision_manifest.json")
 }
 
 pub fn audio_dir(asset_root: &str) -> String {
@@ -192,6 +201,7 @@ mod tests {
             LAYOUT_DIR,
             DATA_DIR,
             SHADERS_DIR,
+            SCRIPTS_DIR,
         ];
         let mut installer = installer_values("Folder");
         engine.sort_unstable();
@@ -230,6 +240,7 @@ mod tests {
                 LAYOUT_DIR,
                 DATA_DIR,
                 SHADERS_DIR,
+                SCRIPTS_DIR,
                 CACHE_DIR,
                 PHYSICS_CACHE_DIR,
             ],
@@ -245,6 +256,7 @@ mod tests {
                 "layout",
                 "data",
                 "shaders",
+                "scripts",
                 "cache",
                 "physics",
             ]

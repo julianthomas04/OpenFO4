@@ -18,6 +18,55 @@ Tracy can be used to profile the engine by building with the `tracy` feature.
 Each session writes a log to `<install>/logs/`, and only the most recent
 sessions are kept. `RUST_LOG` sets the filter.
 
+### Quests
+
+`OPENFO4_QUESTS` holds quest commands separated by `;`. They run once, right
+after the start-game quests started at the beginning of a new game, in the menu
+start as well as with `OPENFO4_SKIP_MENU`. A command that does not parse or that
+the quest system refuses is logged and the rest still run. The developer menu shows
+the error of a refused command.
+
+```
+OPENFO4_QUESTS="start MQ102; setstage MQ102 10; showobjective MQ102 1; dump quests.json"
+```
+
+| Command | Effect |
+|---|---|
+| `start <quest>` | Starts the quest. |
+| `stop <quest>` | Stops the quest. |
+| `setstage <quest> <stage>` | Sets the current stage. |
+| `showobjective <quest> <index>` | Displays the objective. |
+| `completeobjective <quest> <index>` | Completes the objective. |
+| `storyevent <CODE> [<member>=<value>...]` | Raises the story event with this four-letter code, as the engine does for `CLOC` (the player's location changed), `AIPL` and `REMP` (an item joined or left the player). The members are `K1` (keyword), `L1` and `L2` (locations), `R1` and `R2` (references), `F1` (a form, written `<RECD>/<form key>`) and `V1` and `V2` (integers); locations, references and keywords are form keys. The log names the quests the event started. |
+| `dump <path>` | Writes the state of every quest that ran or changed as JSON. The path is the rest of the command, so it may hold spaces but no `;`, and quotes are part of it. A relative path is relative to the game's working directory. |
+
+Story events that the engine raises itself are logged at debug level, with the
+quests they started.
+
+A quest is named by editor id (any case) or by form key. The "Quests" section of
+the developer menu lists the quests that ran, and any quest whose editor id,
+name or form key matches the search. It shows stage, run state, objectives and
+alias fills, and has buttons for the same commands.
+
+The HUD lines for quests take their leading words from the game settings
+`sQuestFailed`, `sHUDCompleted` and `sHUDFailed`. A setting that is missing or blank is logged
+once and its lines show the text alone.
+
+### Scripts
+
+The "Scripts" section of the developer menu shows the script machine's
+statistics, see [scripting](scripting.md#developer-tools). The machine and the
+script link log under the target `openfo4::papyrus`.
+
+`OPENFO4_AUTO_ACTIVATE="<ref>[@<seconds>],..."` activates references in order
+without input, as the player activates them with E: the scripts hear it first,
+then the engine's default action runs, so a load door teleports. `<ref>` is a
+placed reference's form key. `@<seconds>` makes a step due that many seconds
+after the player spawned; a step without it is due 180 frames after the previous
+step. A step waits while its reference is in no drawn cell or its door cannot
+teleport yet, for 30 seconds at most, then it is skipped with a warning. An
+entry that cannot be read is reported and left out.
+
 ## Environment switches
 
 All environment switches start with `OPENFO4_`. An invalid value for an optional

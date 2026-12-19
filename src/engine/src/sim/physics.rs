@@ -7,26 +7,31 @@ use std::time::Instant;
 use glam::Vec3;
 use rapier3d::prelude::*;
 
-use super::bake::{BakedCellColliders, CachedShape, RagdollBake, ShapeKey, build_terrain_shape};
+use self::pass_sleep_state::PassSleepState;
+use super::bake::{BakedCellColliders, CachedShape, RagdollBake, ShapeKey};
 use super::carry::{ReleaseReason, THROW_MAX_SPEED};
 use super::collider_user_data::{
-    ColliderTag, pack_grid, pack_path, pack_ref, unpack_path, unpack_ref,
+    ColliderTag, REF_BITS, pack_grid, pack_path, pack_ref, unpack_path, unpack_ref,
 };
 use super::collision::{CellColliderBatch, ObjectColliderGroup, Placement, TerrainCollision};
 use super::commands::KinematicPose;
 use super::dynamic_body::{
     DYN_ANGULAR_DAMPING, DYN_LINEAR_DAMPING, DYN_SOFT_CCD_PREDICTION, GRAVITY_DYN, body_builder,
-    clamp_linvel, density_for_mass, sanitize_body, state_is_bounded, within_radius,
+    clamp_linvel, density_for_mass, is_at_rest, sanitize_body, state_is_bounded, within_radius,
 };
 use super::kinematic::KinematicBodies;
-use super::mirror::{KinematicMirror, scene_query_filter};
+use super::mirror::{KinematicMirror, scene_query_filter, static_scene_query_filter};
 use super::ragdoll::{RagdollManager, RagdollPlacement, RagdollPoses, RagdollRejection};
 use super::ragdoll_pose::authored_body_poses;
 use super::ragdoll_tuning::RagdollSettings;
+use super::solid_mass::solid_collider;
 use super::sound_pose::{pose_is_sound, vec_is_sound};
+use super::terrain_field::TerrainField;
 use super::water_materials::{MaterialBuoyancy, WaterBodyProps};
 use super::water_physics::{WaterBodyState, WaterPhysics, WaterQuery, WaterTarget};
-use super::{CellGrid, DynamicPose, EntityId, FIXED_DT, RayHit, refr_entity_id};
+use super::{
+    CellGrid, DynamicPose, EntityId, FIXED_DT, RUNTIME_REF_PLUGIN, RayHit, refr_entity_id,
+};
 use crate::bethesda_space::ENGINE_UNITS_PER_METER;
 use crate::footsteps::events::SurfaceMaterial;
 use crate::utils::warn_once;
@@ -56,10 +61,14 @@ enum ActivationMode {
     /// settles on its own (about 2 s), so each cell crossing runs full world
     /// steps over the freshly activated clutter.
     Wake,
-    /// Flip to `Dynamic` but put the body straight to sleep on its first
-    /// activation (vanilla Havok keeps placed clutter inactive until
-    /// disturbed). A contact with an awake body or a player push wakes it
-    /// through rapier's islands, so resting clutter costs no solver time.
+    /// Flip to `Dynamic` and let the body sleep right after its first contact
+    /// update (vanilla Havok keeps placed clutter inactive until disturbed).
+    /// The update runs in a zero-time pass while the body is awake (see
+    /// [`PhysicsContext::settle_activated_bodies`]), so a body resting on its
+    /// support sleeps without moving; one placed deep inside a neighbour is
+    /// pushed out and simulates until it settles. A contact with an awake body
+    /// or a player push wakes it through rapier's islands, so resting clutter
+    /// costs no solver time.
     Sleep,
 }
 
@@ -113,6 +122,96 @@ struct DynBody {
     /// Built from the parts of an assembled weapon: further parts of the same
     /// REFR attach their colliders here instead of counting as a duplicate.
     compound: bool,
+    /// A pick-upable item: stays `Fixed` whatever the radius, so it is never grabbable.
+    pinned: bool,
+}
+
+/// Why objects could not be added to a cell.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum AddObjectsError {
+    #[error("cell {0:?} has no registered colliders")]
+    CellNotRegistered(CellGrid),
+}
+
+/// How far the start of a scene ray moves along X, in engine units, at least; Z moves by
+/// [`SCENE_RAY_SHIFT_Z_RATIO`] of it. The components differ so that a ray along a quad diagonal
+/// does not stay on that diagonal.
+const SCENE_RAY_SHIFT: f32 = 1.0e-3;
+const SCENE_RAY_SHIFT_Z_RATIO: f32 = 0.6;
+/// Far from the origin one engine unit step of an `f32` coordinate is larger than the shift, so
+/// the shift is at least this many steps of the coordinate it moves.
+const SCENE_RAY_SHIFT_MIN_ULPS: f32 = 4.0;
+/// The signs the shift is tried with: a shift that moves a ray off the field, or into a removed
+/// quad, is covered by the opposite one, and a corner of the field needs a mixed pair.
+const SCENE_RAY_SHIFT_SIGNS: [(f32, f32); 4] = [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)];
+
+/// The size of the step from `coordinate` to the next `f32`.
+fn ulp(coordinate: f32) -> f32 {
+    let magnitude = coordinate.abs();
+    magnitude.next_up() - magnitude
+}
+
+/// The four offsets a ray starting at `origin` is cast with: [`SCENE_RAY_SHIFT`] along X and its
+/// ratio along Z with each sign pair, grown until both components move their coordinate by at
+/// least [`SCENE_RAY_SHIFT_MIN_ULPS`] steps (the cells the game loads reach 4e4 units, where a
+/// millimetre is below half a step and would leave the ray where it was), keeping the ratio.
+fn scene_ray_shifts(origin: Vec3) -> [Vec3; 4] {
+    let along_x = SCENE_RAY_SHIFT
+        .max(SCENE_RAY_SHIFT_MIN_ULPS * ulp(origin.x))
+        .max(SCENE_RAY_SHIFT_MIN_ULPS * ulp(origin.z) / SCENE_RAY_SHIFT_Z_RATIO);
+    let along_z = along_x * SCENE_RAY_SHIFT_Z_RATIO;
+    SCENE_RAY_SHIFT_SIGNS.map(|(sign_x, sign_z)| Vec3::new(sign_x * along_x, 0.0, sign_z * along_z))
+}
+
+/// The nearest hit of the rays every scene query casts, one from `origin` moved by each of
+/// [`scene_ray_shifts`]; `aim` gives the direction and the reach of the ray from a start.
+///
+/// Parry's heightfield traversal misses a ray that runs exactly along a grid line, a vertex or
+/// a quad diagonal (up to a quarter of such rays measured, for vertical, axis-aligned and
+/// near-vertical ones alike). A ray moved off the line finds the surface at a height off by the
+/// shift times the slope. The nearest of four moves is taken, not the first hit: a move off the
+/// edge of the field misses the terrain and may hit something far below it instead.
+fn cast_shifted(
+    world: &PhysicsWorld,
+    origin: Vec3,
+    filter: QueryFilter,
+    aim: impl Fn(Vec3) -> Option<(Vec3, f32)>,
+) -> Option<(ColliderHandle, f32)> {
+    scene_ray_shifts(origin)
+        .into_iter()
+        .filter_map(|shift| {
+            let start = origin + shift;
+            let (dir, reach) = aim(start)?;
+            world.cast_ray(&Ray::new(start, dir), reach, true, filter)
+        })
+        .min_by(|(_, near), (_, far)| near.total_cmp(far))
+}
+
+/// The nearest hit of the ray from `origin` along `dir` (unit length) within `max_dist`; the
+/// distance is along the ray from its moved start.
+fn cast_scene_ray(
+    world: &PhysicsWorld,
+    origin: Vec3,
+    dir: Vec3,
+    max_dist: f32,
+    filter: QueryFilter,
+) -> Option<(ColliderHandle, f32)> {
+    cast_shifted(world, origin, filter, |_| Some((dir, max_dist)))
+}
+
+/// The nearest hit on the way from `from` to `to`. Every ray starts moved but ends exactly at
+/// `to`, so a target on sloped terrain is neither pushed into the ground nor lifted out of view
+/// by the move.
+fn cast_scene_segment(
+    world: &PhysicsWorld,
+    from: Vec3,
+    to: Vec3,
+    filter: QueryFilter,
+) -> Option<(ColliderHandle, f32)> {
+    cast_shifted(world, from, filter, |start| {
+        let reach = (to - start).length();
+        (reach > 0.0).then(|| ((to - start) / reach, reach))
+    })
 }
 
 /// What a scene ray hit, before it is shaped for a caller.
@@ -120,8 +219,19 @@ struct RayProbe {
     mesh_path: String,
     material: u32,
     ref_id: Option<String>,
+    user_data: u128,
     dist: f32,
     terrain: bool,
+}
+
+impl RayProbe {
+    fn into_hit(self) -> RayHit {
+        RayHit {
+            mesh_path: self.mesh_path,
+            ref_id: self.ref_id,
+            dist: self.dist,
+        }
+    }
 }
 
 /// Interns (mesh path, material) pairs into the 32-bit path slot of the
@@ -197,11 +307,15 @@ impl<'a> GroupSlots<'a> {
 pub(crate) struct PhysicsContext {
     pub world: PhysicsWorld,
     cell_colliders: HashMap<CellGrid, Vec<ColliderHandle>>,
-    /// Cells whose collision batch is installed with its ground usable: the terrain trimesh is
+    /// Cells whose collision batch is installed with its ground usable: the terrain heights are
     /// registered, or the cell has no terrain at all and stands on its objects. The player only
     /// moves inside ready cells, so it can never fall through unloaded world.
     ground_ready: HashSet<CellGrid>,
-    /// The terrain colliders; any other collider is attributed through the path registry.
+    /// The heights of the loaded cells' terrain; their colliders are rebuilt at the start of a
+    /// step or a fold, after the cells arrived or left.
+    terrain: TerrainField,
+    /// The terrain colliders (one per group of neighbouring cells, so not tied to a cell); any
+    /// other collider is attributed through the path registry.
     terrain_colliders: HashSet<ColliderHandle>,
     shape_cache: HashMap<ShapeKey, CacheEntry>,
     /// Cache keys each cell holds a refcount on (one entry per placement).
@@ -244,6 +358,16 @@ pub(crate) struct PhysicsContext {
     dyn_center: CellGrid,
     dyn_radius: i32,
     activation: ActivationMode,
+    /// Bodies activated awake in `ActivationMode::Sleep` that still wait for
+    /// the zero-time contact pass after which they are let sleep. Kept by
+    /// handle, not by entity: a body removed and added back under the same
+    /// entity before its pass is a new body with a new handle, which must not
+    /// be settled as if it had been activated at the old one's pose.
+    awaiting_contact_pass: Vec<RigidBodyHandle>,
+    /// Bodies whose contact pass found them resting on something. They are made
+    /// sleep-eligible right before the next real step, not at the pass: every
+    /// zero-time step (a fold) resets rapier's sleep timer.
+    settled_awaiting_step: Vec<RigidBodyHandle>,
     /// Kinematic stand-in for the player capsule, created on first sync. Lets
     /// rapier's contact-start wake handle sleeping clutter the player touches.
     player_mirror: Option<KinematicMirror>,
@@ -261,36 +385,54 @@ pub(crate) struct PhysicsContext {
     carry: carried::Carry,
 }
 
+/// A rapier world with the engine's unit scale, clutter gravity and solver settings.
+pub(super) fn engine_world() -> PhysicsWorld {
+    let mut world = PhysicsWorld::new();
+    world.integration_parameters.dt = FIXED_DT;
+    // Tell rapier the world is 7× metre-scale so its tolerances (contact
+    // margin, sleep thresholds, CCD) are calibrated for this engine's units
+    // rather than the metre-scale default — otherwise clutter jitters and
+    // sleeps poorly.
+    world.integration_parameters.length_unit = ENGINE_UNITS_PER_METER;
+    // Dynamic clutter falls at the player's engine-unit gravity, not
+    // rapier's metric default (the kinematic player still integrates its
+    // own). Acts only on rigid bodies; static colliders are inert.
+    world.gravity = Vec3::new(0.0, -GRAVITY_DYN, 0.0);
+    // The default 4 solver iterations leave residual constraint error in
+    // clutter piles and across large mass ratios that the next step
+    // amplifies into jitter; rapier recommends 8-12 for stacks of objects.
+    // The extra stabilization pass resolves penetration by position
+    // correction rather than corrective-velocity ejection. The cost is paid
+    // only while bodies are awake (radius- and sleep-gated by `needs_step`).
+    world.integration_parameters.num_solver_iterations = 8;
+    world
+        .integration_parameters
+        .num_internal_stabilization_iterations = 2;
+    world
+}
+
+/// The contact pairs through which `rb` touches something.
+fn touching_pairs<'a>(
+    world: &'a PhysicsWorld,
+    rb: &'a RigidBody,
+) -> impl Iterator<Item = &'a ContactPair> {
+    rb.colliders()
+        .iter()
+        .flat_map(|&collider| world.contact_pairs_with(collider))
+        .filter(|pair| pair.has_any_active_contact())
+}
+
 impl PhysicsContext {
     pub fn new() -> Self {
-        let mut world = PhysicsWorld::new();
-        world.integration_parameters.dt = FIXED_DT;
-        // Tell rapier the world is 7× metre-scale so its tolerances (contact
-        // margin, sleep thresholds, CCD) are calibrated for this engine's units
-        // rather than the metre-scale default — otherwise clutter jitters and
-        // sleeps poorly.
-        world.integration_parameters.length_unit = ENGINE_UNITS_PER_METER;
-        // Dynamic clutter falls at the player's engine-unit gravity, not
-        // rapier's metric default (the kinematic player still integrates its
-        // own). Acts only on rigid bodies; static colliders are inert.
-        world.gravity = Vec3::new(0.0, -GRAVITY_DYN, 0.0);
-        // The default 4 solver iterations leave residual constraint error in
-        // clutter piles and across large mass ratios that the next step
-        // amplifies into jitter; rapier recommends 8-12 for stacks of objects.
-        // The extra stabilization pass resolves penetration by position
-        // correction rather than corrective-velocity ejection. The cost is paid
-        // only while bodies are awake (radius- and sleep-gated by `needs_step`).
-        world.integration_parameters.num_solver_iterations = 8;
-        world
-            .integration_parameters
-            .num_internal_stabilization_iterations = 2;
+        let world = engine_world();
         let ragdolls = RagdollManager::new(&world.integration_parameters);
         let activation = ActivationMode::from_env();
         tracing::info!("physics: clutter activation mode {activation:?}");
-        Self {
+        let mut context = Self {
             world,
             cell_colliders: HashMap::new(),
             ground_ready: HashSet::new(),
+            terrain: TerrainField::default(),
             terrain_colliders: HashSet::new(),
             shape_cache: HashMap::new(),
             cell_cache_keys: HashMap::new(),
@@ -306,52 +448,77 @@ impl PhysicsContext {
             dyn_center: (0, 0),
             dyn_radius: 2,
             activation,
+            awaiting_contact_pass: Vec::new(),
+            settled_awaiting_step: Vec::new(),
             player_mirror: None,
             mirror_settle_steps: 0,
             kinematic: KinematicBodies::default(),
             ragdolls,
             water: WaterPhysics::new(),
             carry: carried::Carry::default(),
+        };
+        let runtime_slot = context.plugin_slot(RUNTIME_REF_PLUGIN);
+        debug_assert_eq!(
+            runtime_slot,
+            Some(1),
+            "the runtime plugin takes the first slot"
+        );
+        context
+    }
+
+    /// The interned slot (`index + 1`) of a plugin name; `None` once the slots are exhausted.
+    fn plugin_slot(&mut self, plugin: &str) -> Option<u32> {
+        if let Some(&slot) = self.plugin_index.get(plugin) {
+            return Some(slot);
         }
+        let slot = self.plugin_registry.len() as u32 + 1;
+        if slot > 0xFF {
+            return None;
+        }
+        let arc: Arc<str> = Arc::from(plugin);
+        self.plugin_registry.push(arc.clone());
+        self.plugin_index.insert(arc, slot);
+        Some(slot)
     }
 
     /// Pack a REFR form key ("001ED5:Fallout4.esm") for hit attribution:
     /// 24-bit hex id + interned plugin slot. 0 (= no attribution) for keys
     /// that don't fit the scheme.
     fn pack_ref_key(&mut self, ref_key: Option<&str>) -> u128 {
-        let Some((hex, plugin)) = ref_key.and_then(|k| k.split_once(':')) else {
+        let Some((form_id, plugin)) = ref_key.and_then(split_ref_key) else {
             return 0;
         };
-        let Ok(form_id) = u32::from_str_radix(hex, 16) else {
-            return 0;
-        };
-        if form_id > 0xFF_FFFF {
-            return 0;
-        }
-        let slot = if let Some(&slot) = self.plugin_index.get(plugin) {
-            slot
-        } else {
-            let slot = self.plugin_registry.len() as u32 + 1; // index + 1
-            if slot > 0xFF {
-                return 0; // out of plugin slots — drop attribution
-            }
-            let arc: Arc<str> = Arc::from(plugin);
-            self.plugin_registry.push(arc.clone());
-            self.plugin_index.insert(arc, slot);
-            slot
-        };
-        pack_ref(form_id, slot)
+        // Out of plugin slots: drop attribution.
+        self.plugin_slot(plugin)
+            .map_or(0, |slot| pack_ref(form_id, slot))
+    }
+
+    /// The packing `pack_ref_key` gave `ref_key`, without interning its plugin: `None` when no
+    /// collider can carry it (a plugin no placement registered, a key outside the scheme).
+    fn packed_ref_key(&self, ref_key: &str) -> Option<u128> {
+        let (form_id, plugin) = split_ref_key(ref_key)?;
+        let slot = self.plugin_index.get(plugin)?;
+        Some(pack_ref(form_id, *slot))
     }
 
     /// What the ray from `origin` along `dir` hits first: mesh path (or
     /// "terrain"), REFR form key when known, and distance.
     pub fn ray_attribution(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<RayHit> {
-        let probe = self.probe(origin, dir, max_dist, scene_query_filter())?;
-        Some(RayHit {
-            mesh_path: probe.mesh_path,
-            ref_id: probe.ref_id,
-            dist: probe.dist,
-        })
+        Some(
+            self.probe(origin, dir, max_dist, scene_query_filter())?
+                .into_hit(),
+        )
+    }
+
+    pub fn static_ray_distance(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<f32> {
+        cast_scene_ray(
+            &self.world,
+            origin,
+            dir,
+            max_dist,
+            static_scene_query_filter(),
+        )
+        .map(|(_, dist)| dist)
     }
 
     /// Surface under `origin` along a straight-down ray. Dynamic bodies are
@@ -381,8 +548,12 @@ impl PhysicsContext {
         max_dist: f32,
         filter: QueryFilter,
     ) -> Option<RayProbe> {
-        let ray = Ray::new(origin, dir);
-        let (handle, dist) = self.world.cast_ray(&ray, max_dist, true, filter)?;
+        let (handle, dist) = cast_scene_ray(&self.world, origin, dir, max_dist, filter)?;
+        self.attribute(handle, dist)
+    }
+
+    /// What the collider `handle` is, for a query that reached it at `dist`.
+    fn attribute(&self, handle: ColliderHandle, dist: f32) -> Option<RayProbe> {
         let collider = self.world.colliders.get(handle)?;
         let terrain = self.terrain_colliders.contains(&handle);
         let (mesh_path, material) = if terrain {
@@ -402,18 +573,46 @@ impl PhysicsContext {
                 |(path, material)| (path.to_string(), material),
             )
         };
-        let (form_id, plugin_slot) = unpack_ref(collider.user_data);
-        let ref_id = (plugin_slot != 0)
-            .then(|| self.plugin_registry.get(plugin_slot as usize - 1))
-            .flatten()
-            .map(|plugin| format!("{form_id:06X}:{plugin}"));
         Some(RayProbe {
             mesh_path,
             material,
-            ref_id,
+            ref_id: self.ref_id_of(collider.user_data),
+            user_data: collider.user_data,
             dist,
             terrain,
         })
+    }
+
+    /// The REFR form key a collider's `user_data` names, `None` without attribution.
+    fn ref_id_of(&self, user_data: u128) -> Option<String> {
+        let mut ref_id = String::new();
+        self.write_ref_id(user_data, &mut ref_id).then_some(ref_id)
+    }
+
+    /// [`Self::ref_id_of`] into a caller's buffer, so a query visiting many colliders reuses one
+    /// allocation. False, with `out` untouched, without attribution.
+    fn write_ref_id(&self, user_data: u128, out: &mut String) -> bool {
+        use std::fmt::Write as _;
+        let (form_id, plugin_slot) = unpack_ref(user_data);
+        let Some(plugin) = (plugin_slot != 0)
+            .then(|| self.plugin_registry.get(plugin_slot as usize - 1))
+            .flatten()
+        else {
+            return false;
+        };
+        out.write_fmt(format_args!("{form_id:06X}:{plugin}"))
+            .is_ok()
+    }
+
+    /// The world bounds of every collider attributed to `ref_id`, `None` when it has none.
+    #[cfg(test)]
+    pub(crate) fn ref_bounds(&self, ref_id: &str) -> Option<Aabb> {
+        self.world
+            .colliders
+            .iter()
+            .filter(|(_, collider)| self.ref_id_of(collider.user_data).as_deref() == Some(ref_id))
+            .map(|(_, collider)| collider.compute_aabb())
+            .reduce(|bounds, other| bounds.merged(&other))
     }
 
     /// Whether a fixed tick must step the pipeline. Steps on a pending collider
@@ -493,7 +692,14 @@ impl PhysicsContext {
                 db.prev_pose = db.cur_pose;
             }
         }
+        self.sync_terrain();
         self.audit_before_step();
+        // Freshly activated bodies must have their contact pass before they
+        // integrate: the pass is what lets them sleep without moving.
+        if !self.awaiting_contact_pass.is_empty() {
+            self.run_contact_pass();
+        }
+        self.arm_settled_bodies_for_sleep();
         {
             let _span = tracing::info_span!("sim_world_step").entered();
             self.world.step_with_events(self.ragdolls.hooks(), &());
@@ -534,19 +740,103 @@ impl PhysicsContext {
     /// without advancing dynamics. A zero-dt pipeline step refreshes the BVH —
     /// so freshly streamed colliders become queryable — but integrates no
     /// motion, so a streaming frame's fold never double-steps awake clutter on
-    /// top of the fixed `tick` (which owns time advancement). No-op when clean.
+    /// top of the fixed `tick` (which owns time advancement). The same pass is
+    /// the contact pass of freshly activated bodies. No-op when clean and no
+    /// body awaits its contact pass.
     pub fn fold(&mut self) {
-        if !self.dirty {
+        if !self.dirty && self.awaiting_contact_pass.is_empty() {
             return;
         }
         let _span = tracing::info_span!("sim_fold_world_step").entered();
+        self.sync_terrain();
         self.audit_before_step();
+        self.run_contact_pass();
+        if self.dirty {
+            self.change_counter += 1;
+        }
+        self.dirty = false;
+    }
+
+    /// A zero-time pipeline step, then the settling of the bodies that waited for it. Every
+    /// other body that was ready to sleep keeps the sleep state it had (see [`PassSleepState`]).
+    fn run_contact_pass(&mut self) {
+        let resting = PassSleepState::of_resting_bodies(&self.world);
         let dt = self.world.integration_parameters.dt;
         self.world.integration_parameters.dt = 0.0;
         self.world.step_with_events(self.ragdolls.hooks(), &());
         self.world.integration_parameters.dt = dt;
-        self.change_counter += 1;
-        self.dirty = false;
+        resting.restore(&mut self.world);
+        self.settle_activated_bodies();
+    }
+
+    /// Lets the bodies activated in `ActivationMode::Sleep` sleep after their
+    /// contact pass. They were awake during the pass on purpose: rapier's contact
+    /// recycling keeps the solver hint of a pair's first full update, and a hint
+    /// written while the body slept leaves its resting contact out of the solver
+    /// once it wakes, so it would fall into its support for up to
+    /// `normalized_contact_recycle_distance * length_unit`.
+    ///
+    /// A body that something already pushed keeps simulating. A body resting on
+    /// something is made sleep-eligible before the next real step (see
+    /// [`Self::arm_settled_bodies_for_sleep`]): rapier's own island sleep then
+    /// takes it in that step before it integrates, and keeps it awake if a moving
+    /// neighbour shares its island. A body touching nothing is alone in its
+    /// island and safe to sleep by hand.
+    fn settle_activated_bodies(&mut self) {
+        for handle in std::mem::take(&mut self.awaiting_contact_pass) {
+            if !self.body_is_dynamic_and_at_rest(handle) {
+                continue;
+            }
+            if self.body_touches_anything(handle) {
+                self.settled_awaiting_step.push(handle);
+            } else if let Some(rb) = self.world.bodies.get_mut(handle) {
+                rb.sleep();
+            }
+        }
+    }
+
+    /// Makes the settled bodies sleep-eligible for the step about to run, unless
+    /// something pushed them since their contact pass: rapier's sleep check
+    /// reads only how far a body moved, so an eligible body would sleep with
+    /// its push and never move.
+    fn arm_settled_bodies_for_sleep(&mut self) {
+        for handle in std::mem::take(&mut self.settled_awaiting_step) {
+            if !self.body_is_dynamic_and_at_rest(handle) {
+                continue;
+            }
+            if let Some(rb) = self.world.bodies.get_mut(handle) {
+                let activation = rb.activation_mut();
+                activation.time_since_can_sleep = activation.time_until_sleep;
+            }
+        }
+    }
+
+    /// A body removed since it was listed is gone (its handle's generation is not reused), and
+    /// one frozen since by the radius reconcile is no longer dynamic: neither may be slept.
+    fn body_is_dynamic_and_at_rest(&self, handle: RigidBodyHandle) -> bool {
+        let length_unit = self.world.integration_parameters.length_unit;
+        self.world
+            .bodies
+            .get(handle)
+            .is_some_and(|rb| rb.is_dynamic() && is_at_rest(rb, length_unit))
+    }
+
+    fn body_touches_anything(&self, handle: RigidBodyHandle) -> bool {
+        self.world
+            .bodies
+            .get(handle)
+            .is_some_and(|rb| touching_pairs(&self.world, rb).next().is_some())
+    }
+
+    /// Rebuilds the terrain colliders after cells arrived or left, so that the step or fold that
+    /// follows (and every query after it) sees the ground of all loaded cells.
+    fn sync_terrain(&mut self) {
+        if self
+            .terrain
+            .sync(&mut self.world, &mut self.terrain_colliders)
+        {
+            self.dirty = true;
+        }
     }
 
     /// Generation of the queryable collider set (see `change_counter`).
@@ -661,21 +951,39 @@ impl PhysicsContext {
     /// spawn ground-snap — worldspace spawn/switch and the freecam fly->walk
     /// handoff both stand the player on whatever surface is directly below.
     pub fn raycast_down(&self, origin: Vec3, max_dist: f32) -> Option<f32> {
-        let ray = Ray::new(origin, -Vec3::Y);
-        self.world
-            .cast_ray(&ray, max_dist, true, scene_query_filter())
-            .map(|(_, dist)| origin.y - dist)
+        cast_scene_ray(
+            &self.world,
+            origin,
+            -Vec3::Y,
+            max_dist,
+            scene_query_filter(),
+        )
+        .map(|(_, dist)| origin.y - dist)
     }
 
     /// `baked` is the streaming worker's pre-built shape payload for this
     /// batch (see `sim::bake`). Building shapes here is only the fallback —
     /// the trimesh BVH builds are exactly the main-thread stall the bake
     /// exists to avoid.
+    #[cfg(test)]
     pub fn add_cell(
         &mut self,
         grid: CellGrid,
         batch: &CellColliderBatch,
         baked: Option<&BakedCellColliders>,
+    ) {
+        self.add_cell_skipping(grid, batch, baked, &HashSet::new());
+    }
+
+    /// [`add_cell`](Self::add_cell) for a cell with edits: placements whose reference is in
+    /// `skip` (picked up earlier) are not built at all, so none of them ever exists as a body,
+    /// a collider or a shape-cache count.
+    pub fn add_cell_skipping(
+        &mut self,
+        grid: CellGrid,
+        batch: &CellColliderBatch,
+        baked: Option<&BakedCellColliders>,
+        skip: &HashSet<EntityId>,
     ) {
         if self.cell_colliders.contains_key(&grid) {
             // Shouldn't happen (the streamer removes before re-adding), but
@@ -685,50 +993,67 @@ impl PhysicsContext {
         }
 
         let mut handles = Vec::new();
-        let mut keys = Vec::new();
 
         match &batch.terrain {
-            TerrainCollision::Present(terrain) => {
-                let shape = match baked.and_then(|b| b.terrain.clone()) {
-                    Some(shape) => Ok(shape),
-                    None => build_terrain_shape(terrain),
-                };
-                match shape {
-                    Ok(shape) => {
-                        let collider = ColliderBuilder::new(shape).user_data(pack_grid(grid));
-                        let handle = self.world.insert_collider(collider, None);
-                        self.terrain_colliders.insert(handle);
-                        handles.push(handle);
-                        self.ground_ready.insert(grid);
-                    }
-                    Err(e) => {
-                        tracing::warn!("collision: terrain trimesh failed for cell {grid:?}: {e}");
-                    }
+            TerrainCollision::Present(terrain) => match self.terrain.set_cell(grid, terrain) {
+                Ok(()) => {
+                    self.ground_ready.insert(grid);
+                    self.dirty = true;
                 }
-            }
+                Err(e) => {
+                    tracing::warn!("collision: terrain of cell {grid:?} is unusable: {e}");
+                }
+            },
             TerrainCollision::Absent => {
                 self.ground_ready.insert(grid);
             }
             TerrainCollision::Failed => {}
         }
 
+        let (object_handles, keys) = self.insert_object_groups(grid, batch, baked, skip, false);
+        handles.extend(object_handles);
+
+        if !handles.is_empty() {
+            self.dirty = true;
+        }
+        let dyn_count = self.cell_dyn.get(&grid).map_or(0, std::vec::Vec::len);
+        tracing::debug!(
+            "sim: add_cell {grid:?} colliders={} dynamic={} world_total={} bodies={}",
+            handles.len(),
+            dyn_count,
+            self.world.colliders.len(),
+            self.world.bodies.len()
+        );
+        self.cell_colliders.insert(grid, handles);
+        self.cell_cache_keys.insert(grid, keys);
+    }
+
+    /// The object half of a registration: the static colliders it made and the shape-cache keys
+    /// it took a count on (one per placement). `ever_active` is what its new bodies start with.
+    fn insert_object_groups(
+        &mut self,
+        grid: CellGrid,
+        batch: &CellColliderBatch,
+        baked: Option<&BakedCellColliders>,
+        skip: &HashSet<EntityId>,
+        ever_active: bool,
+    ) -> (Vec<ColliderHandle>, Vec<ShapeKey>) {
+        let mut handles = Vec::new();
+        let mut keys = Vec::new();
         // (path, scale) -> pre-baked shapes, consulted on shape-cache misses.
-        let baked_lookup: HashMap<(&str, u32), &Arc<Vec<CachedShape>>> = baked
-            .map(|b| {
+        let baked_lookup: HashMap<(&str, u32), &Arc<Vec<CachedShape>>> =
+            baked.map_or_default(|b| {
                 b.objects
                     .iter()
                     .map(|g| ((g.path.as_str(), g.scale_bits), &g.shapes))
                     .collect()
-            })
-            .unwrap_or_default();
-        let ragdoll_lookup: HashMap<(&str, u32), &RagdollBake> = baked
-            .map(|b| {
-                b.ragdolls
-                    .iter()
-                    .map(|g| ((g.path.as_str(), g.scale_bits), &g.outcome))
-                    .collect()
-            })
-            .unwrap_or_default();
+            });
+        let ragdoll_lookup: HashMap<(&str, u32), &RagdollBake> = baked.map_or_default(|b| {
+            b.ragdolls
+                .iter()
+                .map(|g| ((g.path.as_str(), g.scale_bits), &g.outcome))
+                .collect()
+        });
 
         let compound_dynamic = compound_dynamic_entities(batch);
         let dynamic_groups_first = batch
@@ -750,6 +1075,13 @@ impl PhysicsContext {
                             )
                         },
                     );
+                    continue;
+                }
+                if placement
+                    .ref_key
+                    .as_deref()
+                    .is_some_and(|ref_key| skip.contains(&refr_entity_id(ref_key)))
+                {
                     continue;
                 }
                 let ref_bits = self.pack_ref_key(placement.ref_key.as_deref());
@@ -805,7 +1137,8 @@ impl PhysicsContext {
                 // when that rejects the placement it stays static.
                 let joins_compound = part_pose.is_some()
                     && entity.is_some_and(|entity| compound_dynamic.contains_key(&entity));
-                let body_entity = ((group.dynamic || joins_compound) && !ragdoll_capable)
+                let body_entity = ((group.dynamic || group.pinned || joins_compound)
+                    && !ragdoll_capable)
                     .then_some(entity)
                     .flatten()
                     .filter(|_| has_shapes);
@@ -822,9 +1155,8 @@ impl PhysicsContext {
                     let density = density_for_mass(&entry.shapes, group.mass);
                     for cached in entry.shapes.iter() {
                         let path_slot = slots.slot(&mut self.paths, cached.material);
-                        let cb = ColliderBuilder::new(cached.shape.clone())
+                        let cb = solid_collider(&cached.shape, density)
                             .position(collider_pose(cached))
-                            .density(density)
                             .user_data(pack_grid(grid) | pack_path(path_slot) | ref_bits);
                         self.world.insert_collider(cb, Some(body_handle));
                     }
@@ -848,9 +1180,8 @@ impl PhysicsContext {
                     let density = density_for_mass(&entry.shapes, group.mass);
                     for cached in entry.shapes.iter() {
                         let path_slot = slots.slot(&mut self.paths, cached.material);
-                        let cb = ColliderBuilder::new(cached.shape.clone())
+                        let cb = solid_collider(&cached.shape, density)
                             .position(collider_pose(cached))
-                            .density(density)
                             .user_data(pack_grid(grid) | pack_path(path_slot) | ref_bits);
                         self.world.insert_collider(cb, Some(body_handle));
                     }
@@ -862,10 +1193,11 @@ impl PhysicsContext {
                             prev_pose: refr_pose,
                             cur_pose: refr_pose,
                             active: false,
-                            ever_active: false,
+                            ever_active,
                             water_props,
                             water: WaterBodyState::default(),
                             compound: part_pose.is_some(),
+                            pinned: group.pinned,
                         },
                     );
                     self.cell_dyn.entry(grid).or_default().push(entity);
@@ -952,20 +1284,31 @@ impl PhysicsContext {
                 }
             }
         }
+        (handles, keys)
+    }
 
+    /// Registers more objects in the already registered cell `grid` (a runtime-added item):
+    /// placements whose reference is in `skip` are not built, terrain in `batch` is ignored.
+    /// The new bodies have been simulated before and the dynamic radius is reconciled at once, so
+    /// a body inside it is `Dynamic` and awake when this returns.
+    pub fn add_objects(
+        &mut self,
+        grid: CellGrid,
+        batch: &CellColliderBatch,
+        baked: Option<&BakedCellColliders>,
+        skip: &HashSet<EntityId>,
+    ) -> Result<(), AddObjectsError> {
+        if !self.cell_colliders.contains_key(&grid) {
+            return Err(AddObjectsError::CellNotRegistered(grid));
+        }
+        let (handles, keys) = self.insert_object_groups(grid, batch, baked, skip, true);
         if !handles.is_empty() {
             self.dirty = true;
         }
-        let dyn_count = self.cell_dyn.get(&grid).map_or(0, std::vec::Vec::len);
-        tracing::debug!(
-            "sim: add_cell {grid:?} colliders={} dynamic={} world_total={} bodies={}",
-            handles.len(),
-            dyn_count,
-            self.world.colliders.len(),
-            self.world.bodies.len()
-        );
-        self.cell_colliders.insert(grid, handles);
-        self.cell_cache_keys.insert(grid, keys);
+        self.cell_colliders.entry(grid).or_default().extend(handles);
+        self.cell_cache_keys.entry(grid).or_default().extend(keys);
+        self.reconcile_dynamic_radius();
+        Ok(())
     }
 
     /// Parentless (static) colliders have no body for rapier to wake on
@@ -993,16 +1336,24 @@ impl PhysicsContext {
     }
 
     pub fn remove_cell(&mut self, grid: CellGrid) {
-        let mut removed_bounds: Option<Aabb> = None;
+        let terrain_bounds = self.terrain.remove_cell(grid);
+        if terrain_bounds.is_some() {
+            self.dirty = true;
+        }
+        let mut removed_bounds = terrain_bounds;
         if let Some(handles) = self.cell_colliders.remove(&grid) {
             if !handles.is_empty() {
                 self.dirty = true;
             }
             tracing::debug!("sim: remove_cell {grid:?} colliders={}", handles.len());
-            removed_bounds = handles
+            let object_bounds = handles
                 .iter()
                 .filter_map(|handle| self.world.colliders.get(*handle))
                 .map(rapier3d::geometry::Collider::compute_aabb)
+                .reduce(|merged, bounds| merged.merged(&bounds));
+            removed_bounds = removed_bounds
+                .into_iter()
+                .chain(object_bounds)
                 .reduce(|merged, bounds| merged.merged(&bounds));
             for h in handles {
                 self.terrain_colliders.remove(&h);
@@ -1043,6 +1394,62 @@ impl PhysicsContext {
                 }
             }
         }
+    }
+
+    /// Removes the body of `entity` with its colliders and its `cell_dyn` entry, letting go of it
+    /// first when it is carried; bodies resting on it wake on the next step, when the narrow phase
+    /// sees the contacts of the removed colliders end. Shape-cache counts stay with the cell.
+    /// The owning cell, or `None` when the entity has no body (a static fallback collider, a
+    /// duplicate, a quarantined or never spawned reference): that is not an error.
+    pub fn remove_ref(&mut self, entity: EntityId) -> Option<CellGrid> {
+        let body = self.dyn_bodies.get(&entity)?;
+        let (grid, handle) = (body.grid, body.handle);
+        self.release_if_carried(&[entity], ReleaseReason::PickedUp);
+        self.dyn_bodies.remove(&entity);
+        if let Some(entities) = self.cell_dyn.get_mut(&grid) {
+            entities.retain(|owned| *owned != entity);
+            if entities.is_empty() {
+                self.cell_dyn.remove(&grid);
+            }
+        }
+        if self.world.remove_body(handle).is_none() {
+            tracing::warn!("physics: the body of {entity:?} was already gone from the world");
+        }
+        self.dirty = true;
+        Some(grid)
+    }
+
+    /// Takes every body and collider of the reference `ref_key` out of the registered cell
+    /// `grid` (a reference a script disabled): its moving or pinned body, the kinematic bodies of
+    /// its animated parts and its static colliders, found by the reference bits of their
+    /// `user_data`. Bodies that rested on it wake: removing a collider wakes the bodies touching
+    /// it. True when anything was removed.
+    pub fn remove_ref_colliders(&mut self, grid: CellGrid, ref_key: &str) -> bool {
+        let entity = refr_entity_id(ref_key);
+        let mut removed = self.remove_ref(entity).is_some();
+        removed |= self.kinematic.remove_entity(&mut self.world, grid, entity);
+        removed |= self.ragdolls.remove_entity(&mut self.world, grid, entity);
+        if let Some(ref_bits) = self.packed_ref_key(ref_key)
+            && let Some(handles) = self.cell_colliders.get_mut(&grid)
+        {
+            let world = &mut self.world;
+            let before = handles.len();
+            handles.retain(|&handle| {
+                let owned = world
+                    .colliders
+                    .get(handle)
+                    .is_some_and(|collider| collider.user_data & REF_BITS == ref_bits);
+                if owned {
+                    world.remove_collider(handle);
+                }
+                !owned
+            });
+            removed |= handles.len() < before;
+        }
+        if removed {
+            self.dirty = true;
+        }
+        removed
     }
 
     /// Apply a player shove to `handle` (at `point`, or through its centre of
@@ -1089,10 +1496,10 @@ impl PhysicsContext {
             return;
         };
         let changed = if teleport {
-            mirror.teleport(&mut self.world, center, capsule);
+            mirror.teleport(&mut self.world, center);
             true
         } else {
-            mirror.follow(&mut self.world, center, capsule)
+            mirror.follow(&mut self.world, center)
         };
         if !changed {
             return;
@@ -1155,19 +1562,20 @@ impl PhysicsContext {
         let carried = self.carried_entity();
         for (entity, db) in &mut self.dyn_bodies {
             let in_radius = within_radius(db.grid, self.dyn_center, r);
-            if in_radius == db.active || carried == Some(*entity) {
+            if db.pinned || in_radius == db.active || carried == Some(*entity) {
                 continue;
             }
             let Some(rb) = self.world.bodies.get_mut(db.handle) else {
                 continue;
             };
             if in_radius {
-                // Only the first activation may stay asleep (settled authored
-                // pose); a body that has been simulated before must wake so it
+                // Awake in every case: only the first activation may go back to
+                // sleep (settled authored pose), and only after its contact pass;
+                // a body that has been simulated before must stay awake so it
                 // cannot resume asleep mid-air.
-                rb.set_body_type(RigidBodyType::Dynamic, wake || db.ever_active);
+                rb.set_body_type(RigidBodyType::Dynamic, true);
                 if !wake && !db.ever_active {
-                    rb.sleep();
+                    self.awaiting_contact_pass.push(db.handle);
                 }
                 db.ever_active = true;
                 // Reset interpolation to the resting pose so the body doesn't
@@ -1260,7 +1668,23 @@ impl PhysicsContext {
         self.dyn_bodies.values().filter(|db| db.active).count()
     }
 
+    /// Resident bodies that can simulate; pinned items do not count.
     pub fn dynamic_body_count(&self) -> usize {
+        self.dyn_bodies.values().filter(|db| !db.pinned).count()
+    }
+
+    /// The collider count and position of the tracked body of `entity`, `None` without one.
+    pub fn body_summary(&self, entity: EntityId) -> Option<(usize, Vec3)> {
+        let body = self
+            .world
+            .bodies
+            .get(self.dyn_bodies.get(&entity)?.handle)?;
+        Some((body.colliders().len(), body.translation()))
+    }
+
+    /// Every body tracked by entity, pinned items included.
+    #[cfg(test)]
+    pub fn tracked_body_count(&self) -> usize {
         self.dyn_bodies.len()
     }
 }
@@ -1376,10 +1800,27 @@ fn ragdoll_placement(
 
 mod audit;
 mod carried;
+mod pass_sleep_state;
+pub(super) mod pick;
+mod sight;
 
+#[cfg(test)]
+mod authored_pose_tests;
+#[cfg(test)]
+mod rapier_sleep_contract_tests;
+#[cfg(test)]
+mod rifle_settle_tests;
 #[cfg(test)]
 pub(super) mod test_support;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod water_tests;
+
+/// A form key ("001ED5:Fallout4.esm") as its 24-bit form id and its plugin; `None` outside that
+/// scheme.
+fn split_ref_key(ref_key: &str) -> Option<(u32, &str)> {
+    let (hex, plugin) = ref_key.split_once(':')?;
+    let form_id = u32::from_str_radix(hex, 16).ok()?;
+    (form_id <= 0xFF_FFFF).then_some((form_id, plugin))
+}

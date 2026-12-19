@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 
 use super::rig::{CreatureRig, PackLoadError};
 use crate::anim::{
@@ -55,6 +55,42 @@ pub enum CharacterKind {
     Creature,
     /// A static prop's own skin, posed from outside (ragdoll) rather than by clips.
     Prop,
+    /// The player's own first-person body, posed from outside; it casts no shadow.
+    FirstPerson,
+}
+
+impl CharacterKind {
+    pub fn casts_shadow(self) -> bool {
+        !matches!(self, Self::FirstPerson)
+    }
+
+    pub fn layer(self) -> RenderLayer {
+        match self {
+            Self::Creature | Self::Prop => RenderLayer::World,
+            Self::FirstPerson => RenderLayer::Viewmodel,
+        }
+    }
+}
+
+/// Which depth range a character is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderLayer {
+    /// The world pass, depth-tested against the world.
+    World,
+    /// After the world with a depth buffer of its own, so it never clips into
+    /// nearby geometry (a viewmodel).
+    Viewmodel,
+}
+
+impl RenderLayer {
+    /// `transform` of a character of this layer as a world transform. The viewmodel's is relative
+    /// to the view's eye, `viewmodel_origin` in the world (see `viewmodel_view`).
+    pub fn world_transform(self, transform: &Mat4, viewmodel_origin: Vec3) -> Mat4 {
+        match self {
+            Self::World => *transform,
+            Self::Viewmodel => Mat4::from_translation(viewmodel_origin) * *transform,
+        }
+    }
 }
 
 pub struct CharacterInstance {
@@ -303,5 +339,44 @@ impl CharacterInstance {
 
     pub fn write_palette(&self, out: &mut Vec<Mat4>) {
         self.rig.write_palette(&self.model_pose, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_first_person_body_casts_no_shadow() {
+        assert!(CharacterKind::Creature.casts_shadow());
+        assert!(CharacterKind::Prop.casts_shadow());
+        assert!(!CharacterKind::FirstPerson.casts_shadow());
+    }
+
+    #[test]
+    fn only_the_first_person_body_is_a_viewmodel() {
+        assert_eq!(CharacterKind::Creature.layer(), RenderLayer::World);
+        assert_eq!(CharacterKind::Prop.layer(), RenderLayer::World);
+        assert_eq!(CharacterKind::FirstPerson.layer(), RenderLayer::Viewmodel);
+    }
+
+    #[test]
+    fn only_a_viewmodel_transform_is_moved_to_the_world_by_the_origin_it_is_relative_to() {
+        let transform = Mat4::from_rotation_translation(
+            glam::Quat::from_rotation_y(0.4),
+            Vec3::new(0.25, -0.5, 0.125),
+        );
+        let origin = Vec3::new(-8_235.0, 781.5, -8_760.0);
+        assert_eq!(
+            RenderLayer::World.world_transform(&transform, origin),
+            transform
+        );
+        let moved = RenderLayer::Viewmodel.world_transform(&transform, origin);
+        assert_eq!(
+            moved.transform_point3(Vec3::ZERO),
+            origin + transform.w_axis.truncate()
+        );
+        assert_eq!(moved.x_axis, transform.x_axis);
+        assert_eq!(moved.z_axis, transform.z_axis);
     }
 }

@@ -57,7 +57,7 @@ namespace InstallerTests.Pipeline
                 [AssetGroup.TexturesDatabase] = 1,
             }, Inputs);
             AssetVersionMarker.Write(Marker, installed);
-            var current = Current((AssetGroup.Audio, 2), (AssetGroup.Meshes, 2));
+            var current = Current((AssetGroup.Audio, 2), (AssetGroup.Meshes, 2), (AssetGroup.TexturesDatabase, 1), (AssetGroup.Interface, 1), (AssetGroup.Collision, 1), (AssetGroup.Animations, 1));
 
             var lines = ReconversionDecision.Read(Marker, current, Inputs).Describe(current);
 
@@ -72,6 +72,7 @@ namespace InstallerTests.Pipeline
                 "  collision: converted (not recorded, revision 1)",
                 "  animations: converted (revision 1, built from a group that is converted)",
                 "  textures-database: converted (revision 1, built from a group that is converted)",
+                "  scripts: converted (not recorded, revision 1)",
             ], lines);
         }
 
@@ -84,6 +85,100 @@ namespace InstallerTests.Pipeline
 
             Assert.Null(decision.Drift);
             Assert.Empty(decision.Plan.Reconverted);
+        }
+
+        [Fact]
+        public void AMatchingRecordSaysNothingAboutTheFingerprint()
+        {
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", AssetGroups.CurrentRevisions, Inputs));
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.False(decision.AdoptsFingerprint);
+            Assert.DoesNotContain(decision.Describe(AssetGroups.CurrentRevisions), line => line.Contains("fingerprint", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void ARecordWithAFingerprintOfTheOlderFormatKeepsItsGroupsAndSaysThatTheGameFilesAreAssumedUnchanged()
+        {
+            var old = new GameInputs(Inputs.Language, new string('d', 64), GameFingerprint.LastWriteTimeFormat);
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", AssetGroups.CurrentRevisions, old));
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.Null(decision.Drift);
+            Assert.True(decision.AdoptsFingerprint);
+            Assert.Empty(decision.Plan.Reconverted);
+            var lines = decision.Describe(AssetGroups.CurrentRevisions);
+            Assert.Equal("The install record's game file fingerprint is in an older format and could not be compared; the game files are assumed unchanged.", lines[0]);
+            Assert.Equal("Asset groups of the install being updated (recorded by installer 1.0.0):", lines[1]);
+            Assert.All(lines.Skip(2), line => Assert.Matches(@"^  [a-z-]+: kept \(revision \d+\)$", line));
+        }
+
+        [Fact]
+        public void ARecordWithAFingerprintOfTheOlderFormatStillConvertsEverythingWhenTheLanguageChanged()
+        {
+            var old = new GameInputs("de", new string('d', 64), GameFingerprint.LastWriteTimeFormat);
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", AssetGroups.CurrentRevisions, old));
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.Equal("the game language changed from 'de' to 'en'", decision.Drift);
+            Assert.False(decision.AdoptsFingerprint);
+            Assert.Equal(AssetGroups.All.ToHashSet(), decision.Plan.Reconverted);
+        }
+
+        [Fact]
+        public void AnOlderFingerprintCostsOnlyTheGroupsWhoseRevisionDiffersAndIsAdoptedOnce()
+        {
+            var old = new GameInputs(Inputs.Language, new string('d', 64), GameFingerprint.LastWriteTimeFormat);
+            var recorded = AssetGroups.CurrentRevisions.ToDictionary(r => r.Key, r => r.Key == AssetGroup.Collision ? r.Value - 1 : r.Value);
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", recorded, old));
+
+            var first = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+            AssetVersionMarker.Update(Marker, installed => installed!.Keeping(first.Plan.Kept) with { Version = "2.0.0", Inputs = first.Inputs });
+            var second = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.True(first.AdoptsFingerprint);
+            Assert.Equal([AssetGroup.Collision], first.Plan.Reconverted);
+            Assert.False(second.AdoptsFingerprint);
+            Assert.Null(second.Drift);
+            Assert.DoesNotContain(second.Describe(AssetGroups.CurrentRevisions), line => line.Contains("adopted", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void ARecordOfTheCurrentFormatWhoseFilesDifferStillConvertsEverything()
+        {
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", AssetGroups.CurrentRevisions, new GameInputs(Inputs.Language, new string('d', 64))));
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.Equal("the game files changed", decision.Drift);
+            Assert.False(decision.AdoptsFingerprint);
+            Assert.Equal(AssetGroups.All.ToHashSet(), decision.Plan.Reconverted);
+        }
+
+        [Fact]
+        public void ARecordWithAFingerprintOfAFormatThisInstallerDoesNotKnowIsNoRecordAndConvertsEverything()
+        {
+            File.WriteAllText(Marker, $"Asset Version 1.0.0\nGame Language en\nGame Files 3 {new string('a', 64)}\nshaders=1\n");
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.Null(decision.Installed);
+            Assert.False(decision.AdoptsFingerprint);
+            Assert.Equal(AssetGroups.All.ToHashSet(), decision.Plan.Reconverted);
+        }
+
+        [Fact]
+        public void ARecordWithoutInputsDoesNotAdoptAnything()
+        {
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", AssetGroups.CurrentRevisions));
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.False(decision.AdoptsFingerprint);
+            Assert.DoesNotContain(decision.Describe(AssetGroups.CurrentRevisions), line => line.Contains("adopted", StringComparison.Ordinal));
         }
 
         public static TheoryData<string?, string?, string> Drifts() => new()

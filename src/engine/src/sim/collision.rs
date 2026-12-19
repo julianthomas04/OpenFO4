@@ -4,10 +4,15 @@
 
 use std::sync::Arc;
 
+use anyhow::Context;
 use glam::{Quat, Vec3};
 
+use super::CELL_SIZE_WORLD;
 use super::water_materials::WaterBodyProps;
 use crate::assets::db::collision_layers::{LayerSolidity, PlayerCollisionLayers};
+use crate::assets::types::model_repose::file_of;
+use crate::assets::types::terrain::{TERRAIN_QUADS, TERRAIN_VERTS};
+use crate::bethesda_space::ENGINE_UNITS_PER_METER;
 
 /// One collision shape in a GLB's local space. Sidecar writers already
 /// applied the engine convention (Y-up, x0.1 scale, Z negated), so these
@@ -31,10 +36,13 @@ pub enum ColShape {
         radius: f32,
         height: f32,
     },
+    /// The collision surface is the hull grown by `radius` (Havok's convex radius), in the same
+    /// unit as the vertices; 0.0 = the bare hull.
     Convex {
         center: Vec3,
         rotation: Quat,
         vertices: Vec<Vec3>,
+        radius: f32,
     },
     Trimesh {
         vertices: Vec<Vec3>,
@@ -123,6 +131,10 @@ pub struct ObjectColliderGroup {
     /// Collision layer and materials of the dynamic body (manifest row element 4); `None` for a
     /// manifest written before water data existed or for a static mesh.
     pub water: Option<Arc<WaterBodyProps>>,
+    /// A static mesh whose placements with a form key become fixed, entity-tracked bodies that
+    /// never simulate (a pick-upable item), so the sim can remove one reference at a time.
+    /// Never set together with `dynamic`.
+    pub pinned: bool,
 }
 
 /// The cheap per-mesh collision metadata read at cell-assembly time: enough to
@@ -138,16 +150,62 @@ pub struct CollisionMeta {
     pub water: Option<Arc<WaterBodyProps>>,
 }
 
-/// Terrain triangle mesh in engine space, copied from the same vertices the
-/// renderer uploads so collision exactly matches the visual.
+/// Terrain samples along one cell edge.
+pub const TERRAIN_SAMPLES_PER_SIDE: usize = TERRAIN_VERTS;
+/// Terrain quads along one cell edge.
+pub const TERRAIN_QUADS_PER_SIDE: usize = TERRAIN_QUADS;
+/// Terrain samples of one cell.
+pub const TERRAIN_SAMPLE_COUNT: usize = TERRAIN_SAMPLES_PER_SIDE * TERRAIN_SAMPLES_PER_SIDE;
+/// Engine units between two neighbouring terrain samples.
+pub const TERRAIN_QUAD_UNITS: f32 = CELL_SIZE_WORLD / TERRAIN_QUADS_PER_SIDE as f32;
+
+/// The heights of one exterior cell's terrain, in engine units, copied from the vertices the
+/// renderer uploads so collision matches the visual. Sample `(sx, sy)` is at index
+/// `sx * TERRAIN_SAMPLES_PER_SIDE + sy`; `sx` runs along +X and `sy` along -Z (grid +Y), from the
+/// cell's south-west corner. Where the cell sits comes from the command that installs it.
+#[derive(Clone, Debug)]
 pub struct TerrainColliderSpec {
-    pub vertices: Vec<Vec3>,
-    pub indices: Vec<[u32; 3]>,
+    pub heights: Arc<[f32]>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TerrainSpecError {
+    #[error("terrain has {len} heights, expected {}", TERRAIN_SAMPLE_COUNT)]
+    SampleCount { len: usize },
+    #[error("terrain height {index} is {value}")]
+    NonFiniteHeight { index: usize, value: f32 },
+}
+
+impl TerrainColliderSpec {
+    /// A cell whose terrain is level at `height`.
+    #[cfg(test)]
+    pub fn flat(height: f32) -> Self {
+        Self {
+            heights: vec![height; TERRAIN_SAMPLE_COUNT].into(),
+        }
+    }
+
+    /// Whether the heights can become a collider: parry indexes and builds from them unchecked,
+    /// which aborts the process (`panic = "abort"`) on a malformed or NaN input.
+    pub fn validate(&self) -> Result<(), TerrainSpecError> {
+        if self.heights.len() != TERRAIN_SAMPLE_COUNT {
+            return Err(TerrainSpecError::SampleCount {
+                len: self.heights.len(),
+            });
+        }
+        match self.heights.iter().position(|height| !height.is_finite()) {
+            Some(index) => Err(TerrainSpecError::NonFiniteHeight {
+                index,
+                value: self.heights[index],
+            }),
+            None => Ok(()),
+        }
+    }
 }
 
 /// How a cell's ground is represented in its collision batch. `Absent` is a cell with no LAND
 /// anywhere in its worldspace chain (or an interior): its ground, if any, is its objects.
-/// `Failed` is a cell whose LAND exists but could not be turned into a mesh.
+/// `Failed` is a cell whose LAND exists but could not be turned into collision.
 #[derive(Default)]
 pub enum TerrainCollision {
     Present(TerrainColliderSpec),
@@ -164,13 +222,6 @@ impl TerrainCollision {
         match self {
             Self::Absent => Self::Failed,
             terrain => terrain,
-        }
-    }
-
-    pub fn spec(&self) -> Option<&TerrainColliderSpec> {
-        match self {
-            Self::Present(spec) => Some(spec),
-            Self::Absent | Self::Failed => None,
         }
     }
 }
@@ -190,6 +241,9 @@ pub struct SidecarData {
     pub shapes: Arc<Vec<PartShape>>,
     /// Shapes left out because their layer never touches the player.
     pub dropped_for_player: usize,
+    /// The shapes on a trigger layer the player sets off (among the dropped ones): trigger
+    /// volumes, never colliders.
+    pub triggers: Arc<Vec<PartShape>>,
 }
 
 // The `.col.json` may also carry top-level `dynamic`/`mass`; serde ignores them
@@ -212,6 +266,9 @@ pub(super) struct RawShape {
     pub(super) half_extents: Option<[f32; 3]>,
     pub(super) height: Option<f32>,
     pub(super) vertices: Option<Vec<[f32; 3]>>,
+    /// Havok convex radius of a convex shape, engine units; absent in a sidecar written before
+    /// the installer extracted it.
+    pub(super) convex_radius: Option<f32>,
     pub(super) indices: Option<Vec<[u32; 3]>>,
     /// Name of the model node owning the shape (animated models only).
     pub(super) node: Option<String>,
@@ -247,6 +304,13 @@ fn lenient_layer<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+/// The loose sidecar of a converted model: `foo.glb` -> `{asset_root}/foo.col.json`; `None` for a
+/// path that is not a `.glb`.
+pub fn sidecar_path(asset_root: &str, glb_path: &str) -> Option<String> {
+    let stem = glb_path.strip_suffix(".glb")?;
+    Some(format!("{asset_root}/{stem}.col.json"))
+}
+
 /// Read and parse a loose `.col.json` sidecar file. `None` = missing, unreadable,
 /// or unparseable (caller spawns no collider). Read lazily — only on a cold
 /// `cache/physics` miss, when the bake actually needs the geometry.
@@ -262,9 +326,10 @@ pub fn load_sidecar_file(
 /// matching how the installer's worker builds keys ("meshes\\<rel>.glb" lowercased,
 /// `/`->`\`). The runtime path starts with the `meshes\` root and may carry a `/`
 /// from a MODL string (`model_path` is lowercased in the DB but not separator-
-/// normalized), so both transforms are needed.
+/// normalized), so both transforms are needed. A reposed model (`model_repose`) has its file's
+/// metadata.
 pub fn manifest_key(mesh_path: &str) -> String {
-    mesh_path.replace('/', "\\").to_lowercase()
+    file_of(mesh_path).replace('/', "\\").to_lowercase()
 }
 
 /// Load the collision metadata manifest the installer emits next to the loose
@@ -272,30 +337,17 @@ pub fn manifest_key(mesh_path: &str) -> String {
 /// (see [`manifest_key`]) to `[is_dynamic (0|1), mass (or null)]` or `[is_dynamic, mass, ragdoll (0|1)]`. The returned
 /// map answers, per mesh, "does this have collision" (key present) and "is it
 /// dynamic + mass", with no filesystem access — so cell assembly never opens a
-/// sidecar. A missing or unparseable manifest is a whole-world collision loss, so
-/// it is logged at `error!` (not `warn!`) and yields an empty map.
-pub fn load_manifest(path: &str) -> std::collections::HashMap<String, CollisionMeta> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::error!(
-                "collision: manifest {path} unreadable: {e}; ALL object collision disabled"
-            );
-            return std::collections::HashMap::new();
-        }
-    };
-    let raw: std::collections::HashMap<String, ManifestRow> = match serde_json::from_slice(&bytes) {
-        Ok(m) => m,
-        Err(e) => {
-            tracing::error!(
-                "collision: manifest {path} unparseable: {e}; ALL object collision disabled"
-            );
-            return std::collections::HashMap::new();
-        }
-    };
-    raw.into_iter()
+/// sidecar. A missing or unparseable manifest is a whole-world collision loss.
+pub fn load_manifest(
+    path: &str,
+) -> anyhow::Result<std::collections::HashMap<String, CollisionMeta>> {
+    let bytes = std::fs::read(path).with_context(|| format!("manifest {path} unreadable"))?;
+    let raw: std::collections::HashMap<String, ManifestRow> =
+        serde_json::from_slice(&bytes).with_context(|| format!("manifest {path} unparseable"))?;
+    Ok(raw
+        .into_iter()
         .map(|(k, row)| (k, row.into_meta()))
-        .collect()
+        .collect())
 }
 
 /// One manifest row: `[dynamic, mass]`, `[dynamic, mass, ragdoll]` for meshes whose sidecar
@@ -339,7 +391,8 @@ impl ManifestRow {
 /// path, used only for diagnostics. `None` means the payload was unparseable —
 /// the caller spawns no collider. Malformed individual shapes are skipped with a
 /// warning instead of failing the whole sidecar. Shapes on a layer that never
-/// touches the player (per `layers`) are left out before baking.
+/// touches the player (per `layers`) are left out before baking; those on a trigger
+/// layer the player sets off are kept apart as trigger volumes.
 pub fn parse_sidecar_bytes(
     bytes: &[u8],
     label: &str,
@@ -352,10 +405,32 @@ pub fn parse_sidecar_bytes(
             return None;
         }
     };
-    let (solid, dropped_for_player) = keep_player_solid(raw.shapes, layers, label);
-    let total = solid.len();
-    let shapes: Vec<PartShape> = solid
-        .into_iter()
+    let PlayerSplit {
+        solid,
+        triggers,
+        dropped,
+    } = keep_player_solid(raw.shapes, layers, label);
+    let total = solid.len() + triggers.len();
+    let shapes = convert_part_shapes(solid);
+    let triggers = convert_part_shapes(triggers);
+    let converted = shapes.len() + triggers.len();
+    if converted < total {
+        tracing::warn!(
+            "collision: {} of {} shapes malformed in {label}",
+            total - converted,
+            total
+        );
+    }
+    Some(SidecarData {
+        shapes: Arc::new(shapes),
+        dropped_for_player: dropped,
+        triggers: Arc::new(triggers),
+    })
+}
+
+/// The well-formed ones of `raw`; a malformed shape is left out.
+fn convert_part_shapes(raw: Vec<RawShape>) -> Vec<PartShape> {
+    raw.into_iter()
         .filter_map(|raw| {
             let node = raw.node.clone();
             let material = raw.material.unwrap_or(0);
@@ -366,30 +441,28 @@ pub fn parse_sidecar_bytes(
                 material,
             })
         })
-        .collect();
-    if shapes.len() < total {
-        tracing::warn!(
-            "collision: {} of {} shapes malformed in {label}",
-            total - shapes.len(),
-            total
-        );
-    }
-    Some(SidecarData {
-        shapes: Arc::new(shapes),
-        dropped_for_player,
-    })
+        .collect()
 }
 
-/// The shapes that can touch the player, and how many were left out.
+/// A sidecar's shapes by what they are to the player.
+struct PlayerSplit {
+    /// Shapes that can touch the player.
+    solid: Vec<RawShape>,
+    /// Left out of `solid`: shapes on a trigger layer the player sets off.
+    triggers: Vec<RawShape>,
+    /// How many shapes were left out of `solid`, `triggers` among them.
+    dropped: usize,
+}
+
+/// The shapes that can touch the player, apart from the trigger shapes the player sets off.
 fn keep_player_solid(
     shapes: Vec<RawShape>,
     layers: &PlayerCollisionLayers,
     label: &str,
-) -> (Vec<RawShape>, usize) {
+) -> PlayerSplit {
     let total = shapes.len();
-    let kept: Vec<RawShape> = shapes
-        .into_iter()
-        .filter(|shape| {
+    let (kept, left_out): (Vec<RawShape>, Vec<RawShape>) =
+        shapes.into_iter().partition(|shape| {
             let layer = match shape.layer {
                 ShapeLayer::Absent => None,
                 ShapeLayer::Valid(layer) => Some(layer),
@@ -414,10 +487,43 @@ fn keep_player_solid(
                     true
                 }
             }
+        });
+    let dropped = total - kept.len();
+    let triggers = left_out
+        .into_iter()
+        .filter(|shape| match shape.layer {
+            ShapeLayer::Valid(layer) => layers.is_player_trigger(Some(layer)),
+            ShapeLayer::Absent | ShapeLayer::Unreadable => false,
         })
         .collect();
-    let dropped = total - kept.len();
-    (kept, dropped)
+    PlayerSplit {
+        solid: kept,
+        triggers,
+        dropped,
+    }
+}
+
+/// The installer's bound on a convex radius, in Havok metres (the largest radius in the game
+/// data is 0.70).
+const INSTALLER_MAX_CONVEX_RADIUS_METERS: f32 = 1.0;
+/// The largest convex radius a sidecar may carry, in engine units. A larger value is corruption.
+const MAX_CONVEX_RADIUS: f32 = INSTALLER_MAX_CONVEX_RADIUS_METERS * ENGINE_UNITS_PER_METER;
+const CONVEX_RADIUS_MISSING: &str = "collision-convex-radius-missing";
+
+/// The radius of a convex shape: a stored finite value in `0..=MAX_CONVEX_RADIUS` is used; a sidecar without
+/// the key predates the radius extraction and gets 0 (one warning per run); anything else makes
+/// the shape malformed (`None`).
+fn resolve_convex_radius(stored: Option<f32>) -> Option<f32> {
+    match stored {
+        None => {
+            crate::utils::warn_once(CONVEX_RADIUS_MISSING, || {
+                "collision: a sidecar has convex shapes without \"convex_radius\" (written before the installer extracted it); their collision is the bare hull until `collision-only` regenerates the sidecars".to_owned()
+            });
+            Some(0.0)
+        }
+        Some(radius) if (0.0..=MAX_CONVEX_RADIUS).contains(&radius) => Some(radius),
+        Some(_) => None,
+    }
 }
 
 pub(super) fn convert_shape(s: RawShape) -> Option<ColShape> {
@@ -451,6 +557,7 @@ pub(super) fn convert_shape(s: RawShape) -> Option<ColShape> {
                 center,
                 rotation,
                 vertices: vertices.into_iter().map(Vec3::from).collect(),
+                radius: resolve_convex_radius(s.convex_radius)?,
             })
         }
         "trimesh" => {
@@ -519,12 +626,7 @@ mod tests {
 
     #[test]
     fn a_cell_that_lost_its_objects_keeps_terrain_but_a_landless_one_has_no_ground() {
-        let terrain = || {
-            TerrainCollision::Present(TerrainColliderSpec {
-                vertices: Vec::new(),
-                indices: Vec::new(),
-            })
-        };
+        let terrain = || TerrainCollision::Present(TerrainColliderSpec::flat(0.0));
         assert!(matches!(
             terrain().without_objects(),
             TerrainCollision::Present(_)
@@ -537,6 +639,45 @@ mod tests {
             TerrainCollision::Failed.without_objects(),
             TerrainCollision::Failed
         ));
+    }
+
+    #[test]
+    fn a_flat_terrain_spec_covers_a_whole_cell_and_is_valid() {
+        let spec = TerrainColliderSpec::flat(3.5);
+        assert_eq!(spec.heights.len(), TERRAIN_SAMPLE_COUNT);
+        assert!(spec.heights.iter().all(|&height| height == 3.5));
+        assert!(spec.validate().is_ok());
+    }
+
+    #[test]
+    fn a_terrain_spec_with_the_wrong_sample_count_is_rejected() {
+        for len in [0, TERRAIN_SAMPLE_COUNT - 1, TERRAIN_SAMPLE_COUNT + 1] {
+            let spec = TerrainColliderSpec {
+                heights: vec![0.0; len].into(),
+            };
+            assert!(
+                matches!(spec.validate(), Err(TerrainSpecError::SampleCount { len: found }) if found == len),
+                "len {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_terrain_spec_with_a_non_finite_height_is_rejected_with_its_index() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut heights = vec![0.0; TERRAIN_SAMPLE_COUNT];
+            heights[17] = bad;
+            let spec = TerrainColliderSpec {
+                heights: heights.into(),
+            };
+            assert!(
+                matches!(
+                    spec.validate(),
+                    Err(TerrainSpecError::NonFiniteHeight { index: 17, .. })
+                ),
+                "{bad}"
+            );
+        }
     }
 
     fn convert(shape: Value) -> Option<ColShape> {
@@ -596,12 +737,114 @@ mod tests {
 
     #[test]
     fn convex_needs_at_least_four_points() {
-        let three = json!({ "type": "convex", "vertices": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] });
+        let three = json!({
+            "type": "convex",
+            "vertices": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            "convex_radius": 0.0,
+        });
         assert!(convert(three).is_none());
-        let four = json!({ "type": "convex", "vertices": tetrahedron() });
+        let four = json!({ "type": "convex", "vertices": tetrahedron(), "convex_radius": 0.0 });
         assert!(
             matches!(convert(four), Some(ColShape::Convex { vertices, .. }) if vertices.len() == 4)
         );
+    }
+
+    fn convex_radius_of(shape: Value) -> Option<f32> {
+        match convert(shape)? {
+            ColShape::Convex { radius, .. } => Some(radius),
+            other => panic!("not a convex shape: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_convex_shape_carries_the_stored_radius() {
+        let shape = json!({ "type": "convex", "vertices": tetrahedron(), "convex_radius": 0.07 });
+        assert_eq!(convex_radius_of(shape), Some(0.07));
+    }
+
+    #[test]
+    fn a_stored_radius_of_zero_is_a_bare_hull() {
+        let shape = json!({ "type": "convex", "vertices": tetrahedron(), "convex_radius": 0.0 });
+        assert_eq!(convex_radius_of(shape), Some(0.0));
+    }
+
+    #[test]
+    fn a_convex_shape_without_the_key_keeps_its_hull_with_radius_zero_and_warns_once() {
+        crate::utils::forget_once(CONVEX_RADIUS_MISSING);
+        let log = crate::audio::test_support::SharedBuffer::default();
+        let guard = log.capture("warn");
+        let shape = || json!({ "type": "convex", "vertices": tetrahedron() });
+        let radii = [convex_radius_of(shape()), convex_radius_of(shape())];
+        drop(guard);
+        assert_eq!(radii, [Some(0.0), Some(0.0)]);
+        let warnings = log.drain();
+        assert_eq!(warnings.lines().count(), 1, "{warnings}");
+    }
+
+    #[test]
+    fn a_stored_radius_does_not_warn() {
+        crate::utils::forget_once(CONVEX_RADIUS_MISSING);
+        let log = crate::audio::test_support::SharedBuffer::default();
+        let guard = log.capture("warn");
+        let shape = json!({ "type": "convex", "vertices": tetrahedron(), "convex_radius": 0.0 });
+        convex_radius_of(shape);
+        drop(guard);
+        assert_eq!(log.drain(), "");
+    }
+
+    #[test]
+    fn a_negative_radius_makes_the_convex_shape_malformed() {
+        let negative =
+            json!({ "type": "convex", "vertices": tetrahedron(), "convex_radius": -0.01 });
+        assert_eq!(convex_radius_of(negative), None);
+    }
+
+    #[test]
+    fn a_non_finite_radius_is_malformed() {
+        let just_above_the_bound = MAX_CONVEX_RADIUS.next_up();
+        for radius in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -f32::MIN_POSITIVE,
+            just_above_the_bound,
+            1.0e6,
+        ] {
+            assert_eq!(resolve_convex_radius(Some(radius)), None, "{radius}");
+        }
+        assert_eq!(resolve_convex_radius(Some(0.0)), Some(0.0));
+        assert_eq!(
+            resolve_convex_radius(Some(MAX_CONVEX_RADIUS)),
+            Some(MAX_CONVEX_RADIUS)
+        );
+    }
+
+    #[test]
+    fn the_radius_bound_is_the_installers_one_havok_metre_in_engine_units() {
+        let radius_of = |radius: f32| {
+            convex_radius_of(
+                json!({ "type": "convex", "vertices": tetrahedron(), "convex_radius": radius }),
+            )
+        };
+        assert_eq!(radius_of(6.99), Some(6.99));
+        assert_eq!(radius_of(7.01), None);
+    }
+
+    #[test]
+    fn a_sidecar_drops_only_the_convex_shape_with_a_malformed_radius() {
+        let sidecar = json!({
+            "shapes": [
+                { "type": "convex", "vertices": tetrahedron(), "convex_radius": 0.07, "node": "good" },
+                { "type": "convex", "vertices": tetrahedron(), "convex_radius": -1.0, "node": "bad" },
+                { "type": "convex", "vertices": tetrahedron(), "convex_radius": 7.5, "node": "too big" },
+                { "type": "convex", "vertices": tetrahedron(), "convex_radius": 0.0, "node": "bare" },
+            ],
+        });
+        let parsed =
+            parse_sidecar_bytes(&serde_json::to_vec(&sidecar).unwrap(), "test", &all_solid())
+                .unwrap();
+        let nodes: Vec<_> = parsed.shapes.iter().map(|s| s.node.as_deref()).collect();
+        assert_eq!(nodes, [Some("good"), Some("bare")]);
     }
 
     #[test]
@@ -657,6 +900,44 @@ mod tests {
         let nodes: Vec<_> = parsed.shapes.iter().map(|s| s.node.as_deref()).collect();
         assert_eq!(nodes, [Some("wall"), Some("unknown row"), Some("no layer")]);
         assert_eq!(parsed.dropped_for_player, 2);
+    }
+
+    #[test]
+    fn a_shape_on_a_trigger_layer_the_player_sets_off_is_a_trigger_and_no_collider() {
+        let sidecar = json!({
+            "shapes": [
+                { "type": "sphere", "radius": 1.0, "layer": 1, "node": "peg" },
+                { "type": "sphere", "radius": 1.0, "layer": 12, "node": "wire" },
+                { "type": "sphere", "layer": 12, "node": "malformed wire" },
+                { "type": "sphere", "radius": 1.0, "layer": 15, "node": "noncollidable" },
+            ],
+        });
+
+        let parsed = parse_sidecar_bytes(
+            &serde_json::to_vec(&sidecar).unwrap(),
+            "test",
+            &sample_layers(),
+        )
+        .unwrap();
+
+        let nodes = |shapes: &[PartShape]| -> Vec<String> {
+            shapes.iter().filter_map(|s| s.node.clone()).collect()
+        };
+        assert_eq!(nodes(&parsed.shapes), ["peg"]);
+        assert_eq!(nodes(&parsed.triggers), ["wire"]);
+        assert_eq!(parsed.dropped_for_player, 3);
+    }
+
+    #[test]
+    fn without_layer_knowledge_no_shape_is_a_trigger() {
+        let sidecar = json!({ "shapes": [{ "type": "sphere", "radius": 1.0, "layer": 12 }] });
+
+        let parsed =
+            parse_sidecar_bytes(&serde_json::to_vec(&sidecar).unwrap(), "test", &all_solid())
+                .unwrap();
+
+        assert_eq!(parsed.shapes.len(), 1);
+        assert!(parsed.triggers.is_empty());
     }
 
     #[test]
@@ -784,6 +1065,21 @@ mod tests {
     }
 
     #[test]
+    fn a_reposed_model_has_the_manifest_key_of_its_file() {
+        let reposed = crate::assets::types::model_repose::variant_path(
+            "meshes/Weapons/Gun.glb",
+            &[crate::assets::types::model_repose::NodeRepose {
+                node: "CSight".to_owned(),
+                delta: glam::Mat4::from_translation(Vec3::X),
+            }],
+        );
+        assert_eq!(
+            manifest_key(&reposed),
+            manifest_key("meshes/Weapons/Gun.glb")
+        );
+    }
+
+    #[test]
     fn manifest_key_lowercases_and_uses_backslashes() {
         assert_eq!(
             manifest_key("meshes/Architecture/Walls/Wall01.glb"),
@@ -805,7 +1101,7 @@ mod tests {
         let (_dir, path) = manifest_file(
             r#"{"meshes\\wall.glb":[0,null],"meshes\\bottle.glb":[1,0.5],"meshes\\skeleton.glb":[1,10.0,1],"meshes\\chain.glb":[1,2.0,0]}"#,
         );
-        let manifest = load_manifest(&path);
+        let manifest = load_manifest(&path).unwrap();
         assert_eq!(manifest.len(), 4);
         let wall = &manifest["meshes\\wall.glb"];
         assert!(!wall.dynamic && wall.mass.is_none() && !wall.ragdoll && wall.water.is_none());
@@ -820,7 +1116,7 @@ mod tests {
         let (_dir, path) = manifest_file(
             r#"{"meshes\\crate.glb":[1,3.5,0,{"layer":4,"part":0,"materials":[[2086,1],[7,2]]}],"meshes\\doll.glb":[1,2.0,1,{"layer":10,"part":0,"materials":[[7,1]]}]}"#,
         );
-        let manifest = load_manifest(&path);
+        let manifest = load_manifest(&path).unwrap();
         let crate_meta = &manifest["meshes\\crate.glb"];
         let water = crate_meta.water.as_ref().unwrap();
         assert_eq!((water.layer, water.part), (4, 0));
@@ -833,21 +1129,21 @@ mod tests {
     #[test]
     fn a_water_object_that_is_not_a_body_description_fails_the_whole_manifest() {
         let (_dir, path) = manifest_file(r#"{"a":[1,2.0,0,{"layer":"x"}]}"#);
-        assert!(load_manifest(&path).is_empty());
+        assert!(load_manifest(&path).is_err());
     }
 
     #[test]
-    fn an_unparseable_or_missing_manifest_disables_all_collision() {
+    fn an_unparseable_or_missing_manifest_is_an_error() {
         let (dir, truncated) = manifest_file(r#"{"meshes\\wall.glb":[0,nu"#);
-        assert!(load_manifest(&truncated).is_empty());
+        assert!(load_manifest(&truncated).is_err());
         let missing = dir.path().join("absent.json");
-        assert!(load_manifest(missing.to_str().unwrap()).is_empty());
+        assert!(load_manifest(missing.to_str().unwrap()).is_err());
     }
 
     #[test]
     fn a_row_of_the_wrong_arity_fails_the_whole_manifest() {
         let (_dir, path) = manifest_file(r#"{"a":[1,2.0],"b":[1]}"#);
-        assert!(load_manifest(&path).is_empty());
+        assert!(load_manifest(&path).is_err());
     }
 
     proptest::proptest! {
