@@ -326,11 +326,15 @@ impl Machine {
         true
     }
 
-    /// Ends a stack that is not running: it leaves every queue and gives up its lock.
+    /// Ends a stack that is not running: it leaves every queue and gives up its lock, and a host
+    /// latent call it waited on is reported as ended.
     pub fn kill(&mut self, id: StackId) {
         let Some(stack) = self.stacks.remove(&id) else {
             return;
         };
+        if let StackState::WaitingForHost(token) = stack.state {
+            self.ended_latents.push(token);
+        }
         if let StackState::WaitingForLock(instance) = stack.state
             && let Some(instance) = self.world.instances.get_mut(instance)
         {
@@ -890,6 +894,96 @@ mod tests {
             harness.vm.complete_latent(LatentToken(0), Value::Int(5)),
             Err(UnknownLatent(LatentToken(0)))
         );
+    }
+
+    fn latent_script() -> crate::papyrus::test_pex::ObjectBuilder {
+        script("Latent").function(func("Fetch").native().global().returns("Int"))
+    }
+
+    #[test]
+    fn detaching_a_stack_that_waits_on_a_host_latent_reports_the_latent_ended_once() {
+        let user = script("T").function(func("OnActivate").local("got", "Int").global_call(
+            "Latent",
+            "Fetch",
+            "got",
+            vec![],
+        ));
+        let mut harness = Harness::with_natives(
+            Scripts::with_base_types().add(latent_script()).add(user),
+            LATENT,
+        );
+        harness.attach(REF, "T");
+        harness.post("OnActivate", REF, &[]);
+        harness.run();
+        assert_eq!(harness.vm.take_ended_latents(), [], "it still waits");
+
+        harness.vm.detach(&identity(REF));
+
+        assert_eq!(harness.vm.take_ended_latents(), [LatentToken(0)]);
+        assert_eq!(harness.vm.take_ended_latents(), []);
+        assert_eq!(
+            harness.vm.complete_latent(LatentToken(0), Value::Int(5)),
+            Err(UnknownLatent(LatentToken(0)))
+        );
+    }
+
+    #[test]
+    fn detaching_the_object_of_a_callee_that_waits_on_a_host_latent_reports_the_latent_ended() {
+        let callee = script("Y").parent("ObjectReference").function(
+            func("Slow")
+                .local("got", "Int")
+                .global_call("Latent", "Fetch", "got", vec![]),
+        );
+        let caller = script("X")
+            .parent("ObjectReference")
+            .variable("::Other_var", "Y", none())
+            .auto_property("Other", "Y", "::Other_var")
+            .function(func("OnActivate").method("Slow", id("::Other_var"), "::nonevar", vec![]));
+        let mut harness = Harness::with_natives(
+            Scripts::with_base_types()
+                .add(latent_script())
+                .add(callee)
+                .add(caller),
+            LATENT,
+        );
+        harness.attach("y", "Y");
+        let other = parse_properties(
+            r#"[{"name": "Other", "type": "object", "value": {"form_key": "y", "alias": -1}}]"#,
+        )
+        .unwrap();
+        harness.attach_with("x", "X", &other);
+        harness.post("OnActivate", "x", &[]);
+        harness.run();
+
+        harness.vm.detach(&identity("y"));
+
+        assert_eq!(harness.vm.take_ended_latents(), [LatentToken(0)]);
+        assert_eq!(harness.vm.stats().stacks_alive, 0);
+    }
+
+    #[test]
+    fn a_stack_the_host_completed_before_its_object_was_detached_reports_nothing() {
+        let user = script("T").function(func("OnActivate").local("got", "Int").global_call(
+            "Latent",
+            "Fetch",
+            "got",
+            vec![],
+        ));
+        let mut harness = Harness::with_natives(
+            Scripts::with_base_types().add(latent_script()).add(user),
+            LATENT,
+        );
+        harness.attach(REF, "T");
+        harness.post("OnActivate", REF, &[]);
+        harness.run();
+        harness
+            .vm
+            .complete_latent(LatentToken(0), Value::Int(5))
+            .unwrap();
+
+        harness.vm.detach(&identity(REF));
+
+        assert_eq!(harness.vm.take_ended_latents(), []);
     }
 
     #[test]

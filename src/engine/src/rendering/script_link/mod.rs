@@ -826,16 +826,26 @@ impl ScriptLink {
         let late_changes = self.world.propagate_waiting();
         self.enable_changes(late_changes, &mut actions);
         actions.extend(self.apply(effects));
+        self.forget_ended_waits(vm);
         actions
     }
 
-    /// Resumes the scripts whose `PlayAnimationAndWait` ended since the last frame.
+    /// Resumes the scripts whose `PlayAnimationAndWait` ended since the last frame. A wait whose
+    /// script stack ended is forgotten first, so a completion that finds no stack is a bug.
     fn resume_animation_waits(&mut self, vm: &mut ScriptVm, dt: f32) {
+        self.forget_ended_waits(vm);
         self.animation_waits.advance(dt);
         for (token, event_came) in self.animation_waits.take_completed() {
             if let Err(error) = vm.complete_latent(token, Value::Bool(event_came)) {
-                tracing::warn!(target: LOG_TARGET, "{error}");
+                tracing::error!(target: LOG_TARGET, "{error}");
             }
+        }
+    }
+
+    /// Forgets the animation waits whose script stack the machine ended.
+    fn forget_ended_waits(&mut self, vm: &mut ScriptVm) {
+        for token in vm.take_ended_latents() {
+            self.animation_waits.abandon(token);
         }
     }
 

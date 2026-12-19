@@ -4878,6 +4878,57 @@ mod quest_events {
                 ))
         }
 
+        /// A quest script whose `OnQuestInit` waits for the `Stage2` animation of the reference `W`.
+        fn animation_waiter() -> (ObjectBuilder, Vec<QuestAttachment>) {
+            let waiter = script("AnimWaiter")
+                .parent("Quest")
+                .variable("::Target_var", "ObjectReference", none())
+                .auto_property("Target", "ObjectReference", "::Target_var")
+                .function(func("OnQuestInit").local("ok", "Bool").method(
+                    "PlayAnimationAndWait",
+                    id("::Target_var"),
+                    "ok",
+                    vec![string("Stage2"), string("TransitionComplete")],
+                ));
+            let mut attachments = quest_scripts_on("AnimWaiter");
+            attachments[0].properties = vec![object_property("Target", "W", None)];
+            (waiter, attachments)
+        }
+
+        #[test]
+        fn a_reset_that_ends_a_stack_waiting_on_an_animation_drops_its_wait_in_that_frame() {
+            let (waiter, attachments) = animation_waiter();
+            let mut link = custom(vec![waiter], attachments, quest(QUEST));
+            start_quest(&mut link);
+            let token = run(&mut link)
+                .into_iter()
+                .find_map(|action| match action {
+                    EngineAction::PlayAnimationAndWait { token, .. } => Some(token),
+                    _ => None,
+                })
+                .expect("the quest script waits on W");
+            assert!(link.animation_waits.is_waiting(token));
+
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_reset(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            let mut frames = 0;
+            loop {
+                link.tick(1.0);
+                frames += 1;
+                if link.resets.is_empty() {
+                    break;
+                }
+                assert!(frames < 20, "the reset never ran");
+            }
+
+            assert!(
+                !link.animation_waits.is_waiting(token),
+                "the wait goes in the frame its stack ends"
+            );
+        }
+
         #[test]
         fn a_reset_does_not_wait_for_ever_for_a_stack_that_waits() {
             let mut link = custom(vec![waiter()], quest_scripts_on("Waiter"), quest(QUEST));
@@ -6962,6 +7013,77 @@ mod animation_wait {
         );
 
         assert_eq!(pump(&mut objects, &mut link, 0.1, 25), [message("True")]);
+    }
+
+    /// What the link logs at error level while `body` runs, and what `body` gave.
+    fn with_errors<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+        let result = tracing::subscriber::with_default(subscriber, body);
+        (result, log.lines_at(tracing::Level::ERROR))
+    }
+
+    fn detach(link: &mut Linked, key: &str) {
+        link.vm
+            .as_mut()
+            .unwrap()
+            .detach(&crate::rendering::script_link::identity(key));
+    }
+
+    #[test]
+    fn a_wait_whose_script_was_detached_while_it_waits_goes_with_its_stack() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, playing(5.3));
+
+        detach(&mut link, WAITER);
+        let (resumed, errors) = with_errors(|| {
+            let first = run(&mut link);
+            link.animation_event(WAITER, "TransitionComplete".to_owned());
+            (first, run(&mut link))
+        });
+
+        assert_eq!(resumed, (vec![], vec![]));
+        assert_eq!(
+            errors,
+            Vec::<String>::new(),
+            "nothing completes the gone stack"
+        );
+    }
+
+    #[test]
+    fn a_wait_that_ended_but_was_not_resumed_yet_goes_with_its_detached_stack() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, WaitStart::NotPlayed("no clip".to_owned()));
+
+        detach(&mut link, WAITER);
+        let (resumed, errors) = with_errors(|| run(&mut link));
+
+        assert_eq!(resumed, []);
+        assert_eq!(errors, Vec::<String>::new());
+    }
+
+    #[test]
+    fn completing_a_wait_no_script_stack_waits_on_is_an_error() {
+        let (mut link, _, _) = waiting();
+        let orphan = LatentToken(999);
+        link.apply(vec![crate::papyrus::ScriptEffect::PlayAnimationAndWait {
+            target: crate::rendering::script_link::identity(WAITER),
+            name: "Stage2".to_owned(),
+            event: "TransitionComplete".to_owned(),
+            token: orphan,
+            caller: "Nobody.Waits".to_owned(),
+        }]);
+        link.animation_wait_started(orphan, WaitStart::NotPlayed("no clip".to_owned()));
+
+        let (_, errors) = with_errors(|| run(&mut link));
+
+        assert_eq!(
+            errors,
+            ["no script waits on the latent token LatentToken(999)"]
+        );
     }
 
     #[test]

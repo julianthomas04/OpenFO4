@@ -189,6 +189,28 @@ impl AnimationWaits {
         );
     }
 
+    /// The script stack waiting on `token` ended without its answer: the wait goes, also when it
+    /// has ended and only its resumption is pending, so that nothing completes a stack that is gone.
+    pub(super) fn abandon(&mut self, token: LatentToken) {
+        if let Some(index) = self.waiting.iter().position(|wait| wait.token == token) {
+            let wait = self.waiting.remove(index);
+            tracing::info!(
+                target: LOG_TARGET,
+                "PlayAnimationAndWait({:?}, {:?}) by {} on {}: the waiting script stack ended, the wait goes",
+                wait.clip,
+                wait.event,
+                wait.caller,
+                wait.key
+            );
+        }
+        self.completed.retain(|(completed, _)| *completed != token);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_waiting(&self, token: LatentToken) -> bool {
+        self.waiting.iter().any(|wait| wait.token == token)
+    }
+
     pub(super) fn take_completed(&mut self) -> Vec<(LatentToken, bool)> {
         std::mem::take(&mut self.completed)
     }
