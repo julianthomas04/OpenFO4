@@ -90,16 +90,19 @@ namespace InstallerTests.ShaderTranslation
             }
             """ + "\n";
 
+        /// <summary>The emitter ends every line with <c>\n</c>; a checkout with <c>core.autocrlf</c> turns the lines of the literals into <c>\r\n</c>.</summary>
+        private static string WithEmitterLineEndings(string expected) => expected.ReplaceLineEndings("\n");
+
         [Fact]
         public void Emit_ManifestBoundComputeShader_MatchesTheCapturedTranslation()
         {
-            Assert.Equal(ExpectedCompute, Emit(ComputeShader(), ComputeBindings(), name: "gold_cs").Wgsl);
+            Assert.Equal(WithEmitterLineEndings(ExpectedCompute), Emit(ComputeShader(), ComputeBindings(), name: "gold_cs").Wgsl);
         }
 
         [Fact]
         public void Emit_ManifestBoundPixelShader_MatchesTheCapturedTranslation()
         {
-            Assert.Equal(ExpectedPixel, Emit(PixelShader(), PixelBindings(), name: "gold_ps").Wgsl);
+            Assert.Equal(WithEmitterLineEndings(ExpectedPixel), Emit(PixelShader(), PixelBindings(), name: "gold_ps").Wgsl);
         }
     }
 }
