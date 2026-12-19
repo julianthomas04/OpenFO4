@@ -121,7 +121,7 @@ impl Visit {
         );
     }
 
-    fn first_ended(&self) -> &Frame {
+    fn first_ended(&self, clip_length: f32) -> &Frame {
         let index = self
             .frames
             .iter()
@@ -130,7 +130,8 @@ impl Visit {
         let ended = &self.frames[index];
         let previous = &self.frames[index - 1];
         assert_eq!(previous.phase, FurniturePhase::Playing);
-        assert!(previous.clip_time < ended.clip_time);
+        assert!(previous.clip_time < clip_length);
+        assert!((ended.clip_time - clip_length).abs() < 1e-4);
         assert!(ended.clip_time - previous.clip_time <= FIXED_DT + 1e-4);
         ended
     }
@@ -264,7 +265,9 @@ fn the_pickup_clip_plays_once_through_the_real_player_path() {
     let mut visit = Visit::new(&install, PICKUP_FURNITURE);
     visit.play_until_ended(&PIPBOY_PICKUP);
 
-    let ended = visit.first_ended().clip_time;
+    let ended = visit
+        .first_ended(install.clip(PIPBOY_PICKUP.name).unwrap().duration())
+        .clip_time;
     eprintln!("phases {:?}; the end at clip time {ended}", visit.phases());
     assert_eq!(
         visit.phases(),
@@ -413,7 +416,9 @@ fn the_console_clip_plays_once_and_ends_at_its_length() {
         visit.phases(),
         [FurniturePhase::Playing, FurniturePhase::Ended]
     );
-    let ended = visit.first_ended().clip_time;
+    let ended = visit
+        .first_ended(install.clip(VAULT_CONSOLE.name).unwrap().duration())
+        .clip_time;
     assert!(
         (ended - VAULT_CONSOLE.length_seconds).abs() <= LENGTH_PRECISION_SECONDS,
         "ended at clip time {ended}, the clip is {} s",
