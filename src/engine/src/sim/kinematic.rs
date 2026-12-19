@@ -191,8 +191,12 @@ impl KinematicBodies {
     }
 
     /// Records the motion of `body` across every physics step from now on, and nothing of the
-    /// body watched before; `None` stops watching.
+    /// body watched before; `None` stops watching. Watching the body that is watched already
+    /// changes nothing, so a caller may name its body every tick.
     pub fn watch(&mut self, body: Option<RigidBodyHandle>) {
+        if self.watched == body {
+            return;
+        }
         self.watched = body;
         self.motion = None;
     }
@@ -655,15 +659,31 @@ mod tests {
     }
 
     #[test]
+    fn watching_the_body_that_is_watched_keeps_its_recorded_motion() {
+        let (mut world, mut bodies, first, _) = world_with_two_doors();
+        bodies.watch(Some(first));
+        bodies.set_poses(&mut world, &[pose_command(DOOR, 1, Vec3::Y)]);
+        step_recording(&mut world, &mut bodies);
+
+        bodies.watch(Some(first));
+
+        assert!(bodies.take_motion(first).is_some());
+    }
+
+    #[test]
     fn a_removed_body_is_no_longer_watched() {
         let (mut world, mut bodies, first, _) = world_with_two_doors();
         bodies.watch(Some(first));
+        bodies.set_poses(&mut world, &[pose_command(DOOR, 1, Vec3::Y)]);
+        step_recording(&mut world, &mut bodies);
 
         assert!(bodies.remove_entity(&mut world, CELL, DOOR));
 
-        assert!(bodies.pose_before_step(&world).is_none());
+        assert!(
+            bodies.take_motion(first).is_none(),
+            "the motion recorded for the removed body is still there to take"
+        );
     }
-
     #[test]
     fn the_displacement_of_a_point_follows_the_translation_and_the_turn_of_the_body() {
         let point = Vec3::new(3.0, -2.0, 1.0);
