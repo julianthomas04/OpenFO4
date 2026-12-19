@@ -2535,7 +2535,14 @@ struct InstalledCells {
 }
 
 impl InstalledCells {
+    /// The data the game has once a session started: the persistent references' scripts are read too.
     fn open() -> Self {
+        let installed = Self::open_without_persistent();
+        installed.data.load_persistent(&installed.db);
+        installed
+    }
+
+    fn open_without_persistent() -> Self {
         use crate::assets::db::test_support::installed_database;
         use crate::assets::{AssetRootEnv, resolve_asset_root};
         use crate::rendering::world_streamer::ScriptData;
@@ -2645,15 +2652,19 @@ struct Walked {
 }
 
 /// Runs every queued attach and its events, outside any measured frame; returns their actions.
+/// The first tick runs before the queues are looked at: it is the one that takes the read
+/// persistent references over into the start-up queue.
 fn run_until_idle(link: &mut Linked) -> Vec<EngineAction> {
-    let mut actions = Vec::new();
+    let tick =
+        |link: &mut Linked| link.tick_with_budget(0.016, &mut InstructionBudget::new(1_000_000));
+    let mut actions = tick(link);
     for _ in 0..2_000 {
         if link.queued() == 0 {
             break;
         }
-        actions.extend(link.tick_with_budget(0.016, &mut InstructionBudget::new(1_000_000)));
+        actions.extend(tick(link));
     }
-    actions.extend(link.tick_with_budget(0.016, &mut InstructionBudget::new(1_000_000)));
+    actions.extend(tick(link));
     actions
 }
 
@@ -2903,6 +2914,12 @@ fn run_the_vault_exit_trigger() -> VaultExitRun {
     }
 }
 
+/// The persistent reference of MQ102's stage 10 fragment, `(RespecTriggerREF as
+/// vaultExitElevatorSCRIPT).DeleteMyInputLayer()`: its script keeps the layer `RespecEnableLayer`,
+/// which only its own `OnTriggerEnter` makes, so the stage 10 fragment never deletes the layer of
+/// `vaultExitCommonWealthSCRIPT`; that one is released by the sweep for layers nothing names.
+const RESPEC_TRIGGER: &str = "08C94A:Fallout4.esm";
+
 /// The outcomes of the route: the controls go off and come back, the screen fades in from black
 /// after two seconds, `CommonwealthClear` becomes the weather, and MQ102 reaches stage 10. Run with
 /// `OPENFO4_INSTALL_DIR=<install> cargo test --lib
@@ -2916,6 +2933,15 @@ fn real_install_the_vault_exit_trigger_has_its_outcomes() {
         quest,
         actions,
     } = run_the_vault_exit_trigger();
+
+    let elevator = super::identity(RESPEC_TRIGGER);
+    assert!(
+        link.vm
+            .as_ref()
+            .unwrap()
+            .handles_event(&elevator, "OnTriggerEnter"),
+        "{RESPEC_TRIGGER} has no vaultExitElevatorSCRIPT instance"
+    );
 
     let told: Vec<ControlSet> = actions
         .iter()
@@ -3385,7 +3411,7 @@ enum Attaching {
 }
 
 fn start_session(attaching: Attaching) -> SessionStart {
-    let installed = InstalledCells::open();
+    let installed = InstalledCells::open_without_persistent();
     let read_started = std::time::Instant::now();
     installed.data.load_persistent(&installed.db);
     let read = read_started.elapsed();
@@ -4943,7 +4969,7 @@ mod quest_read_ahead {
     pub(super) fn installed_quests() -> InstalledQuests {
         use crate::assets::db::test_support::installed_database_path;
         use crate::game_flow::StartMode;
-        let installed = InstalledCells::open();
+        let installed = InstalledCells::open_without_persistent();
         installed.data.read_reference_scripts_ahead();
         installed.data.read_quest_scripts_ahead(&installed.db);
         let reads = crate::rendering::startup_reads::StartupDbReads::load(
@@ -5005,7 +5031,7 @@ mod quest_read_ahead {
     fn real_install_the_start_up_read_aheads_are_timed_apart() {
         use crate::assets::script_files::InstalledScripts;
         use crate::papyrus::{Name, PexFile, ScriptSource};
-        let installed = InstalledCells::open();
+        let installed = InstalledCells::open_without_persistent();
         let timed = |label: &str, run: &dyn Fn() -> Option<(usize, usize)>| {
             let started = std::time::Instant::now();
             let counts = run();
