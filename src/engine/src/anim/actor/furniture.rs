@@ -83,7 +83,9 @@ impl FurnitureProgress {
                 Some(left) if left > 0.0 => Self::Playing,
                 Some(_) => Self::Ended,
                 None => {
-                    tracing::warn!("animation: the furniture single-play clip disappeared before ending");
+                    tracing::warn!(
+                        "animation: the furniture single-play clip disappeared before ending"
+                    );
                     Self::Failed
                 }
             },
