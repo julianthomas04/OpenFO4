@@ -243,6 +243,7 @@ namespace InstallerTests.ShaderTranslation
             Assert.Contains("textureDimensions(blob_t0, 0)", wgsl);
             Assert.Matches(@"dpdx\(tmp\d+\)", wgsl);
             Assert.Matches(@"dpdy\(tmp\d+\)", wgsl);
+            Assert.Matches(@"let tmp\d+ = \(log2\(max\(max\(dot\((tmp\d+), \1\), dot\((tmp\d+), \2\)\), 1\.0e-30\)\) \* 0\.5\);", wgsl);
             Assert.Matches(@"let tmp\d+ = vec4<f32>\(clamp\((tmp\d+), 0\.0, f32\(textureNumLevels\(blob_t0\) - 1u\)\), \1, 0\.0, 0\.0\);", wgsl);
             Assert.Matches(@"r0\.z = tmp\d+\.x;", wgsl);
         }
