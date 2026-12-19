@@ -231,5 +231,21 @@ class PackageComponentsTests(TempRepo):
             release.package_components(self.repo)
 
 
+class CargoDependencyTests(unittest.TestCase):
+    TREE = ("openfo4 v0.3.0 (E:\\games v2\\src\\engine)\n"
+            "serde v1.0.228\n"
+            "serde_derive v1.0.228 (proc-macro)\n"
+            "serde v1.0.228 (*)\n"
+            "\n"
+            "windows-sys v0.59.0\n")
+
+    def test_the_windows_tree_yields_each_package_once(self):
+        with mock.patch.object(release.subprocess, "check_output", return_value=self.TREE) as cargo_tree:
+            ids = release.cargo_dependency_ids(Path("repo"))
+        self.assertEqual({"cargo:openfo4/0.3.0", "cargo:serde/1.0.228", "cargo:serde_derive/1.0.228", "cargo:windows-sys/0.59.0"},
+                         ids)
+        self.assertIn("x86_64-pc-windows-msvc", cargo_tree.call_args.args[0])
+
+
 if __name__ == "__main__":
     unittest.main()
