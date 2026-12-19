@@ -1,0 +1,114 @@
+//! Turns the sound descriptors of the whole catalog into something to play, one descriptor at a
+//! time: the files a descriptor can reach are checked the first time it is asked for, not at
+//! startup, because a clip or a script can name any descriptor.
+//!
+//! One resolver serves every caller that names descriptors freely (animations, scripts), so the
+//! catalog is held once and a file is probed once.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use super::file_probe::{SoundFiles, SoundProbeError, probe_sounds};
+use super::sound_mix::SourcePlacement;
+use super::sound_resolve::{
+    LayerPlay, LayersError, SoundError, reachable_sounds, resolve_layers_placed,
+};
+use crate::assets::db::animation_sounds::AnimationSoundCatalog;
+use crate::conditions::FreshWorldContext;
+use crate::random::SplitMix64;
+
+const PROBE_LABEL: &str = "sound";
+
+#[derive(Debug, thiserror::Error)]
+pub enum SoundResolveError {
+    #[error("no sound descriptor has the editor id {0}")]
+    UnknownName(String),
+    #[error(transparent)]
+    Resolve(#[from] LayersError),
+    #[error(transparent)]
+    Probe(#[from] SoundProbeError),
+}
+
+impl From<SoundError> for SoundResolveError {
+    fn from(error: SoundError) -> Self {
+        Self::Resolve(error.into())
+    }
+}
+
+pub struct LazySoundResolver {
+    catalog: AnimationSoundCatalog,
+    context: FreshWorldContext,
+    audio_dir: PathBuf,
+    rng: SplitMix64,
+    files: SoundFiles,
+    /// Descriptors whose files were probed.
+    probed: HashSet<String>,
+}
+
+impl LazySoundResolver {
+    /// `audio_dir` is where the converted sound files live.
+    pub fn new(catalog: AnimationSoundCatalog, audio_dir: PathBuf, seed: u64) -> Self {
+        Self {
+            catalog,
+            context: FreshWorldContext::new(0.0, []),
+            audio_dir,
+            rng: SplitMix64::new(seed),
+            files: SoundFiles::default(),
+            probed: HashSet::new(),
+        }
+    }
+
+    /// What the probe found for every file of every descriptor asked for so far.
+    pub fn files(&self) -> &SoundFiles {
+        &self.files
+    }
+
+    /// The form key of the descriptor with the editor id `name`, matched ignoring case.
+    pub fn form_key_of(&self, name: &str) -> Result<&str, SoundResolveError> {
+        self.catalog
+            .by_editor_id
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
+            .ok_or_else(|| SoundResolveError::UnknownName(name.to_owned()))
+    }
+
+    /// The layers the descriptor with the editor id `name` plays once, as `layers` does.
+    pub fn layers_of_name(
+        &mut self,
+        name: &str,
+        placement: SourcePlacement,
+    ) -> Result<Vec<LayerPlay>, SoundResolveError> {
+        let key = self.form_key_of(name)?.to_owned();
+        self.layers(&key, placement)
+    }
+
+    /// The layers the descriptor `key` plays once: a compound plays every child whose conditions
+    /// hold (see `sound_resolve::resolve_layers_placed`), the conditions answered by a fresh
+    /// world.
+    pub fn layers(
+        &mut self,
+        key: &str,
+        placement: SourcePlacement,
+    ) -> Result<Vec<LayerPlay>, SoundResolveError> {
+        self.probe(key)?;
+        Ok(resolve_layers_placed(
+            &self.catalog.sounds,
+            &self.context,
+            key,
+            &self.files,
+            placement,
+            &mut self.rng,
+        )?)
+    }
+
+    fn probe(&mut self, key: &str) -> Result<(), SoundResolveError> {
+        if self.probed.contains(key) {
+            return Ok(());
+        }
+        let sounds = reachable_sounds(&self.catalog.sounds, [key])?;
+        self.files
+            .extend(probe_sounds(PROBE_LABEL, &sounds, &self.audio_dir)?);
+        self.probed.insert(key.to_owned());
+        Ok(())
+    }
+}

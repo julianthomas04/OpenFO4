@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::assets::db::DbClient;
-use crate::audio::{AnimationSounds, AudioBackend, AudioError, AudioSystem};
+use crate::audio::{AudioBackend, AudioError, AudioSystem, LazySoundResolver};
 
 /// The animation sounds of the database, or none: a catalog that cannot be read turns them off for
 /// the run, reported once, and the game starts without them.
@@ -11,7 +11,7 @@ pub(super) fn load_animation_sounds(
     db_path: &str,
     audio_dir: &Path,
     seed: u64,
-) -> Option<AnimationSounds> {
+) -> Option<LazySoundResolver> {
     read_animation_sounds(DbClient::new(db_path), audio_dir, seed)
 }
 
@@ -19,9 +19,13 @@ fn read_animation_sounds(
     db: anyhow::Result<DbClient>,
     audio_dir: &Path,
     seed: u64,
-) -> Option<AnimationSounds> {
+) -> Option<LazySoundResolver> {
     match db.and_then(|db| db.get_animation_sound_catalog()) {
-        Ok(catalog) => Some(AnimationSounds::new(catalog, audio_dir.to_path_buf(), seed)),
+        Ok(catalog) => Some(LazySoundResolver::new(
+            catalog,
+            audio_dir.to_path_buf(),
+            seed,
+        )),
         Err(error) => {
             tracing::error!("animation sounds are off: {error:#}");
             None
@@ -114,7 +118,7 @@ mod tests {
                 by_editor_id: [(NAME.to_owned(), "stone_sound".to_owned())].into(),
                 sounds: catalog().sounds,
             };
-            audio.set_animation_sounds(AnimationSounds::new(
+            audio.set_sound_resolver(LazySoundResolver::new(
                 catalog,
                 root.path().join("audio"),
                 SEED,

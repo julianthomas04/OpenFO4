@@ -15,6 +15,7 @@ use super::event_log::JsonlSink;
 use super::events::{AudioEventRecorder, AudioEventSink};
 use super::footsteps::Footsteps;
 use super::item_sounds::{ItemSoundKind, ItemSounds};
+use super::lazy_resolver::LazySoundResolver;
 use super::music::{MusicCommand, MusicDirector};
 use super::music_output::{MusicOutput, Playing, SoundSettings, open_music_file};
 use super::one_shots::{OneShotSoundError, OneShotSounds};
@@ -67,7 +68,9 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
     weather_output: WeatherOutput,
     footsteps: Option<Footsteps>,
     item_sounds: Option<ItemSounds>,
-    animation_sounds: Option<AnimationSounds>,
+    /// The descriptors of the whole catalog, shared by the sounds animations and scripts name.
+    sound_resolver: Option<LazySoundResolver>,
+    animation_sounds: AnimationSounds,
     /// The sound records [`Self::play_sound_once`] plays.
     one_shots: Option<OneShotSounds>,
     /// `None` while there are no weather sounds, and for good once their data failed.
@@ -171,7 +174,8 @@ impl<B: AudioBackend> AudioSystem<B> {
             weather_output,
             footsteps: None,
             item_sounds: None,
-            animation_sounds: None,
+            sound_resolver: None,
+            animation_sounds: AnimationSounds::default(),
             one_shots: None,
             weather: None,
             phase: Phase::MainMenu,
@@ -215,8 +219,8 @@ impl<B: AudioBackend> AudioSystem<B> {
     }
 
     /// Lets `play_animation_sound` play the sounds animations name.
-    pub fn set_animation_sounds(&mut self, sounds: AnimationSounds) {
-        self.animation_sounds = Some(sounds);
+    pub fn set_sound_resolver(&mut self, resolver: LazySoundResolver) {
+        self.sound_resolver = Some(resolver);
     }
 
     /// Lets `play_sound_once` play the sound records of `sounds`.
@@ -274,11 +278,11 @@ impl<B: AudioBackend> AudioSystem<B> {
             tracing::debug!("animation sound {name} dropped in phase {:?}", self.phase);
             return Ok(());
         }
-        let Some(sounds) = &mut self.animation_sounds else {
-            tracing::debug!("animation sound {name} dropped: no animation sounds are set");
+        let Some(resolver) = &mut self.sound_resolver else {
+            tracing::debug!("animation sound {name} dropped: no sound resolver is set");
             return Ok(());
         };
-        for layer in sounds.sound(name) {
+        for layer in self.animation_sounds.sound(resolver, name) {
             self.sfx.play_layer(&layer)?;
         }
         Ok(())

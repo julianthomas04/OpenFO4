@@ -1,14 +1,17 @@
 //! Against the converted install: `OPENFO4_INSTALL_DIR=<install> cargo test --lib
 //! animation_sounds::real_install -- --ignored`.
 
+use super::tests::Sounds;
 use super::*;
 use crate::assets::db::test_support::installed_database;
 use crate::assets::layout::audio_dir;
 use crate::assets::{AssetRootEnv, resolve_asset_root};
+use crate::audio::lazy_resolver::LazySoundResolver;
+use std::path::PathBuf;
 
 const TEN_MM: &str = "004822:Fallout4.esm";
 
-fn installed_sounds() -> (AnimationSounds, crate::assets::db::DbClient) {
+fn installed_sounds() -> (Sounds, crate::assets::db::DbClient) {
     let root = resolve_asset_root(
         &AssetRootEnv::from_process(),
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
@@ -16,11 +19,15 @@ fn installed_sounds() -> (AnimationSounds, crate::assets::db::DbClient) {
     .expect("set OPENFO4_INSTALL_DIR to a converted installation");
     let db = installed_database();
     let catalog = db.get_animation_sound_catalog().expect("sound catalog");
-    let sounds = AnimationSounds::new(
+    let resolver = LazySoundResolver::new(
         catalog,
         PathBuf::from(audio_dir(root.to_str().expect("UTF-8 install path"))),
         1,
     );
+    let sounds = Sounds {
+        resolver,
+        animation: AnimationSounds::default(),
+    };
     (sounds, db)
 }
 

@@ -2407,12 +2407,12 @@ impl State {
             ) {
                 audio.set_item_sounds(item_sounds);
             }
-            if let Some(animation_sounds) = load_animation_sounds(
+            if let Some(sound_resolver) = load_animation_sounds(
                 &db_path,
                 Path::new(&layout::audio_dir(asset_server.asset_location())),
                 seed_from_clock(),
             ) {
-                audio.set_animation_sounds(animation_sounds);
+                audio.set_sound_resolver(sound_resolver);
             }
             if let Some(weather_sounds) =
                 weather_library.as_ref().map(sound_table).and_then(|table| {
