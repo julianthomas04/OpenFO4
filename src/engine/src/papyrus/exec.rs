@@ -699,10 +699,7 @@ impl Machine {
                     Value::Object(object) => self.world.forms.get(object.form).identity.key.clone(),
                     _ => String::from("-"),
                 };
-                (
-                    format!("{}.{}", frame.function.script, frame.function.name),
-                    host,
-                )
+                (frame.function.qualified_name(), host)
             },
         );
         if bound {

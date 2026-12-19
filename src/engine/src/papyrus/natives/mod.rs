@@ -183,10 +183,8 @@ impl NativeTable {
 impl NativeCall<'_> {
     /// The calling script function as `Script.Function`, or `?` for a call from no frame.
     pub fn caller_name(&self) -> String {
-        self.calling_function.map_or_else(
-            || String::from("?"),
-            |function| format!("{}.{}", function.script, function.name),
-        )
+        self.calling_function
+            .map_or_else(|| String::from("?"), FunctionDef::qualified_name)
     }
 
     fn arg(&self, index: usize) -> Result<&Value, NativeError> {
