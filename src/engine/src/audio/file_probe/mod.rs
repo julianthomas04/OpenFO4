@@ -263,6 +263,18 @@ mod tests {
     }
 
     #[test]
+    fn a_file_behind_an_id3_tag_is_opened_and_probed_like_the_decoder_reads_it() {
+        let root = install();
+        let tag = [b"ID3\x04\x00\x00\x00\x00\x00\x04".as_slice(), &[0u8; 4]].concat();
+        let flac = stereo_sine_flac(SAMPLE_RATE, HALF_SECOND_SAMPLES);
+        write_audio_file(root.path(), PRESENT, &[tag, flac].concat());
+
+        let files =
+            probe_sounds("test sound", &[sound("a", &[PRESENT])], &audio_dir(&root)).unwrap();
+
+        assert_eq!(files.info(PRESENT).map(|info| info.channels), Some(2));
+    }
+    #[test]
     fn a_file_that_states_no_length_is_rejected_naming_the_file() {
         let root = install();
         write_audio_file(
