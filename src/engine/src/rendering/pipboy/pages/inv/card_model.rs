@@ -4,10 +4,10 @@
 use super::native::{
     self, ACCURACY, CHIP_PRECISION, FIRE_RATE, HEALTH, RANGE, StatSpec, VALUE, WEIGHT,
 };
-use crate::sim::pipboy::inventory::{
-    AidEffect, ApparelStats, DamageValue, InventoryItem, ItemDetails, WeaponStats,
+use crate::sim::inventory::{
+    AidEffect, ApparelStats, DamageType, DamageValue, Inventory, InventoryCategory, InventoryItem,
+    ItemDetails, WeaponStats,
 };
-use crate::sim::pipboy::{DamageType, Inventory, InventoryCategory};
 
 /// A number with the decimals it keeps, and how it compares with the equipped counterpart.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +77,22 @@ pub fn value_text(value: f32, precision: u8, percent: bool) -> String {
         text.push('%');
     }
     text
+}
+
+/// Gives the weight line of `entries` `precision` decimals, for a menu whose native code hands its
+/// card the weight with other decimals than the Pip-Boy's; a difference that no longer shows at
+/// them is dropped.
+pub fn set_weight_precision(entries: &mut [CardEntry], precision: u8) {
+    for entry in entries {
+        if let CardEntry::Standard(line) = entry
+            && line.label == WEIGHT.label
+        {
+            line.precision = precision;
+            line.comparison = line
+                .comparison
+                .filter(|comparison| difference_shows(comparison.difference, precision));
+        }
+    }
 }
 
 fn comparison(own: f32, other: Option<f32>, precision: u8) -> Option<Comparison> {
@@ -210,6 +226,7 @@ pub fn entries(
     item: &InventoryItem,
     counterpart: Option<&InventoryItem>,
     inventory: &Inventory,
+    tagged_components: &[String],
 ) -> Vec<CardEntry> {
     let mut entries = match (&item.details, counterpart.map(|c| &c.details)) {
         (ItemDetails::Weapon(weapon), other) => {
@@ -233,7 +250,7 @@ pub fn entries(
                 .map(|component| ComponentLine {
                     name: component.component.clone(),
                     count: component.count,
-                    tagged: inventory.tagged_components.contains(&component.component),
+                    tagged: tagged_components.contains(&component.component),
                 })
                 .collect(),
         )],
@@ -247,7 +264,7 @@ pub fn entries(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::pipboy::inventory::{ComponentAmount, ItemId};
+    use crate::sim::inventory::{ComponentAmount, ItemId};
 
     fn item(details: ItemDetails) -> InventoryItem {
         InventoryItem {
@@ -288,6 +305,24 @@ mod tests {
     }
 
     #[test]
+    fn a_menus_weight_precision_cuts_the_weight_line_alone() {
+        let mut entries = entries(&item(ItemDetails::Misc), None, &Inventory::default(), &[]);
+        let before = entries.clone();
+
+        set_weight_precision(&mut entries, 0);
+
+        let shown: Vec<String> = entries
+            .iter()
+            .map(|entry| match entry {
+                CardEntry::Standard(line) => value_text(line.value, line.precision, line.percent),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(shown, ["2", "7"]);
+        assert_eq!(entries[1], before[1], "the value line is untouched");
+    }
+
+    #[test]
     fn a_difference_shows_from_one_unit_of_the_last_decimal() {
         assert!(difference_shows(1.0, 0));
         assert!(!difference_shows(0.9, 0));
@@ -300,7 +335,7 @@ mod tests {
         let inventory = Inventory::default();
         let own = item(weapon(20.0, 4.0));
         let other = item(weapon(10.0, 4.0));
-        let entries = entries(&own, Some(&other), &inventory);
+        let entries = entries(&own, Some(&other), &inventory, &[]);
         let CardEntry::Multi { kind, chips } = &entries[0] else {
             panic!("the damage entry comes first");
         };
@@ -337,13 +372,12 @@ mod tests {
 
     #[test]
     fn junk_lists_its_components_with_their_tag() {
-        let mut inventory = Inventory::default();
-        inventory.tagged_components.push("a".into());
+        let inventory = Inventory::default();
         let junk = item(ItemDetails::Junk(vec![ComponentAmount {
             component: "a".into(),
             count: 2,
         }]));
-        let entries = entries(&junk, None, &inventory);
+        let entries = entries(&junk, None, &inventory, &["a".to_owned()]);
         assert!(
             matches!(&entries[0], CardEntry::Components(lines) if lines[0].tagged && lines[0].count == 2)
         );

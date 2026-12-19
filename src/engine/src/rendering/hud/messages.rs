@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use super::backdrop::{BackdropKeys, BackdropLook, BackdropSpec, backdrop_keys};
+use super::backdrop::BackdropLook;
 use super::bracket::{BracketKeys, BracketSpec, bracket_keys};
 use super::field_text::{ScreenMap, TextExtent, TextItem};
 use super::layout::Layout;
@@ -17,7 +17,8 @@ use super::message_list::{ListSpec, MessageList};
 use super::meters;
 use super::quad::{PxRect, QuadBuilder};
 use super::text_face::TextFace;
-use crate::rendering::pipboy::shapes::alpha_at_frame;
+use crate::rendering::scaleform::shaded_background::{BackdropKeys, BackdropSpec, backdrop_keys};
+use crate::rendering::scaleform::shapes::alpha_at_frame;
 use crate::rendering::ui_colour::UiTint;
 use crate::ui_layout::values::{ColorTransform, TrackKey};
 use crate::ui_layout::{
@@ -508,7 +509,7 @@ impl MessagesWidget {
             let boxed = geometry.auto_height(measured.min(self.spec.max_text_height));
             item.geometry = boxed;
             let alpha = alpha_at_frame(&self.spec.track, &self.spec.base, message.frame as u32);
-            fade(&mut item, alpha);
+            item.fade(alpha);
             let leading = message.frame < fade_out;
             lines.push(Line {
                 item,
@@ -552,15 +553,6 @@ impl MessagesWidget {
             backdrop: strongest(|line| line.backdrop),
             brackets: strongest(|line| line.brackets),
         })
-    }
-}
-
-/// `item`'s text and shadow at `alpha` of the alpha they have.
-fn fade(item: &mut TextItem, alpha: f32) {
-    let scaled = |byte: u8| (f32::from(byte) * alpha).round().clamp(0.0, 255.0) as u8;
-    item.colour[3] = scaled(item.colour[3]);
-    if let Some(shadow) = &mut item.shadow {
-        shadow.colour[3] = scaled(shadow.colour[3]);
     }
 }
 

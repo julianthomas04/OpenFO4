@@ -19,28 +19,36 @@ pub(super) struct ItemSound<'a> {
     pub kind: ItemSoundKind,
 }
 
-/// Added -> pick-up sound, Dropped -> put-down sound.
-pub(super) fn item_sound_of(event: &InventoryEvent) -> ItemSound<'_> {
+/// Added -> pick-up sound, Dropped and Stored -> put-down sound; `TakenAll` -> none, its
+/// container's take-all sound stands for it.
+pub(super) fn item_sound_of(event: &InventoryEvent) -> Option<ItemSound<'_>> {
     match event {
-        InventoryEvent::Added { form_key, .. } => ItemSound {
+        InventoryEvent::Added { form_key, .. } => Some(ItemSound {
             item: form_key,
             kind: ItemSoundKind::PickUp,
-        },
-        InventoryEvent::Dropped { form_key, .. } => ItemSound {
-            item: form_key,
-            kind: ItemSoundKind::PutDown,
-        },
+        }),
+        InventoryEvent::Dropped { form_key, .. } | InventoryEvent::Stored { form_key, .. } => {
+            Some(ItemSound {
+                item: form_key,
+                kind: ItemSoundKind::PutDown,
+            })
+        }
+        InventoryEvent::TakenAll { .. } => None,
     }
 }
 
 /// The debug log line of one inventory change; the own-build check reads `added N x key`.
 pub(super) fn inventory_log_line(event: &InventoryEvent) -> String {
     match event {
-        InventoryEvent::Added { form_key, count } => {
+        InventoryEvent::Added { form_key, count }
+        | InventoryEvent::TakenAll { form_key, count } => {
             format!("inventory: added {count} x {form_key}")
         }
         InventoryEvent::Dropped { form_key, count } => {
             format!("inventory: dropped {count} x {form_key}")
+        }
+        InventoryEvent::Stored { form_key, count } => {
+            format!("inventory: stored {count} x {form_key}")
         }
     }
 }
@@ -84,28 +92,48 @@ mod tests {
         };
         assert_eq!(
             item_sound_of(&event),
-            ItemSound {
+            Some(ItemSound {
                 item: KEY,
                 kind: ItemSoundKind::PickUp
-            }
+            })
         );
     }
 
     #[test]
-    fn a_dropped_item_plays_its_put_down_sound_whatever_the_count() {
+    fn units_a_take_all_moved_play_no_sound_of_their_own_and_log_as_added() {
+        let event = InventoryEvent::TakenAll {
+            form_key: KEY.to_owned(),
+            count: 2,
+        };
+
+        assert_eq!(item_sound_of(&event), None);
+        assert_eq!(
+            inventory_log_line(&event),
+            "inventory: added 2 x 0F3B01:Test.esm"
+        );
+    }
+
+    #[test]
+    fn a_dropped_or_stored_item_plays_its_put_down_sound_whatever_the_count() {
         for count in [1, 40] {
-            let event = InventoryEvent::Dropped {
+            let dropped = InventoryEvent::Dropped {
                 form_key: KEY.to_owned(),
                 count,
             };
-            assert_eq!(
-                item_sound_of(&event),
-                ItemSound {
-                    item: KEY,
-                    kind: ItemSoundKind::PutDown
-                },
-                "{count}"
-            );
+            let stored = InventoryEvent::Stored {
+                form_key: KEY.to_owned(),
+                count,
+            };
+            for event in [dropped, stored] {
+                assert_eq!(
+                    item_sound_of(&event),
+                    Some(ItemSound {
+                        item: KEY,
+                        kind: ItemSoundKind::PutDown
+                    }),
+                    "{event:?}"
+                );
+            }
         }
     }
 
@@ -126,6 +154,14 @@ mod tests {
         assert_eq!(
             inventory_log_line(&dropped),
             "inventory: dropped 30 x 0F3B01:Test.esm"
+        );
+        let stored = InventoryEvent::Stored {
+            form_key: KEY.to_owned(),
+            count: 2,
+        };
+        assert_eq!(
+            inventory_log_line(&stored),
+            "inventory: stored 2 x 0F3B01:Test.esm"
         );
     }
 

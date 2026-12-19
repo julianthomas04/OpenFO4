@@ -1,137 +1,18 @@
 //! The contract every Pip-Boy screen implements, so the shell can host pages written in parallel.
 
-use egui::{Color32, Painter, Pos2, Vec2};
+use egui::{Color32, Painter, Pos2};
 
-use super::art::ArtCache;
-use super::paint::{draw_sprite, draw_sprite_affine, shade};
 use super::perk_grid::PerkGridTextures;
 use super::world_map_texture::WorldMapImage;
 use crate::assets::pipboy_art::{ArtClip, ArtLibrary, FixedArt, Icon};
-use crate::sim::pipboy::{InventoryCategory, PipBoyAction, PipBoySnapshot};
+use crate::rendering::scaleform::art::{ArtCache, ArtCanvas};
+use crate::rendering::scaleform::hint_bar::ButtonHint;
+use crate::rendering::scaleform::nav_input::NavInput;
+use crate::rendering::scaleform::paint::{draw_sprite, draw_sprite_affine, shade};
+use crate::sim::inventory::InventoryCategory;
+use crate::sim::pipboy::{PipBoyAction, PipBoySnapshot};
 use crate::ui_layout::UiLayout;
 use crate::ui_layout::values::Matrix;
-
-/// The keys the hint bar names (PC labels).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum HintKey {
-    Enter,
-    R,
-    T,
-    Q,
-    E,
-    C,
-    Z,
-    X,
-    Ctrl,
-    Alt,
-    Tab,
-    Mouse1,
-}
-
-impl HintKey {
-    pub const ALL: [HintKey; 12] = [
-        HintKey::Enter,
-        HintKey::R,
-        HintKey::T,
-        HintKey::Q,
-        HintKey::E,
-        HintKey::C,
-        HintKey::Z,
-        HintKey::X,
-        HintKey::Ctrl,
-        HintKey::Alt,
-        HintKey::Tab,
-        HintKey::Mouse1,
-    ];
-
-    /// The key a hint label names, as the movies spell it.
-    pub fn from_label(label: &str) -> Option<HintKey> {
-        Self::ALL.into_iter().find(|key| key.label() == label)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            HintKey::Enter => "Enter",
-            HintKey::R => "R",
-            HintKey::T => "T",
-            HintKey::Q => "Q",
-            HintKey::E => "E",
-            HintKey::C => "C",
-            HintKey::Z => "Z",
-            HintKey::X => "X",
-            HintKey::Ctrl => "Ctrl",
-            HintKey::Alt => "Alt",
-            HintKey::Tab => "Tab",
-            HintKey::Mouse1 => "Mouse1",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ButtonHint {
-    pub key: HintKey,
-    pub label: String,
-    pub enabled: bool,
-    pub flashing: bool,
-}
-
-impl ButtonHint {
-    pub fn new(key: HintKey, label: impl Into<String>) -> Self {
-        Self {
-            key,
-            label: label.into(),
-            enabled: true,
-            flashing: false,
-        }
-    }
-
-    #[must_use]
-    pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-
-    #[must_use]
-    pub fn flashing(mut self, flashing: bool) -> Self {
-        self.flashing = flashing;
-        self
-    }
-}
-
-/// Navigation input after key mapping; positions and deltas are in stage pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum NavInput {
-    Up,
-    Down,
-    PrevSubTab,
-    NextSubTab,
-    Hint(HintKey),
-    /// A favourites-wheel slot key (`0..12`), pressed after the favourite key.
-    Slot(u8),
-    PointerMoved(Pos2),
-    Clicked(Pos2),
-    /// The left button went up; positioned at the last known pointer, even outside the window.
-    Released(Pos2),
-    /// The Scaleform wheel delta: [`super::input::WHEEL_DELTA_PER_NOTCH`] per notch, positive
-    /// away from the user.
-    Scrolled(f32),
-    /// The pointer moved by `delta` while `button` was held.
-    Dragged {
-        delta: Vec2,
-        button: PointerButton,
-    },
-    /// The button that drove a drag went up.
-    DragEnded(PointerButton),
-    /// The cursor left the window or the window lost focus: no pointer position, no drag.
-    PointerLeft,
-}
-
-/// The mouse button that drives a drag.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PointerButton {
-    Primary,
-    Secondary,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputResult {
@@ -252,6 +133,16 @@ impl TabContext<'_> {
         if let Some(sprite) = sprite {
             draw_sprite(self.painter, sprite, at, colour);
         }
+    }
+}
+
+impl ArtCanvas for TabContext<'_> {
+    fn tint(&self) -> Color32 {
+        self.tint
+    }
+
+    fn draw_fixed_affine(&mut self, art: FixedArt, frame: usize, matrix: &Matrix, colour: Color32) {
+        TabContext::draw_fixed_affine(self, art, frame, matrix, colour);
     }
 }
 

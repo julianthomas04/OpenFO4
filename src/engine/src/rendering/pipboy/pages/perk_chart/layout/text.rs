@@ -3,9 +3,9 @@
 use egui::Color32;
 
 use super::rgba;
-use crate::rendering::pipboy::fonts::{Weight, weight_for_class};
-use crate::rendering::pipboy::paint::tinted;
-use crate::rendering::pipboy::scaleform_text::FieldStyle;
+use crate::rendering::scaleform::fonts::{Weight, weight_for_class};
+use crate::rendering::scaleform::paint::tinted;
+use crate::rendering::scaleform::scaleform_text::FieldStyle;
 use crate::ui_layout::scaleform_text::{FieldGeometry, FontMetrics};
 use crate::ui_layout::values::TextField;
 use crate::ui_layout::{TextKey, UiLayout, UiLayoutError};

@@ -12,6 +12,7 @@ use glyphon::{
     SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
 
+use super::layout::Layout;
 use super::quad::PxRect;
 use super::shadow::{copy_alpha, sweep_steps};
 use crate::rendering::ui_fonts::UiFonts;
@@ -26,6 +27,16 @@ pub struct ScreenMap {
 }
 
 impl ScreenMap {
+    /// The map that puts the stage point `anchor` on the screen centre, where the crosshair is.
+    pub fn centred_on(layout: &Layout, anchor: (f32, f32)) -> Self {
+        let scale = layout.scale();
+        let (centre_x, centre_y) = layout.center();
+        Self {
+            origin: (centre_x - scale * anchor.0, centre_y - scale * anchor.1),
+            scale,
+        }
+    }
+
     pub fn point(&self, x: f32, y: f32) -> (f32, f32) {
         (
             self.origin.0 + x * self.scale,
@@ -61,6 +72,17 @@ pub struct TextItem {
     /// The framebuffer rectangle the text, shadow included, is cut to, or `None` for the whole
     /// framebuffer.
     pub clip: Option<PxRect>,
+}
+
+impl TextItem {
+    /// The text and its shadow at `alpha` of the alpha they have.
+    pub fn fade(&mut self, alpha: f32) {
+        let scaled = |byte: u8| (f32::from(byte) * alpha).round().clamp(0.0, 255.0) as u8;
+        self.colour[3] = scaled(self.colour[3]);
+        if let Some(shadow) = &mut self.shadow {
+            shadow.colour[3] = scaled(shadow.colour[3]);
+        }
+    }
 }
 
 /// The framebuffer rectangle a text item's lines cover: the left edge of its longest line (so
@@ -478,7 +500,7 @@ pub(super) fn baselines_of(font_system: &mut FontSystem, item: &TextItem) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rendering::hud::shadow::MAX_SWEEP_STEP_PX;
+    use crate::rendering::scaleform::shadow::MAX_SWEEP_STEP_PX;
     use crate::rendering::ui_fonts::test_support as fonts;
     use crate::ui_layout::scaleform_text::FontMetrics;
 

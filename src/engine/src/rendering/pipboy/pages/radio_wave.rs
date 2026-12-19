@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::f32::consts::PI;
 
-use crate::rendering::pipboy::shapes::{Shade, code_colour};
+use crate::rendering::scaleform::shapes::{Shade, code_colour};
 use crate::ui_layout::{
     LiteralKey, ModuleKeys, NumberKey, UiLayout, UiLayoutError, key_check_fields,
 };

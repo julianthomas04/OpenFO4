@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{Activation, EngineAction, LOG_TARGET, player_form};
 use crate::papyrus::{HostIdentity, ScriptVm};
 use crate::rendering::State;
-use crate::rendering::activation::{self, Activation as DefaultAction};
+use crate::rendering::activation::Activation as DefaultAction;
 use crate::rendering::animated_objects::PlayedClip;
 use crate::rendering::trigger_volumes::PlayerCapsule;
 use crate::rendering::world_streamer::VisibilityError;
@@ -89,10 +89,10 @@ impl State {
         }
     }
 
-    /// The engine's own activation: a load door teleports, an animated object toggles its clip;
-    /// anything else has none.
+    /// The engine's own activation: a load door teleports, an animated object toggles its clip,
+    /// a container is taken from through its own action; anything else has none.
     pub(in crate::rendering) fn default_activation(&mut self, key: &str, activator: Option<&str>) {
-        match activation::resolve(key, &self.teleports, &self.animated_objects) {
+        match self.activation_of(key) {
             Some(DefaultAction::Teleport) => {
                 if let Err(refusal) = self.queue_teleport(key) {
                     tracing::debug!("activation of {key} refused: {refusal}");
@@ -107,7 +107,7 @@ impl State {
                     Err(error) => tracing::warn!("activation: {error}"),
                 }
             }
-            None => {}
+            Some(DefaultAction::Container(_)) | None => {}
         }
     }
 

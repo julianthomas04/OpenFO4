@@ -26,13 +26,13 @@ namespace AssetConverter.Pipeline
         private static readonly Entry[] Table =
         [
             new(AssetGroup.Shaders, "shaders", 1, []),
-            new(AssetGroup.Interface, "interface", 3, []),
+            new(AssetGroup.Interface, "interface", 4, []),
             new(AssetGroup.Audio, "audio", 1, []),
             new(AssetGroup.Video, "video", 1, []),
             new(AssetGroup.Meshes, "meshes", 1, [AssetGroup.Animations, AssetGroup.TexturesDatabase]),
             new(AssetGroup.Collision, "collision", 3, []),
             new(AssetGroup.Animations, "animations", 2, []),
-            new(AssetGroup.TexturesDatabase, "textures-database", 9, [AssetGroup.Scripts]),
+            new(AssetGroup.TexturesDatabase, "textures-database", 10, [AssetGroup.Scripts]),
             new(AssetGroup.Scripts, "scripts", 1, []),
         ];
 

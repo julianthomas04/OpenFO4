@@ -47,8 +47,9 @@ mod tests {
     use glam::Vec3;
 
     use super::*;
-    use crate::sim::pipboy::inventory::ItemDetails;
-    use crate::sim::pipboy::{InventoryCategory, ItemDefinition, ItemKind};
+    use crate::sim::inventory::InventoryCategory;
+    use crate::sim::inventory::ItemDetails;
+    use crate::sim::inventory::{ItemDefinition, ItemKind};
 
     const WIDGET_KEY: &str = "0F3B01:Test.esm";
 

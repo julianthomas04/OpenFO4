@@ -5,6 +5,7 @@ use crate::assets::ini::IniError;
 use crate::assets::pipboy_art::ArtManifestError;
 use crate::audio::AudioError;
 use crate::game_flow::spawn_locations::SpawnLocationError;
+use crate::rendering::container_menu::ContainerMenuError;
 use crate::rendering::first_person::body::BodyError;
 use crate::rendering::hud::HudArtError;
 use crate::rendering::menu::MenuError;
@@ -82,6 +83,10 @@ pub enum StartupError {
     HudArt(#[from] HudArtError),
     #[error("cannot create the Pip-Boy: {0:#}")]
     Pipboy(anyhow::Error),
+    #[error("cannot create the container screen: {0}")]
+    ContainerMenu(#[from] ContainerMenuError),
+    #[error("cannot load the containers: {0:#}")]
+    Containers(anyhow::Error),
     #[error("cannot start the world clock: {0:#}")]
     WorldClock(anyhow::Error),
     #[error("cannot load the sky's game settings: {0:#}")]
@@ -90,6 +95,8 @@ pub enum StartupError {
     DoorPromptSettings(anyhow::Error),
     #[error("cannot load the item prompt settings: {0:#}")]
     ItemPromptSettings(anyhow::Error),
+    #[error("cannot load the lock prompt settings: {0:#}")]
+    LockPromptSettings(anyhow::Error),
     #[error("cannot load the drop refusal texts: {0:#}")]
     RefusalTextSettings(anyhow::Error),
     #[error("cannot load the too-heavy message: {0:#}")]

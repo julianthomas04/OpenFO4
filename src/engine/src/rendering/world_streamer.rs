@@ -39,6 +39,7 @@ use crate::assets::world_settings::LoadedGrid;
 use crate::audio::place::PlaceSnapshot;
 use crate::audio::world_music_loader::seed_from_clock;
 use crate::bethesda_space;
+use crate::leveled_items::LeveledLists;
 use crate::navmesh::{CellNavmeshes, NavMesh, NavResidency, NavWorld, build_meshes};
 use crate::rendering::animated_objects::{ActivatorKind, AnimatedObjectEvent, AnimatedRefr};
 use crate::rendering::broken_asset::{BrokenAsset, BrokenAssetSink, BrokenAssets};
@@ -93,7 +94,7 @@ use crate::sim::collision::{
 };
 use crate::sim::collision_box::CollisionBox;
 use crate::sim::collision_repose::repose_shapes;
-use crate::sim::pipboy::ItemKind;
+use crate::sim::inventory::ItemKind;
 use crate::sim::{EntityId, PlayerPlace, SimCommand, refr_entity_id};
 use crate::utils::{drop_off_thread, warn_once};
 use crate::water_world::{LoadedCell, VolumeShapes};
@@ -135,20 +136,20 @@ mod script_visibility;
 mod weapons;
 mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
-use placeholders::{Placeholders, RollState, read_leveled_lists};
-use ref_model::{MeshRef, RefModel, Rolls, walk_refs};
+use placeholders::{Placeholders, ROLL_SEED_VAR, RollState, read_leveled_lists, session_roll_seed};
+use ref_model::{MeshRef, RefModel, Rolls, spawns, walk_refs};
 use weapons::{
     BodyKind, WeaponAssemblies, WeaponBase, WeaponRecords, WeaponRefr, WeaponSinks,
     add_weapon_parts, trace_enabled,
 };
 pub(crate) use world_edits::{
-    AbandonedDrop, DroppedItemSpec, ItemBoxError, PlacedItem, SpawnItemError, WorldItemError,
-    dropped_item_rotation,
+    AbandonedDrop, DroppedItemSpec, ItemBoxError, LockData, PlacedContainer, PlacedItem,
+    SpawnItemError, WorldItemError, dropped_item_rotation,
 };
 use world_edits::{
-    CellEdits, ItemBaseRole, PendingHide, PendingHides, RuntimeRefKeys, checked_drop,
-    drop_admission, drop_owner, item_base_role, join_drop, placed_item, register_command,
-    rotation_z_from_yaw, take_item,
+    CellEdits, ContainerCells, ItemBaseRole, PendingHide, PendingHides, RuntimeRefKeys,
+    checked_drop, drop_admission, drop_owner, item_base_role, join_drop, placed_item,
+    register_command, rotation_z_from_yaw, take_item,
 };
 
 /// The registration of a full cell's colliders with the cell's edits; `None` for a cell that
@@ -262,6 +263,8 @@ struct BaseObjectInfo {
     weapon: Option<Arc<WeaponBase>>,
     /// An item base the player can take: its placed references become `PlacedItem`s.
     pickable: bool,
+    /// A container base: its placed references become `PlacedContainer`s.
+    container: bool,
 }
 
 /// The texture cache key of a terrain layer diffuse, which is also its path below the
@@ -740,6 +743,8 @@ struct CellLoadResult {
     items: Vec<PlacedItem>,
     /// The script data of the cell's references; `None` for LOD cells and without script tables.
     scripts: Option<Arc<CellScripts>>,
+    /// Placed containers the player can look into. Always empty for LOD cells.
+    containers: Vec<PlacedContainer>,
 }
 
 impl CellLoadResult {
@@ -764,6 +769,7 @@ impl CellLoadResult {
             load_failure: None,
             items: Vec::new(),
             scripts: None,
+            containers: Vec::new(),
         }
     }
 }
@@ -1044,6 +1050,8 @@ struct CellResources {
     nav_meshes: CellNavmeshes,
     /// The placed items still in the world. Empty for LOD cells.
     items: HashMap<EntityId, PlacedItem>,
+    /// The placed containers. Empty for LOD cells.
+    containers: HashMap<EntityId, PlacedContainer>,
     /// What the player changed in this cell; forgotten with the cell.
     edits: CellEdits,
     /// The script data of a full-detail cell, handed to the scripts when the cell is drawn and
@@ -1326,6 +1334,7 @@ pub struct WorldStreamer {
     /// pose readback finds the cell's `dynamic_instances` in O(1). Staging adds, retiring or
     /// dropping a staged cell removes.
     entity_cell: HashMap<EntityId, (i32, i32)>,
+    container_cells: ContainerCells,
     /// Animated objects entering or leaving residency, drained each frame by
     /// the animation runtime.
     animated_events: Vec<AnimatedObjectEvent>,
@@ -1574,6 +1583,7 @@ impl WorldStreamer {
             collision_radius: loaded_grid.radius(),
             physics_radius: loaded_grid.radius(),
             entity_cell: HashMap::new(),
+            container_cells: ContainerCells::default(),
             animated_events: Vec::new(),
             script_events: Vec::new(),
             ragdoll_events: Vec::new(),
@@ -2534,6 +2544,11 @@ impl WorldStreamer {
                 .map(|item| (item.entity, item))
                 .collect(),
             scripts: result.scripts.take(),
+            containers: result
+                .containers
+                .drain(..)
+                .map(|container| (container.entity, container))
+                .collect(),
             ..CellResources::default()
         };
 
@@ -2552,6 +2567,7 @@ impl WorldStreamer {
         for entity in res.ref_rows.keys() {
             self.entity_cell.insert(*entity, grid);
         }
+        self.container_cells.register(grid, res.containers.keys());
         let spawn = DeferredSpawn {
             mesh_groups: result.meshes.len(),
             lights: std::mem::take(&mut result.lights),
@@ -2810,6 +2826,7 @@ impl WorldStreamer {
         for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
         }
+        self.container_cells.forget(res.containers.keys());
         if res.has_grass {
             with_grass_gpu(targets, |grass, gpu| grass.remove_cell(res.residency, gpu));
         }
@@ -2875,6 +2892,12 @@ impl WorldStreamer {
         self.full_cell(*grid)?.items.get(&entity)
     }
 
+    /// The placed container behind `entity`, in the drawn or staged full-detail cell that holds it.
+    pub(crate) fn world_container(&self, entity: EntityId) -> Option<&PlacedContainer> {
+        let grid = self.container_cells.cell_of(entity)?;
+        self.full_cell(grid)?.containers.get(&entity)
+    }
+
     /// Takes the item out of the world: out of its cell's items, into the cell's removed set
     /// (so a later registration of the cell never builds its body), and queues the hide of its
     /// rows. The entity keeps its rows until `apply_pending_hides` has written them.
@@ -2894,6 +2917,17 @@ impl WorldStreamer {
             at: item.position,
         });
         Ok(item)
+    }
+
+    /// The leveled item lists the linked references roll from; `None` when the database holds
+    /// none.
+    pub(crate) fn leveled_lists(&self) -> Option<Arc<LeveledLists>> {
+        self.worker_shared.placeholders.lists()
+    }
+
+    /// The seed every leveled roll of this session derives from.
+    pub(crate) fn session_seed(&self) -> u64 {
+        self.worker_shared.rolls.session_seed()
     }
 
     /// The player level linked references roll at; cells loaded afterwards use it.
@@ -3208,6 +3242,7 @@ impl WorldStreamer {
         for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
         }
+        self.container_cells.forget(res.containers.keys());
         self.animated_events.extend(
             res.animated_entities
                 .iter()
@@ -4329,6 +4364,7 @@ impl WorldStreamer {
         // despawns the bodies via the RemoveCellColliders pushed above. Reset the
         // physics-center tracker so the new content's first ring sync re-pushes.
         self.entity_cell.clear();
+        self.container_cells.clear();
         self.pending_hides.clear();
         self.slot_writes.clear();
         self.buffered_runtime.clear();
@@ -5118,10 +5154,14 @@ impl WorkerShared {
                 fallbacks.note("the collision manifest", &error);
                 HashMap::new()
             });
+        let roll_seed = session_roll_seed(std::env::var(ROLL_SEED_VAR), seed_from_clock());
+        info!(
+            "leveled roll seed {roll_seed}; set {ROLL_SEED_VAR}={roll_seed} to roll the same items again"
+        );
         let shared = Self {
             base_object_lookup,
             placeholders,
-            rolls: RollState::new(seed_from_clock()),
+            rolls: RollState::new(roll_seed),
             weapons: WeaponAssemblies::new(asset_root, weapon_mods),
             light_lookup,
             light_models,
@@ -6097,6 +6137,46 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
     wrap(result)
 }
 
+/// What decides whether a placed reference registers as a container.
+#[derive(Clone, Copy, Debug)]
+struct ContainerRefKind {
+    /// Its base is a container record.
+    container_base: bool,
+    /// It stands on an editor marker model.
+    is_marker: bool,
+    /// It is in a reduced-detail cell.
+    is_lod: bool,
+    /// It is a runtime object the player dropped.
+    dropped: bool,
+}
+
+/// The container a placed reference registers as: one that spawns (not initially hidden), on a
+/// container base, not a marker, in a full-detail cell and placed by the game data, with a form
+/// key to keep its contents under. It carries the reference's lock data as stored.
+fn placed_container_of(
+    obj: &PlacedObject,
+    base_key: &str,
+    kind: ContainerRefKind,
+    overlay: &HashMap<String, bool>,
+) -> Option<PlacedContainer> {
+    let registers = spawns(obj, overlay) && kind.container_base && !kind.is_marker && !kind.is_lod;
+    let form_key = obj
+        .form_key
+        .as_deref()
+        .filter(|_| registers && !kind.dropped)?;
+    Some(PlacedContainer {
+        entity: refr_entity_id(form_key),
+        ref_key: form_key.to_owned(),
+        base: base_key.to_owned(),
+        lock: obj.lock_level.map(|level| LockData {
+            level,
+            key: obj.lock_key.clone(),
+            flags: obj.lock_flags,
+        }),
+        owner: obj.owner.clone(),
+    })
+}
+
 /// Builds the one-object payload of a dropped item: the reference `PlacedObject::runtime`
 /// describes, assembled like a placed one but always as a moving body.
 /// The reference a dropped stack is built as.
@@ -6423,7 +6503,14 @@ fn assemble_cell_payload<'a>(
             || shared.scripts.overlay.snapshot(),
             |scripts| Arc::clone(&scripts.enable_state),
         );
-        for (obj, model) in walk_refs(placements, is_lod, rolls, shared, overlay, place_lights) {
+        for (obj, model) in walk_refs(
+            placements,
+            is_lod,
+            rolls,
+            shared,
+            Arc::clone(&overlay),
+            place_lights,
+        ) {
             let MeshRef {
                 mesh_path,
                 info,
@@ -6487,6 +6574,18 @@ fn assemble_cell_payload<'a>(
                 }
                 collision.add_ref(obj, &mesh_path, transform, role);
             }
+
+            result.containers.extend(placed_container_of(
+                obj,
+                base_key,
+                ContainerRefKind {
+                    container_base: info.container,
+                    is_marker,
+                    is_lod,
+                    dropped,
+                },
+                &overlay,
+            ));
 
             if let (false, Some(form_key)) = (is_lod, obj.form_key.as_deref()) {
                 interactables.push(InteractablePlacement {
@@ -7158,6 +7257,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
     let mut map = HashMap::new();
     let mut water_activators: Vec<(String, Arc<str>)> = Vec::new();
     let mut door_names: Vec<(String, Option<Arc<str>>)> = Vec::new();
+    let mut container_bases: Vec<String> = Vec::new();
     // `fx_filename`: whether the fx-filename half of `is_fx_model` applies
     // (movable statics only).
     let mut insert = |fk: &Option<String>,
@@ -7181,6 +7281,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
                     water_type: None,
                     weapon: None,
                     pickable: false,
+                    container: false,
                 },
             );
         }
@@ -7240,6 +7341,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             false,
             true,
         );
+        container_bases.extend(s.form_key);
     }
     for s in rows_or_warn(
         "get_movable_statics",
@@ -7326,6 +7428,11 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
     for (form_key, name) in door_names {
         if let Some(info) = map.get_mut(&form_key) {
             info.kind = ActivatorKind::Door { name };
+        }
+    }
+    for form_key in container_bases {
+        if let Some(info) = map.get_mut(&form_key) {
+            info.container = true;
         }
     }
     for (form_key, water_type) in water_activators {
@@ -7429,6 +7536,7 @@ fn register_item_base(
             water_type: None,
             weapon: None,
             pickable,
+            container: false,
         },
     );
 }
@@ -7478,21 +7586,25 @@ fn add_weapon_bases(
                 water_type: None,
                 weapon: Some(Arc::new(base)),
                 pickable: false,
+                container: false,
             },
         );
     }
     records.mods
 }
 
-/// The collision of a converted installation's cells, built by the streaming worker exactly as at
-/// runtime. For ignored real-install tests elsewhere in the crate.
+/// A converted installation's cells, built by the streaming worker exactly as at runtime. For
+/// ignored real-install tests elsewhere in the crate.
 #[cfg(test)]
 pub(crate) mod real_install {
     use std::collections::HashSet;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
-    use super::{CellRequest, WorkerResponse, WorldStreamer, process_request};
+    use super::{
+        CellLoadResult, CellRequest, PlacedContainer, PlacedItem, WorkerResponse, WorldStreamer,
+        process_request,
+    };
     use crate::assets::db::DbClient;
     use crate::assets::db::test_support::installed_database_path;
     use crate::assets::ini::GameIni;
@@ -7509,8 +7621,22 @@ pub(crate) mod real_install {
 
     /// The collision of the interior cell `cell_form_key`.
     pub(crate) fn interior_collision(cell_form_key: &str) -> CellCollision {
+        let cell = interior_cell(cell_form_key);
+        (cell.colliders, cell.baked_colliders)
+    }
+
+    /// What the streaming worker hands the game for one interior cell.
+    pub(crate) struct InstalledInterior {
+        pub(crate) colliders: Arc<CellColliderBatch>,
+        pub(crate) baked_colliders: BakedCellColliders,
+        pub(crate) containers: Vec<PlacedContainer>,
+        pub(crate) items: Vec<PlacedItem>,
+    }
+
+    /// The interior cell `cell_form_key` as the streaming worker builds it.
+    pub(crate) fn interior_cell(cell_form_key: &str) -> InstalledInterior {
         let streamer = installed_streamer();
-        cell_collision(
+        let result = built_cell(
             &streamer,
             &installed_db(),
             &CellRequest::Interior {
@@ -7518,8 +7644,17 @@ pub(crate) mod real_install {
                 grid: (0, 0),
                 epoch: 0,
             },
-        )
-        .expect("the interior has a collision batch")
+        );
+        InstalledInterior {
+            colliders: result
+                .colliders
+                .expect("the interior has a collision batch"),
+            baked_colliders: result
+                .baked_colliders
+                .expect("the interior's collision is baked"),
+            containers: result.containers,
+            items: result.items,
+        }
     }
 
     /// The collision of each Commonwealth cell of `grids`, in order; `None` for a cell without
@@ -7572,15 +7707,24 @@ pub(crate) mod real_install {
         DbClient::new(&installed_database_path()).expect("the installed database opens")
     }
 
+    fn built_cell(
+        streamer: &WorldStreamer,
+        db: &DbClient,
+        request: &CellRequest,
+    ) -> CellLoadResult {
+        let WorkerResponse::Full(result) = process_request(request, db, &streamer.worker_shared)
+        else {
+            panic!("a full or interior request answers with a full cell");
+        };
+        result
+    }
+
     fn cell_collision(
         streamer: &WorldStreamer,
         db: &DbClient,
         request: &CellRequest,
     ) -> Option<CellCollision> {
-        let WorkerResponse::Full(result) = process_request(request, db, &streamer.worker_shared)
-        else {
-            panic!("a full or interior request answers with a full cell");
-        };
+        let result = built_cell(streamer, db, request);
         let batch = result.colliders?;
         let baked = result
             .baked_colliders
@@ -7645,6 +7789,157 @@ mod tests {
         assert_eq!(lookup["DOOR_BLANK"].kind, nameless);
         assert_eq!(lookup["DOOR_NULL"].kind, nameless);
         assert_eq!(lookup["CHEST"].kind, ActivatorKind::Other);
+    }
+
+    const CHEST_REF: &str = "0C0F01:Test.esm";
+    const CHEST_BASE: &str = "0C0001:Test.esm";
+    const PLACED_CHEST: ContainerRefKind = ContainerRefKind {
+        container_base: true,
+        is_marker: false,
+        is_lod: false,
+        dropped: false,
+    };
+
+    fn chest_ref() -> PlacedObject {
+        PlacedObject::runtime(
+            CHEST_REF.to_owned(),
+            CHEST_BASE.to_owned(),
+            [0.0; 3],
+            0.0,
+            1,
+        )
+    }
+
+    #[test]
+    fn a_placed_container_registers_under_its_ref_key_with_its_base() {
+        assert_eq!(
+            placed_container_of(&chest_ref(), CHEST_BASE, PLACED_CHEST, &HashMap::new()),
+            Some(PlacedContainer {
+                entity: refr_entity_id(CHEST_REF),
+                ref_key: CHEST_REF.to_owned(),
+                base: CHEST_BASE.to_owned(),
+                lock: None,
+                owner: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_placed_container_carries_its_effective_owner() {
+        let owned = PlacedObject {
+            owner: Some("0D0001:Test.esm".to_owned()),
+            ..chest_ref()
+        };
+
+        let container =
+            placed_container_of(&owned, CHEST_BASE, PLACED_CHEST, &HashMap::new()).unwrap();
+
+        assert_eq!(container.owner.as_deref(), Some("0D0001:Test.esm"));
+    }
+
+    #[test]
+    fn a_locked_container_carries_its_lock_level_key_and_flags() {
+        let locked = PlacedObject {
+            lock_level: Some(75),
+            lock_key: Some("0C0FFF:Test.esm".to_owned()),
+            lock_flags: Some(4),
+            ..chest_ref()
+        };
+
+        let container =
+            placed_container_of(&locked, CHEST_BASE, PLACED_CHEST, &HashMap::new()).unwrap();
+
+        assert_eq!(
+            container.lock,
+            Some(LockData {
+                level: 75,
+                key: Some("0C0FFF:Test.esm".to_owned()),
+                flags: Some(4),
+            })
+        );
+    }
+
+    #[test]
+    fn markers_reduced_detail_dropped_and_non_container_refs_do_not_register() {
+        let cases = [
+            ContainerRefKind {
+                container_base: false,
+                ..PLACED_CHEST
+            },
+            ContainerRefKind {
+                is_marker: true,
+                ..PLACED_CHEST
+            },
+            ContainerRefKind {
+                is_lod: true,
+                ..PLACED_CHEST
+            },
+            ContainerRefKind {
+                dropped: true,
+                ..PLACED_CHEST
+            },
+        ];
+        for kind in cases {
+            assert_eq!(
+                placed_container_of(&chest_ref(), CHEST_BASE, kind, &HashMap::new()),
+                None,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hidden_container_or_one_without_a_form_key_does_not_register() {
+        let hidden = PlacedObject {
+            initially_hidden: true,
+            ..chest_ref()
+        };
+        let unkeyed = PlacedObject {
+            form_key: None,
+            ..chest_ref()
+        };
+        assert_eq!(
+            placed_container_of(&hidden, CHEST_BASE, PLACED_CHEST, &HashMap::new()),
+            None
+        );
+        assert_eq!(
+            placed_container_of(&unkeyed, CHEST_BASE, PLACED_CHEST, &HashMap::new()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_container_the_scripts_disabled_does_not_register_and_one_they_enabled_does() {
+        let hidden = PlacedObject {
+            initially_hidden: true,
+            ..chest_ref()
+        };
+        let enabled = HashMap::from([(CHEST_REF.to_owned(), true)]);
+        let disabled = HashMap::from([(CHEST_REF.to_owned(), false)]);
+
+        assert!(placed_container_of(&hidden, CHEST_BASE, PLACED_CHEST, &enabled).is_some());
+        assert_eq!(
+            placed_container_of(&chest_ref(), CHEST_BASE, PLACED_CHEST, &disabled),
+            None
+        );
+    }
+
+    #[test]
+    fn container_bases_and_only_they_place_containers() {
+        let db = crate::assets::db::test_support::database_with(
+            "INSERT INTO containers (form_key, name, model_path) VALUES
+                 ('CHEST', 'Chest', 'chest.nif');
+             INSERT INTO doors (form_key, name, model_path, flags) VALUES
+                 ('DOOR', 'Door', 'door.nif', '0');
+             INSERT INTO furniture (form_key, model_path) VALUES
+                 ('BENCH', 'bench.nif');",
+        );
+
+        let lookup = build_base_object_lookup(&db, &[]).bases;
+
+        assert!(lookup["CHEST"].container && lookup["CHEST"].interactable);
+        assert!(!lookup["DOOR"].container);
+        assert!(!lookup["BENCH"].container);
     }
 
     const ITEM_BASES: &str =

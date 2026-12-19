@@ -1,12 +1,14 @@
 //! Window events to Pip-Boy input. Every binding lives in the tables below.
 
 use egui::Pos2;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use super::nav::Page;
 use super::screen_mapping::WindowToStage;
-use super::tab::{HintKey, NavInput, PointerButton};
+use crate::rendering::scaleform::hint_bar::HintKey;
+use crate::rendering::scaleform::nav_input::{NavInput, PointerButton};
+use crate::rendering::wheel::wheel_lines;
 
 /// What a key means while the Pip-Boy is open.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -131,17 +133,9 @@ pub fn key_binding(code: KeyCode) -> Option<Binding> {
         .find_map(|(key, binding)| (*key == code).then_some(*binding))
 }
 
-/// Mouse-wheel pixels that count as one notch on touchpads.
-const PIXELS_PER_NOTCH: f32 = 40.0;
-/// The Scaleform mouse-wheel delta one notch produces.
-pub const WHEEL_DELTA_PER_NOTCH: f32 = 1.0;
-
-pub fn wheel_notches(delta: MouseScrollDelta) -> f32 {
-    match delta {
-        MouseScrollDelta::LineDelta(_, y) => y,
-        MouseScrollDelta::PixelDelta(position) => position.y as f32 / PIXELS_PER_NOTCH,
-    }
-}
+/// The Scaleform mouse-wheel delta one wheel line produces. Assumption, unmeasured: the delta
+/// the original's Scaleform hands the Pip-Boy's movies was not measured.
+pub const WHEEL_DELTA_PER_LINE: f32 = 1.0;
 
 /// The shell input of a key press; releases and repeats of keys that do not repeat give none.
 pub fn translate_key(code: KeyCode, pressed: bool, repeat: bool) -> Option<ShellInput> {
@@ -291,10 +285,10 @@ impl InputTranslator {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 out.consumed = true;
-                let whole = self.accumulate_wheel(wheel_notches(*delta));
+                let whole = self.accumulate_wheel(wheel_lines(*delta));
                 if whole != 0.0 {
                     out.inputs.push(ShellInput::Nav(NavInput::Scrolled(
-                        whole * WHEEL_DELTA_PER_NOTCH,
+                        whole * WHEEL_DELTA_PER_LINE,
                     )));
                 }
             }
@@ -317,7 +311,7 @@ mod tests {
     use crate::rendering::pipboy::stage::StageFit;
     use egui::Vec2;
     use winit::dpi::PhysicalPosition;
-    use winit::event::DeviceId;
+    use winit::event::{DeviceId, MouseScrollDelta};
 
     fn fit() -> StageFit {
         StageFit {
@@ -441,13 +435,6 @@ mod tests {
         for pressed in [true, false] {
             assert_eq!(translate_key(KeyCode::Tab, pressed, false), None);
         }
-    }
-
-    #[test]
-    fn wheel_lines_pass_through_and_pixels_become_notches() {
-        assert!((wheel_notches(MouseScrollDelta::LineDelta(0.0, 2.0)) - 2.0).abs() < 1e-6);
-        let pixels = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, -80.0));
-        assert!((wheel_notches(pixels) + 2.0).abs() < 1e-6);
     }
 
     #[test]

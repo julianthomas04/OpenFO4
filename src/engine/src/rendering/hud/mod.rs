@@ -27,21 +27,24 @@ mod compass_panel;
 mod compass_range;
 mod compass_strip;
 mod crosshair;
+mod fade;
 pub mod field_text;
 mod fine_raster;
+mod hint_row;
 pub(crate) mod layout;
 mod message_list;
 mod messages;
 mod meters;
 pub(crate) mod pipeline;
 pub(crate) mod quad;
+mod quick_container;
 mod rollover;
 pub(crate) mod shadow;
 pub(crate) mod shape;
 #[cfg(test)]
 mod swept_reference;
 mod text_face;
-mod warning;
+pub(crate) mod warning;
 
 use std::sync::Arc;
 
@@ -51,6 +54,7 @@ use crate::rendering::post::tonemap::ui_gamma_format;
 use crate::rendering::rollover_prompt::RolloverPrompt;
 use crate::rendering::ui_colour::UiTint;
 use crate::rendering::ui_fonts::UiFonts;
+use crate::sim::quick_loot::QuickLootSnapshot;
 use crate::sim::{CrosshairState, HudSnapshot};
 use crate::ui_layout::{ModuleKeys, UiLayout, UiLayoutError};
 use art::{ArtBuilder, ArtVertex, RasterSpec};
@@ -72,6 +76,7 @@ use messages::{MessagesSpec, MessagesWidget, OBSERVED};
 use meters::{AP_KEYS, HP_KEYS, MeterSpec};
 use pipeline::{HudColours, HudPipeline};
 use quad::{HudVertex, QuadBuilder};
+use quick_container::{QuickContainerSpec, QuickContainerWidget};
 use rollover::{RolloverSpec, RolloverWidget};
 
 /// How the HUD's text colours are handed to glyphon: the colours are display values already
@@ -100,6 +105,7 @@ pub static LAYOUT_KEYS: ModuleKeys = ModuleKeys {
         &compass_letters::KEYS,
         &compass_distance::KEYS,
         &rollover::KEYS,
+        &quick_container::KEYS,
         &messages::KEYS,
     ],
     resolve: validate,
@@ -113,6 +119,7 @@ struct HudSpec {
     crosshair: CrosshairSpec,
     compass: CompassSpec,
     rollover: RolloverSpec,
+    quick_container: QuickContainerSpec,
     messages: MessagesSpec,
 }
 
@@ -134,9 +141,18 @@ impl HudSpec {
             crosshair: CrosshairSpec::resolve(layout)?,
             compass: CompassSpec::resolve(layout)?,
             rollover: RolloverSpec::resolve(layout)?,
+            quick_container: QuickContainerSpec::resolve(layout)?,
             messages: MessagesSpec::resolve(layout)?,
         })
     }
+}
+
+/// What the HUD shows of the target under the crosshair: the rollover prompt, or the quick-loot
+/// list of a container in its place.
+#[derive(Clone, Debug, Default)]
+pub(in crate::rendering) struct AimedHud<'a> {
+    pub prompt: Option<&'a RolloverPrompt>,
+    pub quick_loot: Option<QuickLootSnapshot<'a>>,
 }
 
 /// What the HUD shows: all of it, or only the message list over the open Pip-Boy.
@@ -152,6 +168,7 @@ enum HudPart {
     Crosshair,
     Compass,
     Rollover,
+    QuickContainer,
     Messages,
 }
 
@@ -190,6 +207,7 @@ struct HudScene {
     /// The compass icons of the frame; retained like `verts`.
     icon_places: Vec<IconPlace>,
     rollover: RolloverWidget,
+    quick_container: QuickContainerWidget,
     messages: MessagesWidget,
     /// The labels for the framebuffer size they were built for.
     labels: Vec<TextItem>,
@@ -198,7 +216,7 @@ struct HudScene {
     /// then the compass's, which start at `compass_start`.
     text_items: Vec<TextItem>,
     compass_start: usize,
-    text_scope: HudScope,
+    text_scope: Option<HudScope>,
     fb: (u32, u32),
     /// Whether the HUD is shown this frame (false until the player has spawned,
     /// so meters and crosshair appear/disappear together — FO4 hides the HUD
@@ -232,12 +250,13 @@ impl HudScene {
             compass_items: Vec::new(),
             icon_places: Vec::new(),
             rollover: RolloverWidget::new(spec.rollover, Arc::clone(layout)),
+            quick_container: QuickContainerWidget::new(spec.quick_container, Arc::clone(layout)),
             messages: MessagesWidget::new(spec.messages, OBSERVED),
             labels: Vec::new(),
             labels_for: (0, 0),
             text_items: Vec::new(),
             compass_start: 0,
-            text_scope: HudScope::Full,
+            text_scope: None,
             fb: (0, 0),
             visible: false,
         }
@@ -255,12 +274,13 @@ impl HudScene {
         scope: HudScope,
         snapshot: &HudSnapshot,
         activate: bool,
-        prompt: Option<&RolloverPrompt>,
+        aimed: AimedHud<'_>,
         world_dt: f32,
         frame_dt: f32,
         fb: (u32, u32),
         mut measure: impl FnMut(&TextItem) -> TextExtent,
     ) -> Result<(), HudArtError> {
+        let AimedHud { prompt, quick_loot } = aimed;
         // The HUD is shown only once the player has spawned; before that the
         // meters and crosshair stay hidden together (no half-built overlay).
         self.visible = snapshot.visible;
@@ -268,6 +288,10 @@ impl HudScene {
             self.verts.clear();
             self.art_verts.clear();
             self.panel_verts.clear();
+            self.text_scope = None;
+            self.text_items.clear();
+            self.compass_start = 0;
+            self.quick_container.settle(quick_loot.is_some());
             return Ok(());
         }
         if scope.shows(HudPart::Crosshair) {
@@ -279,7 +303,7 @@ impl HudScene {
         let hp_bar = meters::bar_rect(&layout, &self.hp);
         let ap_bar = meters::bar_rect(&layout, &self.ap);
         self.fb = fb;
-        let mut changed = scope != self.text_scope;
+        let mut changed = self.text_scope != Some(scope);
         if scope.shows(HudPart::Meters) && (self.labels_for != fb || self.labels.is_empty()) {
             self.labels = vec![
                 meters::label_item(&layout, &self.hp, hp_bar, &self.tint),
@@ -292,6 +316,18 @@ impl HudScene {
             changed |= self
                 .rollover
                 .update(prompt, fb, &layout, &self.tint, &mut measure);
+        }
+        if scope.shows(HudPart::QuickContainer) {
+            changed |= self.quick_container.update(
+                quick_loot,
+                frame_dt,
+                fb,
+                &layout,
+                &self.tint,
+                &mut measure,
+            );
+        } else {
+            changed |= self.quick_container.settle(quick_loot.is_some());
         }
         if scope.shows(HudPart::Messages) {
             changed |= self
@@ -343,13 +379,17 @@ impl HudScene {
             self.compass_items = compass_items;
         }
         if changed {
-            self.text_scope = scope;
+            self.text_scope = Some(scope);
             self.text_items.clear();
             if scope.shows(HudPart::Meters) {
                 self.text_items.extend_from_slice(&self.labels);
             }
             if scope.shows(HudPart::Rollover) {
                 self.text_items.extend_from_slice(self.rollover.items());
+            }
+            if scope.shows(HudPart::QuickContainer) {
+                self.text_items
+                    .extend_from_slice(self.quick_container.items());
             }
             if scope.shows(HudPart::Messages) {
                 self.text_items.extend_from_slice(self.messages.items());
@@ -371,6 +411,9 @@ impl HudScene {
                 &layout,
                 prompt.is_some_and(RolloverPrompt::is_warning),
             );
+        }
+        if scope.shows(HudPart::QuickContainer) {
+            self.quick_container.emit(&mut qb, &layout, &self.tint);
         }
         if scope.shows(HudPart::Messages) {
             self.messages.emit(&mut qb, &layout, &self.tint);
@@ -516,6 +559,9 @@ impl HudRenderer {
         for family in spec.rollover.families() {
             fonts.require_family(family)?;
         }
+        for family in spec.quick_container.families() {
+            fonts.require_family(family)?;
+        }
         fonts.require_family(spec.messages.family())?;
         let pipeline = HudPipeline::new(device, format, HudColours::Linear);
         let art_pipeline = HudArtPipeline::new(device, format, &pipeline.tint_layout);
@@ -570,9 +616,14 @@ impl HudRenderer {
         self.scene.install_art(art, markers);
     }
 
+    /// A load happened: see [`QuickContainerWidget::forget_placement`].
+    pub(in crate::rendering) fn forget_quick_loot_placement(&mut self) {
+        self.scene.quick_container.forget_placement();
+    }
+
     /// Advance animation and rebuild the retained vertex list from the
     /// snapshot. `activate` overrides the crosshair to the Activate state
-    /// (door-aim, selected render-side); `prompt` is the rollover text to show, if any;
+    /// (door-aim, selected render-side); `aimed` is what to show of the aimed target, if any;
     /// `world_dt` is the world's frame delta (nothing while the world is held) and `frame_dt`
     /// the wall-clock one, which moves the message list. Fails when the art cannot be rasterised
     /// at the framebuffer's scale.
@@ -584,7 +635,7 @@ impl HudRenderer {
         &mut self,
         snapshot: &HudSnapshot,
         activate: bool,
-        prompt: Option<&RolloverPrompt>,
+        aimed: AimedHud<'_>,
         world_dt: f32,
         frame_dt: f32,
         fb_w: u32,
@@ -595,7 +646,7 @@ impl HudRenderer {
             HudScope::Full,
             snapshot,
             activate,
-            prompt,
+            aimed,
             world_dt,
             frame_dt,
             (fb_w, fb_h),
@@ -616,7 +667,7 @@ impl HudRenderer {
             HudScope::OverPipboy,
             snapshot,
             false,
-            None,
+            AimedHud::default(),
             0.0,
             frame_dt,
             (fb_w, fb_h),
@@ -795,6 +846,7 @@ mod scene_tests {
             crosshair: CrosshairSpec::synthetic(),
             compass: CompassSpec::synthetic(),
             rollover,
+            quick_container: quick_container::tests::synthetic(),
             messages: messages::tests::synthetic_spec(),
         };
         let tint = UiTint {
@@ -856,7 +908,7 @@ mod scene_tests {
                 scope,
                 &snapshot(),
                 false,
-                None,
+                AimedHud::default(),
                 world_dt,
                 frame_dt,
                 FB,
@@ -877,7 +929,10 @@ mod scene_tests {
                 HudScope::Full,
                 &snapshot(),
                 false,
-                prompt,
+                AimedHud {
+                    prompt,
+                    quick_loot: None,
+                },
                 0.5,
                 0.0,
                 FB,
@@ -958,7 +1013,16 @@ mod scene_tests {
             ..snapshot()
         };
         unspawned
-            .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                HudScope::Full,
+                &hidden,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
         assert_eq!(drawn_panel(&unspawned), None);
     }
@@ -1024,7 +1088,16 @@ mod scene_tests {
             ..snapshot_with_a_marker()
         };
         scene
-            .compose(scope, &snapshot, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                scope,
+                &snapshot,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
     }
 
@@ -1087,7 +1160,16 @@ mod scene_tests {
 
     fn compose_snapshot(scene: &mut HudScene, snapshot: &HudSnapshot) {
         scene
-            .compose(HudScope::Full, snapshot, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                HudScope::Full,
+                snapshot,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
     }
 
@@ -1369,7 +1451,16 @@ mod scene_tests {
             ..snapshot()
         };
         scene
-            .compose(HudScope::Full, &turned, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                HudScope::Full,
+                &turned,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
         let after = north(&scene).unwrap();
         assert!(
@@ -1401,7 +1492,7 @@ mod scene_tests {
                     HudScope::Full,
                     &snapshot,
                     false,
-                    None,
+                    AimedHud::default(),
                     0.0,
                     0.0,
                     FB,
@@ -1429,7 +1520,7 @@ mod scene_tests {
             HudScope::Full,
             &snapshot_with_a_marker(),
             false,
-            None,
+            AimedHud::default(),
             0.0,
             0.0,
             FB,
@@ -1463,7 +1554,16 @@ mod scene_tests {
             ..snapshot()
         };
         scene
-            .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                HudScope::Full,
+                &hidden,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
         assert!(!scene.visible);
         assert_eq!(scene.verts.len(), 0);
@@ -1471,7 +1571,16 @@ mod scene_tests {
         compose_with_a_marker(&mut with_icons, HudScope::Full, true);
         assert_eq!(with_icons.art_verts.len(), icon_with_shadow_verts());
         with_icons
-            .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                HudScope::Full,
+                &hidden,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
         assert_eq!(with_icons.art_verts.len(), 0);
     }
@@ -1559,6 +1668,107 @@ mod scene_tests {
         assert_eq!(scene.messages.items(), []);
         compose(&mut scene, HudScope::Full, 0.0, 0.0);
         assert_eq!(scene.messages.items(), []);
+    }
+
+    fn compose_quick(
+        scene: &mut HudScene,
+        scope: HudScope,
+        visible: bool,
+        quick_loot: Option<QuickLootSnapshot<'_>>,
+        frame_dt: f32,
+    ) {
+        scene
+            .compose(
+                scope,
+                &HudSnapshot {
+                    visible,
+                    ..snapshot()
+                },
+                false,
+                AimedHud {
+                    quick_loot,
+                    ..AimedHud::default()
+                },
+                0.0,
+                frame_dt,
+                FB,
+                measure,
+            )
+            .unwrap();
+    }
+
+    fn quick_header_alpha(scene: &HudScene) -> u8 {
+        scene.quick_container.items()[0].colour[3]
+    }
+
+    /// (c) Assumption, unmeasured: a menu or a hidden HUD settles the quick-loot fade at the sim's
+    /// state with no ramp, so the list comes back at full opacity, not from the ramp it left.
+    #[test]
+    fn a_menu_or_a_hidden_hud_settles_the_quick_loot_fade_with_no_ramp() {
+        let list = quick_container::tests::stacks(&[("Flux Gizmo", 3)]);
+        let mut reference = scene();
+        compose_quick(
+            &mut reference,
+            HudScope::Full,
+            true,
+            Some(quick_container::tests::view(&list)),
+            10.0,
+        );
+        for _ in 0..quick_container::SHOW_FADE.hold_frames {
+            compose_quick(
+                &mut reference,
+                HudScope::Full,
+                true,
+                Some(quick_container::tests::view(&list)),
+                10.0,
+            );
+        }
+        let full_alpha = quick_header_alpha(&reference);
+        for (scope, visible) in [(HudScope::OverPipboy, true), (HudScope::Full, false)] {
+            let mut scene = scene();
+            compose_quick(
+                &mut scene,
+                HudScope::Full,
+                true,
+                Some(quick_container::tests::view(&list)),
+                10.0,
+            );
+            for _ in 0..quick_container::SHOW_FADE.hold_frames {
+                compose_quick(
+                    &mut scene,
+                    HudScope::Full,
+                    true,
+                    Some(quick_container::tests::view(&list)),
+                    10.0,
+                );
+            }
+            let hold = quick_container::HIDE_FADE.hold_frames;
+            for dt in std::iter::repeat_n(0.0, hold as usize)
+                .chain([quick_container::HIDE_FADE.ramp * 0.5])
+            {
+                compose_quick(&mut scene, HudScope::Full, true, None, dt);
+            }
+            assert!(quick_header_alpha(&scene) < full_alpha);
+            compose_quick(
+                &mut scene,
+                scope,
+                visible,
+                Some(quick_container::tests::view(&list)),
+                0.0,
+            );
+            compose_quick(
+                &mut scene,
+                HudScope::Full,
+                true,
+                Some(quick_container::tests::view(&list)),
+                0.0,
+            );
+            assert_eq!(
+                quick_header_alpha(&scene),
+                full_alpha,
+                "{scope:?} with the HUD visible: {visible}"
+            );
+        }
     }
 }
 
@@ -1793,7 +2003,7 @@ pub(crate) mod real_install {
                 scope,
                 &snapshot(),
                 false,
-                None,
+                AimedHud::default(),
                 world_dt,
                 frame_dt,
                 FB,

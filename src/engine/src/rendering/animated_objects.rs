@@ -515,6 +515,11 @@ impl AnimatedObjects {
             .is_some_and(|state| state.activatable)
     }
 
+    /// Whether the entity's clip is playing.
+    pub fn is_playing(&self, entity: EntityId) -> bool {
+        self.active.contains(entity)
+    }
+
     /// The door the entity is, when it is an activatable one.
     pub fn door(&self, entity: EntityId) -> Option<AnimatedDoor<'_>> {
         let state = self.states.get(&entity).filter(|state| state.activatable)?;
@@ -584,8 +589,37 @@ impl AnimatedObjects {
         Ok(played)
     }
 
+    /// Whether the activatable object is open or on its way there; `None` when it is not resident
+    /// or not activatable.
+    pub fn target_is_open(&self, entity: EntityId) -> Option<bool> {
+        self.states
+            .get(&entity)
+            .filter(|state| state.activatable)
+            .map(|state| state.target == DoorState::Open)
+    }
+
+    /// Opens (`open`) or closes the object, unless it is already on its way there or there:
+    /// reverses one moving the other way. True when it set out.
+    pub fn move_to(&mut self, entity: EntityId, open: bool) -> Result<bool, ActivationError> {
+        let already = self
+            .target_is_open(entity)
+            .ok_or(ActivationError::NotResident(entity))?
+            == open;
+        if already {
+            return Ok(false);
+        }
+        self.toggle(entity, None)?;
+        Ok(true)
+    }
+
     /// Advances every playing clip by `dt`. Costs nothing when none plays.
     pub fn tick(&mut self, dt: f32) {
+        self.tick_each(|_| dt);
+    }
+
+    /// Advances every playing clip by the seconds `dt_of` gives its entity. Costs nothing when
+    /// none plays.
+    pub fn tick_each(&mut self, dt_of: impl Fn(EntityId) -> f32) {
         self.updated.clear();
         self.kinematic.clear();
         if self.active.is_empty() {
@@ -597,7 +631,7 @@ impl AnimatedObjects {
                 self.finished.push(entity);
                 continue;
             };
-            match state.advance(dt, &mut self.fired, &mut self.markers) {
+            match state.advance(dt_of(entity), &mut self.fired, &mut self.markers) {
                 Ok(finished) => {
                     self.updated.push(entity);
                     state.push_kinematic_poses(entity, &mut self.kinematic);
@@ -711,13 +745,13 @@ impl PoseSource for AnimatedPoses<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::anim::clip::Marker;
     use crate::anim::{AnimationAsset, Clip, Cycle, Interpolation, Keys, NodeTrack, Skeleton};
     use crate::sim::refr_entity_id;
 
-    fn rig(clips: &[(&str, Cycle)]) -> Arc<AnimationRig> {
+    pub(crate) fn rig(clips: &[(&str, Cycle)]) -> Arc<AnimationRig> {
         rig_with_markers(clips, &[])
     }
 
@@ -769,7 +803,11 @@ mod tests {
         Arc::new(AnimationRig::new(asset).unwrap())
     }
 
-    fn placed(key: &str, rig: &Arc<AnimationRig>, activatable: bool) -> AnimatedObjectEvent {
+    pub(crate) fn placed(
+        key: &str,
+        rig: &Arc<AnimationRig>,
+        activatable: bool,
+    ) -> AnimatedObjectEvent {
         placed_as(key, rig, activatable, ActivatorKind::Other)
     }
 
@@ -933,6 +971,26 @@ mod tests {
     }
 
     #[test]
+    fn the_target_tells_where_an_activatable_object_heads_and_nothing_for_others() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Close", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("c", &rig, true), placed("s", &rig, false)]);
+        let lid = refr_entity_id("c");
+
+        let at_rest = objects.target_is_open(lid);
+        objects.move_to(lid, true).unwrap();
+        let opening = objects.target_is_open(lid);
+        objects.move_to(lid, false).unwrap();
+        let closing = objects.target_is_open(lid);
+
+        assert_eq!(at_rest, Some(false));
+        assert_eq!(opening, Some(true));
+        assert_eq!(closing, Some(false), "reversed mid-motion");
+        assert_eq!(objects.target_is_open(refr_entity_id("s")), None);
+        assert_eq!(objects.target_is_open(refr_entity_id("gone")), None);
+    }
+
+    #[test]
     fn a_looping_static_advances_without_activation() {
         let rig = rig(&[("Spin", Cycle::Loop)]);
         let mut objects = AnimatedObjects::default();
@@ -1018,6 +1076,25 @@ mod tests {
         objects.toggle(refr_entity_id("d"), None).unwrap();
         tick_for(&mut objects, 5);
         assert!((x_of(&objects, "d") - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn moving_to_a_side_sets_out_only_when_the_object_is_not_bound_there() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Close", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("c", &rig, true)]);
+        let lid = refr_entity_id("c");
+
+        assert!(!objects.move_to(lid, false).unwrap(), "already closed");
+        assert!(objects.move_to(lid, true).unwrap());
+        assert!(!objects.move_to(lid, true).unwrap(), "already opening");
+        tick_for(&mut objects, 20);
+        assert!(!objects.move_to(lid, true).unwrap(), "already open");
+        assert!(objects.move_to(lid, false).unwrap());
+        assert!(matches!(
+            objects.move_to(refr_entity_id("elsewhere"), true),
+            Err(ActivationError::NotResident(_))
+        ));
     }
 
     #[test]

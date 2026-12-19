@@ -1,14 +1,16 @@
 //! The item card: entries stacked upward from the card's anchor, each with the height its own
-//! clip has, in the order the game's menu places them.
+//! clip has, in the order the game's menu places them. Every menu that holds the card draws it
+//! through [`CardArt`]: the Pip-Boy's inventory and the container screen.
 
 use egui::{Color32, Painter, Pos2, Vec2};
 
 use super::card_layout::{CardLayout, Row};
 use super::card_model::{CardEntry, Chip, Comparison, MultiKind, StatLine, value_text};
 use crate::assets::pipboy_art::Icon;
-use crate::rendering::pipboy::scaleform_text::{PaintedField, text_height};
 use crate::rendering::pipboy::summary::{damage_dealt_icon, damage_icon};
 use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::paint::shade;
+use crate::rendering::scaleform::scaleform_text::{PaintedField, text_height};
 use crate::ui_layout::UiLayout;
 use crate::ui_layout::scaleform_text::AutoSize;
 use crate::ui_layout::set_text::SetTextRules;
@@ -57,6 +59,41 @@ pub fn stack(heights: &[f32], spacing: f32) -> Vec<f32> {
             y
         })
         .collect()
+}
+
+/// Where the card draws its glyphs: the menu's tint and its art.
+pub trait CardArt {
+    /// Full white after the menu's tint.
+    fn tint(&self) -> Color32;
+    /// The icon `icon` at its authored size with its registration point at `at`.
+    fn draw_icon(&mut self, icon: Icon, at: Pos2, colour: Color32);
+}
+
+impl CardArt for TabContext<'_> {
+    fn tint(&self) -> Color32 {
+        self.tint
+    }
+
+    fn draw_icon(&mut self, icon: Icon, at: Pos2, colour: Color32) {
+        TabContext::draw_icon(self, icon, at, 1.0, colour);
+    }
+}
+
+/// What the card is drawn with: the painter, the layout its texts translate through, its art.
+pub struct CardCanvas<'a, A: CardArt> {
+    pub painter: &'a Painter,
+    pub layout: &'a UiLayout,
+    pub art: &'a mut A,
+}
+
+impl<A: CardArt> CardCanvas<'_, A> {
+    fn white(&self) -> Color32 {
+        shade(self.art.tint(), 1.0)
+    }
+
+    fn tint(&self) -> Color32 {
+        self.art.tint()
+    }
 }
 
 struct Context<'a> {
@@ -133,8 +170,8 @@ pub fn plan(
         .collect()
 }
 
-fn draw_comparison(
-    cx: &mut TabContext<'_>,
+fn draw_comparison<A: CardArt>(
+    cx: &mut CardCanvas<'_, A>,
     card: &CardLayout,
     at: Pos2,
     comparison: Option<Comparison>,
@@ -142,39 +179,40 @@ fn draw_comparison(
     let Some(comparison) = comparison else {
         return;
     };
-    let white = cx.shade(1.0);
+    let white = cx.white();
     for offset in card.comparison.glyph_offsets(comparison.rating) {
-        cx.draw_icon(
+        cx.art.draw_icon(
             super::card_layout::Comparison::icon(comparison.rating),
             at + Vec2::new(*offset, 0.0),
-            1.0,
             white,
         );
     }
 }
 
-fn paint_row_text(
-    cx: &TabContext<'_>,
+fn paint_row_text<A: CardArt>(
+    cx: &CardCanvas<'_, A>,
     row: &Row,
     origin: Vec2,
     label: &str,
     value: &str,
 ) -> PaintedField {
-    row.background.translated(origin).paint(cx.painter, cx.tint);
+    row.background
+        .translated(origin)
+        .paint(cx.painter, cx.tint());
     row.label
         .translated(origin)
-        .paint(cx.painter, label, cx.tint);
+        .paint(cx.painter, label, cx.tint());
     row.value
         .translated(origin)
-        .paint(cx.painter, value, cx.tint)
+        .paint(cx.painter, value, cx.tint())
 }
 
 fn stat_value(line: &StatLine) -> String {
     value_text(line.value, line.precision, line.percent)
 }
 
-fn draw_chip(
-    cx: &mut TabContext<'_>,
+fn draw_chip<A: CardArt>(
+    cx: &mut CardCanvas<'_, A>,
     card: &CardLayout,
     kind: MultiKind,
     chip: &Chip,
@@ -184,18 +222,19 @@ fn draw_chip(
     layout
         .background
         .translated(origin)
-        .paint(cx.painter, cx.tint);
+        .paint(cx.painter, cx.tint());
     layout.value.translated(origin).paint(
         cx.painter,
         &value_text(chip.value, super::native::CHIP_PRECISION, false),
-        cx.tint,
+        cx.tint(),
     );
     let icon = match kind {
         MultiKind::Damage => damage_dealt_icon(chip.kind),
         MultiKind::Resist => damage_icon(chip.kind),
     };
-    let white = cx.shade(1.0);
-    cx.draw_icon(icon, origin.to_pos2() + layout.icon, 1.0, white);
+    let white = cx.white();
+    cx.art
+        .draw_icon(icon, origin.to_pos2() + layout.icon, white);
     draw_comparison(
         cx,
         card,
@@ -205,8 +244,8 @@ fn draw_chip(
 }
 
 /// Draws the card; `placed` comes from [`plan`] for the same `entries`.
-pub fn draw(
-    cx: &mut TabContext<'_>,
+pub fn draw<A: CardArt>(
+    cx: &mut CardCanvas<'_, A>,
     card: &CardLayout,
     rules: &SetTextRules,
     entries: &[CardEntry],
@@ -246,11 +285,10 @@ pub fn draw(
                 );
                 let line_left = painted.run.0 - painted.geometry.left;
                 let icon_x = timed.icon.x(timed.row.value_x + line_left, timed.gap);
-                let white = cx.shade(1.0);
-                cx.draw_icon(
+                let white = cx.white();
+                cx.art.draw_icon(
                     Icon::Timer,
                     origin.to_pos2() + Vec2::new(icon_x, timed.icon.y()),
-                    1.0,
                     white,
                 );
                 draw_comparison(
@@ -268,25 +306,27 @@ pub fn draw(
                     &context.text(name),
                     &carried.to_string(),
                 );
-                let white = cx.shade(1.0);
-                cx.draw_icon(Icon::Ammo, origin.to_pos2() + card.ammo.glyph, 1.0, white);
+                let white = cx.white();
+                cx.art
+                    .draw_icon(Icon::Ammo, origin.to_pos2() + card.ammo.glyph, white);
             }
             CardEntry::Multi { kind, chips } => {
                 let multi = &card.multi;
                 let (_, background_height) = multi.bounds(chips.len(), card.multi_spacing);
-                crate::rendering::pipboy::paint::fill(
+                crate::rendering::scaleform::paint::fill(
                     cx.painter,
                     multi.background.rect(background_height).translate(origin),
-                    multi.background.shade.colour(cx.tint),
+                    multi.background.shade.colour(cx.tint()),
                 );
                 let label_key = match kind {
                     MultiKind::Damage => &card.damage_label,
                     MultiKind::Resist => &card.resist_label,
                 };
-                multi
-                    .label
-                    .translated(origin)
-                    .paint(cx.painter, &context.text(label_key), cx.tint);
+                multi.label.translated(origin).paint(
+                    cx.painter,
+                    &context.text(label_key),
+                    cx.tint(),
+                );
                 for (index, chip) in chips.iter().enumerate() {
                     let at = origin
                         + multi.holder
@@ -301,21 +341,21 @@ pub fn draw(
                         + components.holder
                         + Vec2::new(0.0, index as f32 * (components.pitch + components.spacing));
                     let text = components.suffix.apply(&line.name, line.count);
-                    let painted = components
-                        .text
-                        .translated(at)
-                        .paint(cx.painter, &text, cx.tint);
+                    let painted =
+                        components
+                            .text
+                            .translated(at)
+                            .paint(cx.painter, &text, cx.tint());
                     if line.tagged {
                         let width = painted.run.1 - painted.run.0;
                         let x = components.text_x
                             + components.text_width / 2.0
                             + width / 2.0
                             + components.lead;
-                        let white = cx.shade(1.0);
-                        cx.draw_icon(
+                        let white = cx.white();
+                        cx.art.draw_icon(
                             Icon::SearchTag,
                             at.to_pos2() + Vec2::new(x, components.icon_y),
-                            1.0,
                             white,
                         );
                     }
@@ -324,19 +364,19 @@ pub fn draw(
             CardEntry::Description(text) => {
                 let description = &card.description;
                 let (_, background_height) = context.description_height(cx.painter, text);
-                crate::rendering::pipboy::paint::fill(
+                crate::rendering::scaleform::paint::fill(
                     cx.painter,
                     description
                         .background
                         .rect(background_height)
                         .translate(origin),
-                    description.background.shade.colour(cx.tint),
+                    description.background.shade.colour(cx.tint()),
                 );
                 description
                     .label
                     .growing(AutoSize::Left)
                     .translated(origin)
-                    .paint(cx.painter, &context.text(text), cx.tint);
+                    .paint(cx.painter, &context.text(text), cx.tint());
             }
         }
     }

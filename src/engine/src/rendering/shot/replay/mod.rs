@@ -25,6 +25,11 @@ pub use recorder::OutputFolderError;
 pub use timeline::TimelineError;
 pub use trace::{TraceColumns, TraceRow};
 
+#[cfg(test)]
+pub(crate) use driver::inject_mouse;
+#[cfg(test)]
+pub(crate) use schedule::MouseAction;
+
 use super::config::ReplayRequest;
 use crate::rendering::frame_capture::ReadbackError;
 use recorder::{FrameStamp, Recorder, RecorderError};

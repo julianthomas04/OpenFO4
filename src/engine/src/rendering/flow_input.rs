@@ -6,7 +6,9 @@ use winit::keyboard::KeyCode;
 
 use super::grab_input::SpinButton;
 use super::load_transition::routed_art_key;
+use super::mouse_capture::MouseOwner;
 use super::pipboy_key::{self, PipboyKeyInput};
+use super::quick_loot_input;
 use super::stream_settle::{self, ColliderSettle, StreamReport};
 use super::{ResolvedTarget, State};
 use crate::game_flow::{FlowAction, FlowEvent, Phase, SpawnLocation, StreamCounts};
@@ -90,14 +92,27 @@ impl State {
         pipboy_key::follow(self, PipboyKeyInput::FocusLost);
     }
 
-    /// `lines` is the wheel's travel in lines, positive away from the user.
+    /// `lines` is the wheel's travel in lines, positive away from the user: it moves the
+    /// quick-loot selection while the list takes input, else it scrolls the menu list.
     pub fn handle_wheel(&mut self, lines: f32) {
-        self.flow.scroll(lines);
+        let around = self.quick_loot_surroundings();
+        let flow = &mut self.flow;
+        quick_loot_input::feed_wheel(
+            &mut self.quick_loot_wheel,
+            lines,
+            around,
+            &mut self.sim,
+            |lines| flow.scroll(lines),
+        );
     }
 
     /// Whether the developer window is shown and so takes pointer and keyboard input.
     pub fn developer_window_visible(&self) -> bool {
         self.flow.developer_window_visible() && !self.loading_screen_preview_open()
+    }
+
+    pub fn mouse_owner(&self) -> MouseOwner {
+        self.mouse_capture.owner()
     }
 
     /// Whether the player asked to quit from the main menu.

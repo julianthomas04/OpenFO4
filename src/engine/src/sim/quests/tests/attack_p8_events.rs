@@ -8,10 +8,8 @@ use crate::assets::db::quest_world::{CellRow, QuestWorldRows};
 use crate::assets::db::story_manager::{NodeQuest, StoryManagerTree, StoryNode, StoryNodeKind};
 use crate::conditions::test_support::{condition, record_param, with_params};
 use crate::conditions::{GET_EVENT_DATA, GET_IN_CURRENT_LOCATION};
-use crate::sim::pipboy::inventory::ItemDetails;
-use crate::sim::pipboy::{
-    InventoryCategory, ItemDefinition, ItemKind, MarkerDiscoveryStart, PipBoyCatalog,
-};
+use crate::sim::inventory::{InventoryCategory, ItemDefinition, ItemDetails, ItemKind};
+use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyCatalog};
 use crate::sim::quests::debug_commands::{
     DebugCommandError, DebugQuestCommand, parse_debug_script,
 };

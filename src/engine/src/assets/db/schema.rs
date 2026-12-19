@@ -32,6 +32,10 @@ const PLACED_OBJECT_LIGHT_COLUMNS: &[&str] = &[
 
 const PLACED_OBJECT_RAGDOLL_POSE_COLUMNS: &[&str] = &["ragdoll_pose"];
 const PLACED_OBJECT_ITEM_COLUMNS: &[&str] = &["item_count", "owner", "leveled_item"];
+const PLACED_OBJECT_LOCK_COLUMNS: &[&str] = &["lock_level", "lock_key", "lock_flags"];
+const PLACED_OBJECT_OWNER_RANK_COLUMNS: &[&str] = &["owner_rank"];
+const CONTAINER_COLUMNS: &[&str] = &["take_all_sound", "filter_list"];
+const LEVELED_ITEM_COLUMNS: &[&str] = &["chance_none_global", "max_count"];
 const ITEM_MARKER_COLUMNS: &[&str] = &["is_marker"];
 const MISC_COMPONENT_COLUMNS: &[&str] = &["form_key", "component", "count"];
 const NPC_FACTION_COLUMNS: &[&str] = &["npc", "faction", "rank"];
@@ -362,6 +366,10 @@ pub enum ColumnGroup {
     PlacedObjectLight,
     PlacedObjectRagdollPose,
     PlacedObjectItem,
+    PlacedObjectLock,
+    PlacedObjectOwnerRank,
+    Container,
+    LeveledItem,
     ItemMarker,
     MiscComponent,
     NpcFaction,
@@ -418,6 +426,10 @@ impl std::fmt::Display for ColumnGroup {
             Self::PlacedObjectLight => "placed object light",
             Self::PlacedObjectRagdollPose => "placed object ragdoll pose",
             Self::PlacedObjectItem => "placed object item",
+            Self::PlacedObjectLock => "placed object lock",
+            Self::PlacedObjectOwnerRank => "placed object owner rank",
+            Self::Container => "container",
+            Self::LeveledItem => "leveled item",
             Self::ItemMarker => "item marker",
             Self::MiscComponent => "misc component",
             Self::NpcFaction => "NPC faction",
@@ -674,6 +686,14 @@ pub struct DbSchema {
     pub placed_object_ragdoll_pose_column_present: bool,
     /// `placed_objects.item_count`, `owner` and `leveled_item`, all or none.
     pub placed_object_item_columns_present: bool,
+    /// `placed_objects.lock_level`, `lock_key` and `lock_flags`, all or none.
+    pub placed_object_lock_columns_present: bool,
+    /// `placed_objects.owner_rank`.
+    pub placed_object_owner_rank_column_present: bool,
+    /// `containers.take_all_sound` and `filter_list`, both or none.
+    pub container_columns_present: bool,
+    /// `leveled_items.chance_none_global` and `max_count`, both or none.
+    pub leveled_item_columns_present: bool,
     pub item_marker_column_present: bool,
     pub misc_components_table_present: bool,
     pub npc_factions_table_present: bool,
@@ -759,6 +779,30 @@ impl DbSchema {
                 ColumnGroup::PlacedObjectItem,
                 "placed_objects",
                 PLACED_OBJECT_ITEM_COLUMNS,
+            )?,
+            placed_object_lock_columns_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedObjectLock,
+                "placed_objects",
+                PLACED_OBJECT_LOCK_COLUMNS,
+            )?,
+            placed_object_owner_rank_column_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedObjectOwnerRank,
+                "placed_objects",
+                PLACED_OBJECT_OWNER_RANK_COLUMNS,
+            )?,
+            container_columns_present: column_group_present(
+                conn,
+                ColumnGroup::Container,
+                "containers",
+                CONTAINER_COLUMNS,
+            )?,
+            leveled_item_columns_present: column_group_present(
+                conn,
+                ColumnGroup::LeveledItem,
+                "leveled_items",
+                LEVELED_ITEM_COLUMNS,
             )?,
             item_marker_column_present: column_group_present(
                 conn,
@@ -1024,6 +1068,26 @@ impl DbSchema {
                     "placed_objects.item_count/owner/leveled_item columns missing (database predates item pickup conversion); every placed item counts as one unit and none is owned"
                 );
             }
+            if !self.placed_object_lock_columns_present {
+                tracing::warn!(
+                    "placed_objects.lock_level/lock_key/lock_flags columns missing (database predates lock conversion); every placed container counts as unlocked"
+                );
+            }
+            if !self.placed_object_owner_rank_column_present {
+                tracing::warn!(
+                    "placed_objects.owner_rank column missing (database predates owner rank conversion); no faction rank is required to use an owned container"
+                );
+            }
+            if !self.container_columns_present {
+                tracing::warn!(
+                    "containers.take_all_sound/filter_list columns missing (database predates container extras conversion); containers play no take-all sound and accept any item"
+                );
+            }
+            if !self.leveled_item_columns_present {
+                tracing::warn!(
+                    "leveled_items.chance_none_global/max_count columns missing (database predates leveled list extras conversion); no list has a chance none global or a maximum count"
+                );
+            }
             if !self.item_marker_column_present {
                 tracing::warn!(
                     "items.is_marker column missing (database predates item pickup conversion); whether an item is a CK-only marker is unknown, so no non-weapon item spawns in the world"
@@ -1210,6 +1274,34 @@ pub fn placed_object_item_select_list(schema: DbSchema, prefix: &str) -> String 
         PLACED_OBJECT_ITEM_COLUMNS,
         schema.placed_object_item_columns_present,
         prefix,
+    )
+}
+
+pub fn placed_object_lock_select_list(schema: DbSchema, prefix: &str) -> String {
+    select_list(
+        PLACED_OBJECT_LOCK_COLUMNS,
+        schema.placed_object_lock_columns_present,
+        prefix,
+    )
+}
+
+pub fn placed_object_owner_rank_select_list(schema: DbSchema, prefix: &str) -> String {
+    select_list(
+        PLACED_OBJECT_OWNER_RANK_COLUMNS,
+        schema.placed_object_owner_rank_column_present,
+        prefix,
+    )
+}
+
+pub fn container_select_list(schema: DbSchema) -> String {
+    select_list(CONTAINER_COLUMNS, schema.container_columns_present, "")
+}
+
+pub fn leveled_item_select_list(schema: DbSchema) -> String {
+    select_list(
+        LEVELED_ITEM_COLUMNS,
+        schema.leveled_item_columns_present,
+        "",
     )
 }
 

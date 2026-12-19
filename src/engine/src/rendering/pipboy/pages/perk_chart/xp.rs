@@ -5,9 +5,9 @@ use egui::{Pos2, Rect, Vec2};
 use super::frame::{brackets, outline_rect};
 use super::layout::{ChartLayout, XpLayout, rgba};
 use crate::rendering::pipboy::bottom_bar::xp_fraction;
-use crate::rendering::pipboy::paint::{fill, tinted};
-use crate::rendering::pipboy::scaleform_text::paint_field;
 use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::paint::{fill, tinted};
+use crate::rendering::scaleform::scaleform_text::paint_field;
 use crate::sim::pipboy::PipBoyModel;
 
 fn holder_rect(xp: &XpLayout) -> Rect {
@@ -78,9 +78,9 @@ mod tests {
     use egui::Color32;
 
     use super::*;
-    use crate::rendering::pipboy::fonts::Weight;
     use crate::rendering::pipboy::pages::perk_chart::layout::Text;
     use crate::rendering::pipboy::pages::perk_chart::layout::xp::BracketLayout;
+    use crate::rendering::scaleform::fonts::Weight;
     use crate::ui_layout::test_support::text_field;
 
     fn layout() -> XpLayout {

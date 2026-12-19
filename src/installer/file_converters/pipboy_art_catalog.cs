@@ -87,6 +87,7 @@ namespace AssetConverter
         public const string LevelUpMenu = "LevelUpMenu.swf";
         public const string LoadingScreen = "LoadingMenu.swf";
         public const string HudMenu = "HUDMenu.swf";
+        public const string ContainerScreen = "ContainerMenu.swf";
 
         public const string PerkCardClassPrefix = "PerkClip";
         public const string PerkMovieFolder = @"Components\VaultBoys\Perks\";
@@ -249,6 +250,37 @@ namespace AssetConverter
             new("map/door_marker", MapPage, Class("DoorMarker"), FrameSelection.EveryFrame),
             new("map/power_armor_marker", MapPage, Class("PowerArmorLocMarker"), FrameSelection.EveryFrame),
             new(LoadingIconClipId, LoadingScreen, new SymbolRef.AnimatedContentOf(Child(Class(LoadingScreenMenuClass), "VaultTecLogo_mc")), FrameSelection.EveryFrame),
+        ];
+
+        const string QuickContainerItemClass = "QuickContainerItem";
+        const string ContainerListEntryClass = "ContainerListEntry";
+        const string ContainerEntryIconsInstance = "LeftIcon_mc";
+
+        /// <summary>
+        /// The art of the quick-loot widget and the container screen that axis-aligned shapes cannot draw: the row icons of both lists,
+        /// the entry frame, the header, list scroll and quantity scrollbar arrows (the right and down arrows are the same symbols turned
+        /// round) and the quantity menu's bracket (the right bracket is the same symbol turned round). The item card of the container
+        /// screen shows the glyphs of the Pip-Boy's item card, which <see cref="Icons"/> and <see cref="DamageIcons"/> hold, and its
+        /// weight and caps glyphs are the Pip-Boy shell's.
+        /// </summary>
+        public static IReadOnlyList<NamedSymbolClipSource> ContainerSymbols { get; } =
+        [
+            Icon("quickloot/better", HudMenu, Child(Class(QuickContainerItemClass), "BetterIcon_mc")),
+            Icon("quickloot/favourite", HudMenu, Child(Class(QuickContainerItemClass), "FavoriteIcon_mc")),
+            Icon("quickloot/legendary", HudMenu, Child(Class(QuickContainerItemClass), "LegendaryIcon_mc")),
+            Icon("quickloot/search_tag", HudMenu, Child(Class(QuickContainerItemClass), "TaggedForSearchIcon_mc")),
+            Icon("container/equip", ContainerScreen, Child(Child(Class(ContainerListEntryClass), ContainerEntryIconsInstance), "EquipIcon_mc")),
+            Icon("container/barter", ContainerScreen, Child(Child(Class(ContainerListEntryClass), ContainerEntryIconsInstance), "BarterIcon_mc")),
+            Icon("container/best", ContainerScreen, Child(Child(Class(ContainerListEntryClass), ContainerEntryIconsInstance), "BestIcon_mc")),
+            Icon("container/favourite", ContainerScreen, Child(Class(ContainerListEntryClass), "FavoriteIcon_mc")),
+            Icon("container/legendary", ContainerScreen, Child(Class(ContainerListEntryClass), "LegendaryIcon_mc")),
+            Icon("container/search_tag", ContainerScreen, Child(Class(ContainerListEntryClass), "TaggedForSearchIcon_mc")),
+            Icon("container/entry_border", ContainerScreen, Child(Class(ContainerListEntryClass), "border")),
+            Icon("container/header_arrow", ContainerScreen, Class("HeaderArrow")),
+            Icon("container/scroll_arrow", ContainerScreen, Child(Class("ContainerList"), "ScrollUp")),
+            Icon("container/scrollbar_arrow", ContainerScreen, Child(Class("Option_Scrollbar"), "LeftArrow_mc")),
+            Icon("container/quantity_bracket", ContainerScreen,
+                Child(Child(Class("Shared.AS3.QuantityMenu"), "QuantityBracketHolder_mc"), "QuantityMenuLeftBracket_mc")),
         ];
 
         public const string LoadingIconClipId = "loading/vault_tec_logo";

@@ -10,6 +10,7 @@ fn target_name(target: AimTarget) -> String {
     match target {
         AimTarget::Nothing => "Nothing".to_owned(),
         AimTarget::Activatable => "Activatable".to_owned(),
+        AimTarget::Container(_) => "Container".to_owned(),
         AimTarget::Grabbable(_) => "Grabbable".to_owned(),
         AimTarget::Item { body, .. } => format!("Item({body:?})"),
     }

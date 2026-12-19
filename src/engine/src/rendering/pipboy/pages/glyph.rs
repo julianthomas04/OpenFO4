@@ -5,9 +5,9 @@ use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, Pos2, Shape, Vec2};
 
 use crate::assets::pipboy_art::ArtClip;
-use crate::rendering::pipboy::art::ArtSprite;
-use crate::rendering::pipboy::paint::draw_sprite;
 use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::art::ArtSprite;
+use crate::rendering::scaleform::paint::draw_sprite;
 
 /// Frame 0 of `clip` with its registration point at `at`, drawn through `painter` (which may
 /// clip it) at `symbol_scale` times its authored size.

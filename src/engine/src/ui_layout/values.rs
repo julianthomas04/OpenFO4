@@ -78,6 +78,24 @@ impl Matrix {
         )
     }
 
+    /// The matrix that undoes this one, or `None` when it flattens the plane.
+    #[must_use]
+    pub fn inverse(&self) -> Option<Matrix> {
+        let det = self.a * self.d - self.b * self.c;
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let (a, b, c, d) = (self.d / det, -self.b / det, -self.c / det, self.a / det);
+        Some(Matrix {
+            a,
+            b,
+            c,
+            d,
+            tx: -(a * self.tx + c * self.ty),
+            ty: -(b * self.tx + d * self.ty),
+        })
+    }
+
     pub fn is_axis_aligned(&self) -> bool {
         self.b == 0.0 && self.c == 0.0
     }
@@ -182,7 +200,26 @@ pub enum Align {
     Justify,
 }
 
-/// A text field as authored: character data plus placement.
+/// How a field's text is set: as HTML, which keeps the format of the field's authored HTML run,
+/// or as plain text, which takes the field's own record format (see [`TextField::set_as`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextSetting {
+    Html,
+    Plain,
+}
+
+/// The paragraph format of a text field's own record.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecordFormat {
+    pub align: Align,
+    pub left_margin: f32,
+    pub right_margin: f32,
+    pub indent: f32,
+    pub leading: f32,
+}
+
+/// A text field as authored: character data plus placement. Its format is the authored HTML
+/// run's where the field has one, else its record's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextField {
     /// Authored bounds `[xmin, ymin, xmax, ymax]` in the field's own space.
@@ -203,13 +240,58 @@ pub struct TextField {
     pub html: bool,
     pub initial_text: Option<String>,
     pub placement: Placement,
+    /// The record's own format, which text set as plain text takes.
+    pub record: RecordFormat,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+impl TextField {
+    /// The field as it shows text set the way `setting` says. Text set as HTML keeps the authored
+    /// HTML run's format. Text set as plain text drops the run's letter spacing, measured in the
+    /// original (job `20261214-0953-cl_xfer_keys`, 1600 x 900: the transfer screen's player header,
+    /// set as plain text, 184 px wide against 191 px drawn with its run's letter spacing), and
+    /// takes the record's align, margins, indent and leading. Assumption, unmeasured: the
+    /// paragraph attributes; for the fields drawn so far the record and the HTML run agree on them.
+    #[must_use]
+    pub fn set_as(&self, setting: TextSetting) -> Self {
+        match setting {
+            TextSetting::Html => self.clone(),
+            TextSetting::Plain => Self {
+                align: self.record.align,
+                left_margin: self.record.left_margin,
+                right_margin: self.record.right_margin,
+                indent: self.record.indent,
+                leading: self.record.leading,
+                letter_spacing: 0.0,
+                ..self.clone()
+            },
+        }
+    }
+}
+
+/// One colour stop of a gradient fill: `ratio` runs 0 to 255 along the gradient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct GradientStop {
+    pub ratio: u8,
+    pub color: [u8; 4],
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 pub struct Fill {
     #[serde(rename = "type")]
     pub kind: String,
     pub color: Option<[u8; 4]>,
+    /// A gradient fill's gradient space in the shape's pixels.
+    #[serde(default)]
+    pub matrix: Option<Matrix>,
+    /// A gradient fill's stops, in ratio order.
+    #[serde(default)]
+    pub stops: Vec<GradientStop>,
+    /// A gradient fill's spread mode, 0 being pad.
+    #[serde(default)]
+    pub spread: Option<u8>,
+    /// A gradient fill's colour interpolation, 0 being in RGB.
+    #[serde(default)]
+    pub interpolation: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

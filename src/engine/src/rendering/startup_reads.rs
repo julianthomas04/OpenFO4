@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::container_lock::LockPrompts;
 use super::door_prompt::DoorPrompts;
 use super::hud;
 use super::item_feedback::load_too_heavy_text;
@@ -32,6 +33,7 @@ pub(super) struct StartupDbReads {
     pub teleports: HashMap<String, ResolvedTarget>,
     pub door_prompts: DoorPrompts,
     pub item_prompts: ItemPrompts,
+    pub lock_prompts: LockPrompts,
     pub player_owners: PlayerOwners,
     pub refusal_texts: HashMap<&'static str, Arc<str>>,
     pub too_heavy_text: Arc<str>,
@@ -56,8 +58,8 @@ pub(super) struct StartupDbReads {
 }
 
 impl StartupDbReads {
-    /// Every read except the spawn locations and the door prompt, item prompt, refusal text,
-    /// too-heavy text and walk-in settings degrades to an empty or default value on failure and
+    /// Every read except the spawn locations and the door prompt, item prompt, lock prompt,
+    /// refusal text, too-heavy text and walk-in settings degrades to an empty or default value on failure and
     /// reports it; the engine still runs.
     pub(super) fn load(db_path: &str, start_mode: StartMode) -> Result<Self, StartupError> {
         let spawn_locations = match start_mode {
@@ -70,6 +72,7 @@ impl StartupDbReads {
         let teleport_rows = Self::load_teleport_rows(&db);
         let door_prompts = DoorPrompts::load(&db, &teleport_rows)?;
         let item_prompts = ItemPrompts::load(&db)?;
+        let lock_prompts = LockPrompts::load(&db)?;
         let player_owners = PlayerOwners::load(&db).map_err(StartupError::PlayerOwners)?;
         let refusal_texts = refusal_texts::load(&db)?;
         let too_heavy_text = load_too_heavy_text(&db)?;
@@ -92,6 +95,7 @@ impl StartupDbReads {
             teleports: State::build_teleports(&db, &teleport_rows),
             door_prompts,
             item_prompts,
+            lock_prompts,
             player_owners,
             refusal_texts,
             too_heavy_text,

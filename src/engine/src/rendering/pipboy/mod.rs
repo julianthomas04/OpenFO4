@@ -3,23 +3,16 @@
 //! (`OPENFO4_PIPBOY_OVERLAY`, the screenshot mode). The hint bar always lies over the window.
 //! Reads `sim::pipboy::PipBoySnapshot`, emits `PipBoyAction`s.
 
-pub mod art;
 pub mod bottom_bar;
-pub mod fonts;
 pub mod grid_view;
 pub mod header;
-pub mod hint_bar;
 pub mod input;
 pub mod nav;
 pub mod notice;
 pub mod pages;
-pub mod paint;
 pub mod perk_grid;
-pub mod scaleform_text;
 pub mod screen_mapping;
 pub mod screen_texture;
-pub mod scrolling_list;
-pub mod shapes;
 pub mod stage;
 pub mod summary;
 pub mod tab;
@@ -36,12 +29,9 @@ use egui::{Color32, Id, LayerId, Order, Pos2, RawInput, Rect, Vec2};
 use winit::event::WindowEvent;
 use winit::keyboard::KeyCode;
 
-use self::art::ArtCache;
 use self::bottom_bar::{BarInputs, BottomBarLayout};
-use self::fonts::PipBoyFonts;
 use self::grid_view::GridViewHint;
 use self::header::{Chrome, ChromeHit, HeaderLayout};
-use self::hint_bar::{HintBarLayout, ScreenFit};
 use self::input::{InputTranslator, ShellInput};
 use self::nav::{Nav, Screen, Step};
 use self::notice::{NoticeLine, PERK_CHART_LINE_TOP, SHELL_LINE_TOP};
@@ -50,13 +40,18 @@ use self::perk_grid::{PerkGridError, PerkGridTextures};
 use self::screen_mapping::{ProjectedScreen, ScreenMapping};
 use self::screen_texture::{ScreenTexture, ScreenTextureError};
 use self::stage::{StageFit, Stages};
-use self::tab::{HintKey, InputResult, NavInput, ShellRequest, Tab, TabContext};
+use self::tab::{InputResult, ShellRequest, Tab, TabContext};
 use self::world_map_texture::{WorldMapImage, WorldMapTextureError};
 use crate::assets::layout;
 use crate::assets::pipboy_art::{ArtLibrary, ArtManifestError};
 use crate::rendering::egui_pass::{EguiPass, EguiTarget};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
+use crate::rendering::hud::DisplayView;
+use crate::rendering::scaleform::art::ArtCache;
+use crate::rendering::scaleform::fonts::PipBoyFonts;
+use crate::rendering::scaleform::hint_bar::{self, ButtonHint, HintBarLayout, HintKey, ScreenFit};
+use crate::rendering::scaleform::nav_input::NavInput;
 use crate::rendering::skinning::materials::CharacterGpuContext;
 use crate::rendering::texture_streaming::residency::TextureResidency;
 use crate::rendering::ui_colour::{UiColourSet, UiColours};
@@ -268,7 +263,7 @@ pub struct PipBoyScreen {
     /// The hint bar's context.
     hint_ctx: egui::Context,
     /// The hints the shell asked for this frame, painted after it.
-    hints: Vec<tab::ButtonHint>,
+    hints: Vec<ButtonHint>,
     /// Where the wrist screen is; `None` shows the stage over the window.
     wrist: Option<WristScreen>,
     /// Full white in the Pip-Boy colour: the pages, header, bottom bar and message line.
@@ -703,7 +698,7 @@ impl PipBoyScreen {
     }
 
     /// Paints `hints` in the screen-space hint bar, over everything else.
-    fn paint_hints(&self, ctx: &egui::Context, fit: &ScreenFit, hints: &[tab::ButtonHint]) {
+    fn paint_hints(&self, ctx: &egui::Context, fit: &ScreenFit, hints: &[ButtonHint]) {
         ctx.set_transform_layer(hint_layer(), fit.transform);
         let painter = ctx.layer_painter(hint_layer()).with_clip_rect(fit.visible);
         self.hint_bar.paint(
@@ -773,6 +768,17 @@ pub struct PipBoy {
     opened_at: Option<Instant>,
 }
 
+/// The renderer of the stage and the wrist screen it draws into when the Pip-Boy is on the wrist.
+fn stage_pass_and_wrist_screen(
+    device: &wgpu::Device,
+    surface_format: wgpu::TextureFormat,
+) -> (EguiPass, ScreenTexture) {
+    let pass = EguiPass::in_display_space(device, surface_format);
+    // The wrist and the window share the display-space pass, so both blend on encoded values.
+    let screen_texture = ScreenTexture::new(device, pass.target_format());
+    (pass, screen_texture)
+}
+
 impl PipBoy {
     pub fn new(
         device: &wgpu::Device,
@@ -784,11 +790,12 @@ impl PipBoy {
         safe_zone: SafeZone,
     ) -> anyhow::Result<Self> {
         let fonts = PipBoyFonts::load(Path::new(&layout::fonts_dir(asset_root)))?;
+        let (pass, screen_texture) = stage_pass_and_wrist_screen(device, surface_format);
         Ok(Self {
             screen: PipBoyScreen::new(fonts, art_library, layout, colours, safe_zone)?,
-            pass: EguiPass::new(device, surface_format),
-            hint_pass: EguiPass::new(device, surface_format),
-            screen_texture: ScreenTexture::new(device, surface_format),
+            pass,
+            hint_pass: EguiPass::in_display_space(device, surface_format),
+            screen_texture,
             overlay_only: overlay_from_env()?,
             screen_lit: true,
             open: false,
@@ -857,21 +864,14 @@ impl PipBoy {
         self.screen.art_library.require_marker_clips(marker_types)
     }
 
-    /// Loads the perk chart's poster textures and installs the overlay's multiply pipeline; run
-    /// once at startup.
+    /// Loads the perk chart's poster textures and installs the overlay's multiply pipeline, which
+    /// renders in the format the pass draws in; run once at startup.
     pub fn load_perk_grid(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        surface_format: wgpu::TextureFormat,
     ) -> Result<(), PerkGridError> {
-        let textures = perk_grid::load(
-            device,
-            queue,
-            &mut self.pass,
-            &self.asset_root,
-            surface_format,
-        )?;
+        let textures = perk_grid::load(device, queue, &mut self.pass, &self.asset_root)?;
         self.screen.set_perk_grid(textures);
         Ok(())
     }
@@ -1012,7 +1012,7 @@ impl PipBoy {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        view: DisplayView<'_>,
         size_in_pixels: [u32; 2],
         profiler: &GpuProfiler,
     ) {
@@ -1022,7 +1022,7 @@ impl PipBoy {
         if let Some((output, pixels_per_point)) = frame.stage {
             let target = EguiTarget {
                 label: "Pip-Boy Pass",
-                view,
+                view: view.0,
                 size_in_pixels,
                 pixels_per_point,
                 profiled_as: GpuPass::Hud,
@@ -1041,7 +1041,7 @@ impl PipBoy {
         if let Some(hints) = frame.hints {
             let target = EguiTarget {
                 label: "Pip-Boy Hint Pass",
-                view,
+                view: view.0,
                 size_in_pixels,
                 pixels_per_point: hints.pixels_per_point,
                 profiled_as: GpuPass::Hud,

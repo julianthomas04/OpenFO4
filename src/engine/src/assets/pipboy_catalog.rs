@@ -13,14 +13,16 @@ use crate::assets::db::special_attributes::SpecialAttributeRow;
 use crate::assets::layout::texture_key;
 use crate::bethesda_space::position_to_engine;
 use crate::game_flow::spawn_locations::COMMONWEALTH as COMMONWEALTH_WORLDSPACE;
-use crate::sim::pipboy::character::{SpecialText, SpecialTexts};
-use crate::sim::pipboy::inventory::{
-    ApparelStats, ComponentAmount, DamageType, DamageValue, ItemDetails, WeaponStats,
+use crate::sim::inventory::{
+    ApparelStats, ComponentAmount, DamageType, DamageValue, InventoryCategory, ItemDefinition,
+    ItemDetails, ItemKind, WeaponStats,
 };
+use crate::sim::limb::Limb;
+use crate::sim::pipboy::character::{SpecialText, SpecialTexts};
 use crate::sim::pipboy::perks::{PerkChartSlot, PerkRank};
 use crate::sim::pipboy::{
-    InventoryCategory, ItemDefinition, ItemKind, Limb, MapMarker, MapMarkerId, PerkDefinition,
-    PerkId, PipBoyCatalog, Sex, Special, WorldMap, WorldMapProjection,
+    MapMarker, MapMarkerId, PerkDefinition, PerkId, PipBoyCatalog, Sex, Special, WorldMap,
+    WorldMapProjection,
 };
 
 const MARKER_DISCOVERED_FLAG: u8 = 0x01;

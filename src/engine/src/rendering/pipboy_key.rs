@@ -140,6 +140,12 @@ impl PipboyKey {
         }
     }
 
+    /// A press the open container screen took (it closes on the press): its release, whenever it
+    /// comes, opens and closes nothing.
+    fn swallow(&mut self) {
+        self.press = Press::Spent;
+    }
+
     /// Forgets the press without acting: its release can no longer be seen (the window lost the
     /// focus, a menu took the key) or the menu changed under it.
     fn cancel(&mut self) {
@@ -151,6 +157,8 @@ impl PipboyKey {
 pub(super) trait PipboyKeyHost {
     fn pipboy_key_mut(&mut self) -> &mut PipboyKey;
     fn menu_open(&self) -> bool;
+    /// Whether a menu other than the Pip-Boy takes Tab on its press (the container screen closes on it).
+    fn menu_takes_tab_press(&self) -> bool;
     /// Whether the keyboard drives the game: no menu, loading screen or preview takes it.
     fn keyboard_live(&self) -> bool;
     fn open_menu(&mut self);
@@ -182,6 +190,14 @@ pub(super) fn follow(host: &mut impl PipboyKeyHost, input: PipboyKeyInput) -> bo
     match input {
         PipboyKeyInput::Tab(_) | PipboyKeyInput::Frame(_) if !live => {
             host.pipboy_key_mut().cancel();
+            false
+        }
+        PipboyKeyInput::Tab(event)
+            if event.is_pressed && !event.is_synthetic && host.menu_takes_tab_press() =>
+        {
+            if !event.is_repeat {
+                host.pipboy_key_mut().swallow();
+            }
             false
         }
         PipboyKeyInput::Tab(event) => {
@@ -265,6 +281,7 @@ mod tests {
         key: PipboyKey,
         open: bool,
         live: bool,
+        takes_tab: bool,
         log: Vec<&'static str>,
     }
 
@@ -274,6 +291,7 @@ mod tests {
                 key: PipboyKey::new(settings()),
                 open: false,
                 live: true,
+                takes_tab: false,
                 log: Vec::new(),
             }
         }
@@ -311,6 +329,10 @@ mod tests {
 
         fn menu_open(&self) -> bool {
             self.open
+        }
+
+        fn menu_takes_tab_press(&self) -> bool {
+            self.takes_tab
         }
 
         fn keyboard_live(&self) -> bool {
@@ -565,6 +587,124 @@ mod tests {
         host.open = false;
         inject_key(&mut host, KeyCode::KeyW, false);
         assert_eq!(host.log, ["open", "to pipboy", "to game"]);
+    }
+
+    /// The open container screen: it takes the press (and closes on it), the host then clears the
+    /// flag as the screen closes.
+    fn container_screen_closed_by(host: &mut Host) {
+        host.takes_tab = false;
+        follow(host, PipboyKeyInput::MenuChanged);
+    }
+
+    #[test]
+    fn a_tab_press_the_container_screen_takes_is_left_to_it_and_its_release_opens_nothing() {
+        let mut host = Host::new();
+        host.takes_tab = true;
+
+        assert!(
+            !host.tab(true),
+            "the press goes on to the screen, which closes on it"
+        );
+        container_screen_closed_by(&mut host);
+        host.frame(FRAME);
+        assert!(host.tab(false));
+
+        assert!(host.log.is_empty(), "{:?}", host.log);
+        assert!(!host.open);
+    }
+
+    #[test]
+    fn the_release_of_a_swallowed_press_opens_nothing_even_when_the_screen_is_still_up() {
+        let mut host = Host::new();
+        host.takes_tab = true;
+
+        host.tab(true);
+        host.frame(FRAME);
+        host.takes_tab = false;
+        host.tab(false);
+
+        assert!(host.log.is_empty(), "{:?}", host.log);
+    }
+
+    #[test]
+    fn a_later_tab_press_after_a_swallowed_one_opens_the_pipboy_as_usual() {
+        let mut host = Host::new();
+        host.takes_tab = true;
+        host.tab(true);
+        container_screen_closed_by(&mut host);
+        host.tab(false);
+
+        host.tab(true);
+        host.hold(ms(50));
+        host.tab(false);
+
+        assert_eq!(host.log, ["open"]);
+    }
+
+    #[test]
+    fn a_swallowed_release_does_not_leak_into_the_next_press_when_another_key_comes_between() {
+        let mut host = Host::new();
+        host.takes_tab = true;
+        host.tab(true);
+        container_screen_closed_by(&mut host);
+        // Tab stays down while another menu key goes down and up.
+        inject_key(&mut host, KeyCode::KeyQ, true);
+        inject_key(&mut host, KeyCode::KeyQ, false);
+        host.tab(false);
+        assert!(
+            host.log
+                .iter()
+                .all(|entry| *entry != "open" && *entry != "close")
+        );
+
+        host.tab(true);
+        host.hold(ms(50));
+        host.tab(false);
+
+        assert_eq!(host.log.iter().filter(|entry| **entry == "open").count(), 1);
+        assert!(host.open);
+    }
+
+    #[test]
+    fn the_release_of_a_swallowed_press_does_not_close_a_pipboy_opened_meanwhile() {
+        let mut host = Host::new();
+        host.takes_tab = true;
+        host.tab(true);
+        container_screen_closed_by(&mut host);
+        host.menu_toggled_by_another_key();
+        assert!(host.open);
+
+        host.tab(false);
+
+        assert!(host.open, "{:?}", host.log);
+    }
+
+    #[test]
+    fn a_press_the_container_screen_takes_replaces_a_press_still_pending_from_before() {
+        let mut host = Host::new();
+        host.tab(true);
+        host.takes_tab = true;
+        host.tab(true);
+
+        host.tab(false);
+
+        assert!(host.log.is_empty(), "{:?}", host.log);
+        assert!(!host.open);
+    }
+
+    #[test]
+    fn a_repeat_of_a_tab_the_container_screen_holds_is_left_to_it() {
+        let mut host = Host::new();
+        host.takes_tab = true;
+        host.tab(true);
+        let repeat = TabEvent {
+            is_pressed: true,
+            is_repeat: true,
+            is_synthetic: false,
+        };
+
+        assert!(!route_tab(&mut host, KeyCode::Tab, repeat));
+        assert!(host.log.is_empty(), "{:?}", host.log);
     }
 
     fn ini(text: &str) -> GameIni {

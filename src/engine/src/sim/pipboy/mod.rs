@@ -5,7 +5,6 @@
 pub mod actions;
 pub mod catalog;
 pub mod character;
-pub mod inventory;
 pub mod map;
 pub mod perks;
 pub mod presence;
@@ -15,21 +14,19 @@ pub mod stats;
 pub mod workshops;
 
 #[cfg(test)]
-pub(super) mod test_support;
+pub(in crate::sim) mod test_support;
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use glam::Vec3;
 
+use super::inventory::{Inventory, ItemId, SortMode};
 use super::world_clock::GameClock;
 
 pub use actions::{ActionEffects, DroppedStack, PipBoyAction, PipBoyActionError};
-pub use catalog::{ItemDefinition, ItemKind, PipBoyCatalog};
-pub use character::{Character, Limb, Sex, Special};
-pub use inventory::{
-    DamageType, Inventory, InventoryCategory, InventoryError, InventoryItem, ItemId,
-};
+pub use catalog::PipBoyCatalog;
+pub use character::{Character, Sex, Special};
 pub use map::{MapMarker, MapMarkerId, MarkerDiscoveryStart, WorldMap, WorldMapProjection};
 pub use perks::{OwnedPerks, PerkDefinition, PerkId};
 pub use presence::PipBoyPresence;
@@ -38,12 +35,22 @@ pub use radio::{Radio, StationId};
 pub use stats::StatCategory;
 pub use workshops::Settlement;
 
+/// The bottle cap record (`Caps001`, a MISC record of `Fallout4.esm`): the game's currency, which
+/// the player holds as [`PipBoyModel::caps`] and not as an inventory stack.
+pub const CAPS_FORM_KEY: &str = "00000F:Fallout4.esm";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PipBoyModel {
     pub open: bool,
     pub catalog: Arc<PipBoyCatalog>,
     pub character: Character,
     pub inventory: Inventory,
+    pub caps: u32,
+    pub carry_capacity: f32,
+    /// Sort mode per category, indexed by `InventoryCategory as usize`.
+    pub sort: [SortMode; 7],
+    /// Components tagged for search (JUNK component view).
+    pub tagged_components: Vec<String>,
     pub perks: OwnedPerks,
     pub quests: Vec<Quest>,
     pub settlements: Vec<Settlement>,
@@ -91,10 +98,11 @@ impl PipBoyModel {
             open: false,
             catalog,
             character,
-            inventory: Inventory {
-                carry_capacity: STARTING_CARRY_CAPACITY,
-                ..Inventory::default()
-            },
+            inventory: Inventory::default(),
+            caps: 0,
+            carry_capacity: STARTING_CARRY_CAPACITY,
+            sort: [SortMode::default(); 7],
+            tagged_components: Vec::new(),
             perks: OwnedPerks::default(),
             quests: Vec::new(),
             settlements: Vec::new(),
@@ -165,7 +173,7 @@ mod tests {
             assert_eq!(model.character.special.get(special).bonus, 0);
         }
         assert!(
-            Limb::ALL
+            crate::sim::limb::Limb::ALL
                 .iter()
                 .all(|&limb| (model.character.limbs.get(limb) - 1.0).abs() < f32::EPSILON)
         );

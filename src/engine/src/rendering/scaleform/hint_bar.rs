@@ -5,29 +5,55 @@
 //!
 //! Every menu that shows hints (the Pip-Boy shell, the perk chart) resolves one
 //! [`HintBarLayout`]. A menu whose bar sits at the bottom of the screen paints it with
-//! [`HintBarLayout::paint`] on a painter set up by [`ScreenFit`]; a menu that places the bar in its
-//! own movie and shades it (the perk chart) paints it with [`HintBarLayout::paint_in_movie`].
+//! [`HintBarLayout::paint`] on a painter set up by [`ScreenFit`], over the shaded background the
+//! document gives the bar (the panels' dim, [`panel_fill`]) and with the text's drop shadow; a menu
+//! that places the bar in its own movie and shades it (the perk chart) paints it with
+//! [`HintBarLayout::paint_in_movie`], which draws the backdrop and the text shadow its
+//! [`MoviePlacement`] gives, as the document does not say per menu.
 
 use std::ops::Range;
 
 use egui::emath::TSTransform;
 use egui::{Color32, Painter, Pos2, Rect, Vec2};
 
-use super::paint::{faded, fill};
+use super::paint::{faded, fill, panel_fill};
 use super::scaleform_text::{FieldSpec, FieldStyle, TextAutoSize, natural_width, paint_field};
+use super::shaded_background::{BackdropKeys, BackdropSpec, backdrop_keys};
+use super::shadow::{PixelShadow, paint_pixel_shadowed};
 use super::shapes::{Bracket, Shade, alpha_at_frame, rect_of};
-use super::tab::ButtonHint;
 use crate::rendering::game_settings::SafeZone;
-use crate::ui_layout::button_hint::{ButtonHintKeys, ButtonHintRules};
+use crate::ui_layout::button_hint::{
+    ButtonHintKeys, ButtonHintRules, HintBounds, HintRowPlacement,
+};
 use crate::ui_layout::scaleform_text::{AutoSize, FieldGeometry};
 use crate::ui_layout::set_text::{SetTextKeys, SetTextRules};
 use crate::ui_layout::values::{ColorTransform, TrackKey};
 use crate::ui_layout::{
-    LiteralKey, ModuleKeys, NumberKey, PlacementKey, ShapeKey, StageKey, SymbolTimelineKey,
-    UiLayout, UiLayoutError, key_check_fields,
+    LiteralKey, ModuleKeys, PlacementKey, ShapeKey, StageKey, SymbolTimelineKey, UiLayout,
+    UiLayoutError, key_check_fields,
 };
 
 const MOVIE: &str = "ButtonBarMenu";
+
+/// The hint text's drop shadow of the `ButtonBarMenu` bar (the container screen and the Pip-Boy);
+/// the perk chart's bar has none (see `MoviePlacement::text_shadow`). The document stores none; (b) measured in the original at 1600x900
+/// on the container screen's bar (frames `cl_open_2` of job `20261214-2057-cl_xfer_click2`, and
+/// `xv_B1_post` and `xv_P40_post` of `20261217-1218-cl_xfer_camera_v2`) and the Pip-Boy's
+/// (`pq_list` of job `20261215-0045-quests_pipboy_quests`), on straight glyph edges with held-out
+/// stems (notes `containers-looting_hint-shadow-model.md`): the shadow is the glyph coverage
+/// shifted by exactly one screen pixel right and down, black, at alpha `clamp(K * coverage)` with
+/// K 4.8 (5 to 8 per half), no blur, so any partly covered pixel is fully black, and over it
+/// the neighbouring glyph pixel bleeds in at 0.075 (fits 0.076 to 0.10). Fractional offsets,
+/// blurs and Flash drop shadow fit 2 to 4 times worse. The black is six stacked copies, each at an
+/// alpha that adds up to the text's, standing in for the clamp, which egui cannot draw. The count
+/// is not derived from egui's text coverage curve (its default alpha is not linear in coverage); it
+/// is what the engine's capture wp33 matched on screen: fit 0.039 against the vanilla held-out
+/// 0.061 and 0.088 and a noise floor of 0.03 to 0.04 (note, section "On screen").
+pub(crate) const HINT_SHADOW: PixelShadow = PixelShadow {
+    shift_px: 1.0,
+    black_copies: 6,
+    bleed_share: 0.075,
+};
 
 struct HintBarKeys {
     stage: StageKey,
@@ -35,10 +61,10 @@ struct HintBarKeys {
     left_bracket: ShapeKey,
     right_bracket: ShapeKey,
     hint: ButtonHintKeys,
+    shaded_background: BackdropKeys,
     flash: PlacementKey,
     holder_symbol: SymbolTimelineKey,
     flash_loop: LiteralKey,
-    disabled_alpha: NumberKey,
     set_text: SetTextKeys,
 }
 
@@ -57,6 +83,10 @@ static KEYS: HintBarKeys = HintBarKeys {
         "[Shared.AS3.BSButtonHintBar]/ButtonBracket_Right_mc/@1",
     ),
     hint: ButtonHintKeys::of(MOVIE),
+    shaded_background: backdrop_keys!(
+        MOVIE,
+        "ButtonBarMenu_fla.ButtonBarHolder_1.__setProp_ButtonHintBar_mc_ButtonBarHolder_Layer1_0#ButtonHintBar_mc"
+    ),
     flash: PlacementKey::new(
         MOVIE,
         "[Shared.AS3.BSButtonHint]/IconHolderInstance:Flashing/IconAnimInstance",
@@ -67,7 +97,6 @@ static KEYS: HintBarKeys = HintBarKeys {
         "ButtonBarMenu_fla.BSButtonHint_IconHolder_8.frame60#gotoAndPlay(0)",
         1,
     ),
-    disabled_alpha: NumberKey::new(MOVIE, "Shared.AS3.BSButtonHint.DISABLED_GREY_OUT_ALPHA"),
     set_text: SetTextKeys::new(MOVIE),
 };
 
@@ -77,10 +106,10 @@ key_check_fields!(HintBarKeys {
     left_bracket,
     right_bracket,
     hint,
+    shaded_background,
     flash,
     holder_symbol,
     flash_loop,
-    disabled_alpha,
     set_text,
 });
 
@@ -93,6 +122,110 @@ pub static LAYOUT_KEYS: ModuleKeys = ModuleKeys {
     keys: &[&KEYS],
     resolve: validate,
 };
+
+/// The keys the hint bar names (PC labels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HintKey {
+    Enter,
+    R,
+    T,
+    Q,
+    E,
+    C,
+    Z,
+    X,
+    Ctrl,
+    Alt,
+    Tab,
+    Mouse1,
+    /// The controller's left and right triggers, which some menus name as a hint's PC key.
+    LeftTrigger,
+    RightTrigger,
+}
+
+impl HintKey {
+    pub const ALL: [HintKey; 14] = [
+        HintKey::Enter,
+        HintKey::R,
+        HintKey::T,
+        HintKey::Q,
+        HintKey::E,
+        HintKey::C,
+        HintKey::Z,
+        HintKey::X,
+        HintKey::Ctrl,
+        HintKey::Alt,
+        HintKey::Tab,
+        HintKey::Mouse1,
+        HintKey::LeftTrigger,
+        HintKey::RightTrigger,
+    ];
+
+    /// The key a hint label names, as the movies spell it.
+    pub fn from_label(label: &str) -> Option<HintKey> {
+        Self::ALL.into_iter().find(|key| key.label() == label)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HintKey::Enter => "Enter",
+            HintKey::R => "R",
+            HintKey::T => "T",
+            HintKey::Q => "Q",
+            HintKey::E => "E",
+            HintKey::C => "C",
+            HintKey::Z => "Z",
+            HintKey::X => "X",
+            HintKey::Ctrl => "Ctrl",
+            HintKey::Alt => "Alt",
+            HintKey::Tab => "Tab",
+            HintKey::Mouse1 => "Mouse1",
+            HintKey::LeftTrigger => "LT",
+            HintKey::RightTrigger => "RT",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ButtonHint {
+    pub key: HintKey,
+    /// The key as the menu spells it, where that differs from [`HintKey::label`] ("TAB").
+    pub key_text: Option<String>,
+    pub label: String,
+    pub enabled: bool,
+    pub flashing: bool,
+}
+
+impl ButtonHint {
+    pub fn new(key: HintKey, label: impl Into<String>) -> Self {
+        Self {
+            key,
+            key_text: None,
+            label: label.into(),
+            enabled: true,
+            flashing: false,
+        }
+    }
+
+    /// The hint with its key spelled `text`.
+    #[must_use]
+    pub fn spelled(mut self, text: impl Into<String>) -> Self {
+        self.key_text = Some(text.into());
+        self
+    }
+
+    #[must_use]
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn flashing(mut self, flashing: bool) -> Self {
+        self.flashing = flashing;
+        self
+    }
+}
 
 /// How the hint bar's 1280 x 720 movie maps onto the screen: scaled uniformly to fit, centred,
 /// with the visible rectangle being the whole screen in movie units. The painter's points are
@@ -126,8 +259,11 @@ impl ScreenFit {
 pub struct MoviePlacement {
     /// The bar clip's registration point in the movie.
     pub origin: Pos2,
-    /// The shaded background behind the brackets and the hints.
+    /// The menu's own backdrop behind the brackets and the hints, drawn whatever the bar's
+    /// document declares.
     pub backdrop: Shade,
+    /// The menu's own text shadow, or none where the original draws none.
+    pub text_shadow: Option<PixelShadow>,
 }
 
 /// The hint bar resolved from the layout.
@@ -138,13 +274,15 @@ pub struct HintBarLayout {
     right_bracket: Bracket,
     key_field: FieldSpec,
     hint: ButtonHintRules,
+    /// The bar's own shaded background, which the document turns on or off for the bar that
+    /// [`HintBarLayout::paint`] draws.
+    shaded_background: Option<BackdropSpec>,
     label: FieldSpec,
     /// The top and bottom of a hint's fields relative to the bar's registration point.
     row_extent: [f32; 2],
     /// The key's opacity on each frame of the flashing loop, from the loop's first frame.
     flash_alphas: Vec<f32>,
     fps: f32,
-    disabled_alpha: f32,
     rules: SetTextRules,
 }
 
@@ -231,11 +369,14 @@ impl HintBarLayout {
             right_bracket: Bracket::resolve(layout, &KEYS.right_bracket, false)?,
             key_field,
             hint,
+            shaded_background: BackdropSpec::resolve_when_declared(
+                layout,
+                &KEYS.shaded_background,
+            )?,
             row_extent: row_extent(&key_field.geometry, &label.geometry),
             label,
             flash_alphas: flash_alphas(layout)?,
             fps: stage.fps,
-            disabled_alpha: layout.get(&KEYS.disabled_alpha)? as f32,
             rules: KEYS.set_text.resolve(layout)?,
         })
     }
@@ -269,7 +410,9 @@ impl HintBarLayout {
     }
 
     fn measure(&self, painter: &Painter, layout: &UiLayout, hint: &ButtonHint) -> HintRow {
-        let key = self.hint.key_caption(hint.key.label());
+        let key = self
+            .hint
+            .key_caption(hint.key_text.as_deref().unwrap_or(hint.key.label()));
         let label = self.hint.label_text(&self.rules, layout, &hint.label);
         let key_box = Self::sized_width(painter, &self.key_field, &key);
         let label_box = Self::sized_width(painter, &self.label, &label);
@@ -284,14 +427,14 @@ impl HintBarLayout {
             key,
             label,
             label_shift,
-            left: bounds.left,
-            right: bounds.right,
+            bounds,
         }
     }
 
     /// Paints `hints` as the button bar menu shows them, centred at the bottom of the screen's
-    /// safe rectangle, in a painter whose coordinates are the fit's movie units. `seconds`
-    /// drives the flashing.
+    /// safe rectangle, in a painter whose coordinates are the fit's movie units, over the shaded
+    /// background the bar's document declares (none when it declares none). `seconds` drives the
+    /// flashing.
     #[allow(
         clippy::too_many_arguments,
         reason = "one call per frame from each menu"
@@ -311,7 +454,8 @@ impl HintBarLayout {
             painter,
             layout,
             holder + self.bar_offset,
-            None,
+            self.shaded_background.map(|_| panel_fill(tint)),
+            Some(HINT_SHADOW),
             tint,
             hints,
             seconds,
@@ -319,7 +463,8 @@ impl HintBarLayout {
     }
 
     /// Paints `hints` in the menu's own movie, on a painter whose coordinates are the movie's:
-    /// the bar sits at `placement.origin` over a shaded background.
+    /// the bar sits at `placement.origin` over the menu's own `placement.backdrop`, not over the
+    /// shaded background of the bar's document.
     pub fn paint_in_movie(
         &self,
         painter: &Painter,
@@ -333,7 +478,8 @@ impl HintBarLayout {
             painter,
             layout,
             placement.origin,
-            Some(placement.backdrop),
+            Some(placement.backdrop.colour(tint)),
+            placement.text_shadow,
             tint,
             hints,
             seconds,
@@ -349,7 +495,8 @@ impl HintBarLayout {
         painter: &Painter,
         layout: &UiLayout,
         bar: Pos2,
-        backdrop: Option<Shade>,
+        shade: Option<Color32>,
+        text_shadow: Option<PixelShadow>,
         tint: Color32,
         hints: &[ButtonHint],
         seconds: f64,
@@ -358,18 +505,18 @@ impl HintBarLayout {
             .iter()
             .map(|hint| self.measure(painter, layout, hint))
             .collect();
-        let positions = row_positions(&rows, self.hint.gap);
-        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        let bounds: Vec<HintBounds> = rows.iter().map(|row| row.bounds).collect();
+        let Some(HintRowPlacement {
+            origins,
+            left,
+            right,
+        }) = self.hint.place_row(bar.x, &bounds)
+        else {
             return;
         };
-        let last_x = positions[positions.len() - 1];
-        let width = last_x + last.right - first.left;
-        let internal_x = self.hint.centred_origin(bar.x, width);
-        let left = internal_x + first.left;
-        let right = internal_x + last_x + last.right;
         let left_origin = Pos2::new(left - self.left_bracket.bounds().width(), bar.y);
         let right_origin = Pos2::new(right, bar.y);
-        if let Some(backdrop) = backdrop {
+        if let Some(shade) = shade {
             let hints_box = Rect::from_min_max(
                 Pos2::new(left, bar.y + self.row_extent[0]),
                 Pos2::new(right, bar.y + self.row_extent[1]),
@@ -381,17 +528,18 @@ impl HintBarLayout {
                         .bounds()
                         .translate(right_origin.to_vec2()),
                 );
-            fill(painter, shaded, backdrop.colour(tint));
+            fill(painter, shaded, shade);
         }
         self.left_bracket.paint(painter, tint, left_origin);
         self.right_bracket.paint(painter, tint, right_origin);
-        for ((hint, row), x) in hints.iter().zip(&rows).zip(positions) {
+        for ((hint, row), x) in hints.iter().zip(&rows).zip(origins) {
             self.paint_hint(
                 painter,
                 tint,
+                text_shadow,
                 hint,
                 row,
-                Vec2::new(internal_x + x, bar.y),
+                Vec2::new(x, bar.y),
                 seconds,
             );
         }
@@ -401,36 +549,53 @@ impl HintBarLayout {
         &self,
         painter: &Painter,
         tint: Color32,
+        text_shadow: Option<PixelShadow>,
         hint: &ButtonHint,
         row: &HintRow,
         origin: Vec2,
         seconds: f64,
     ) {
-        let enabled_alpha = if hint.enabled {
-            1.0
-        } else {
-            self.disabled_alpha
-        };
+        let enabled_alpha = self.hint.alpha(hint.enabled);
         let key_alpha = if hint.flashing {
             enabled_alpha * self.flash_alpha(seconds)
         } else {
             enabled_alpha
         };
         let key_colour = faded(self.key_field.shade.colour(tint), key_alpha);
-        paint_field(
+        paint_text(
             painter,
             &self.key_field.translated(origin).geometry,
             &row.key,
             Self::style(&self.key_field, key_colour),
+            text_shadow,
         );
         let label_colour = faded(self.label.shade.colour(tint), enabled_alpha);
         let label_origin = origin + Vec2::new(row.label_shift, 0.0);
-        paint_field(
+        paint_text(
             painter,
             &self.label.translated(label_origin).geometry,
             &row.label,
             Self::style(&self.label, label_colour),
+            text_shadow,
         );
+    }
+}
+
+/// Draws a hint's text over its shadow, if the menu has one.
+fn paint_text(
+    painter: &Painter,
+    geometry: &FieldGeometry,
+    text: &str,
+    style: FieldStyle,
+    shadow: Option<PixelShadow>,
+) {
+    match shadow {
+        Some(shadow) => {
+            paint_pixel_shadowed(painter, geometry, text, style, shadow);
+        }
+        None => {
+            paint_field(painter, geometry, text, style);
+        }
     }
 }
 
@@ -440,36 +605,48 @@ struct HintRow {
     key: String,
     label: String,
     label_shift: f32,
-    left: f32,
-    right: f32,
+    bounds: HintBounds,
 }
 
-/// Each hint's x: the next starts its predecessor's width plus `gap` further.
-fn row_positions(rows: &[HintRow], gap: f32) -> Vec<f32> {
-    let mut x = 0.0;
-    rows.iter()
-        .map(|row| {
-            let at = x;
-            x += row.right - row.left + gap;
-            at
-        })
-        .collect()
+/// The `ButtonBarMenu` literals of a test layout that give the bar a shaded background or not.
+#[cfg(test)]
+pub(crate) fn shaded_background_literals(shaded: bool) -> serde_json::Value {
+    use crate::ui_layout::test_support::literal;
+    use serde_json::json;
+
+    json!({"literals": {
+        KEYS.shaded_background.shows.path: literal(&json!(shaded)),
+        KEYS.shaded_background.method.path: literal(&json!("Shader")),
+        KEYS.shaded_background.kind.path: literal(&json!("normal")),
+    }})
+}
+
+/// Takes the shaded background's flag out of the `ButtonBarMenu` document of a test layout.
+#[cfg(test)]
+pub(crate) fn remove_shaded_background_flag(
+    documents: &mut crate::ui_layout::test_support::LayoutDocuments,
+) {
+    let movie = documents
+        .movies
+        .get_mut(MOVIE)
+        .expect("the test layout holds the bar's movie");
+    let mut document: serde_json::Value = serde_json::from_str(movie).unwrap();
+    let removed = document["literals"]
+        .as_object_mut()
+        .unwrap()
+        .remove(KEYS.shaded_background.shows.path);
+    assert!(removed.is_some(), "the flag was declared");
+    *movie = document.to_string();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::ui_layout::test_support::assert_close;
+    use std::sync::Arc;
 
-    fn row(left: f32, right: f32) -> HintRow {
-        HintRow {
-            key: String::new(),
-            label: String::new(),
-            label_shift: 0.0,
-            left,
-            right,
-        }
-    }
+    use super::*;
+    use crate::rendering::pipboy::test_layout::pipboy_layout_with_shaded_hint_bar;
+    use crate::rendering::scaleform::fonts::PipBoyFonts;
+    use crate::ui_layout::test_support::assert_close;
 
     #[test]
     fn a_wider_screen_shows_more_of_the_stage_around_its_centre() {
@@ -533,10 +710,266 @@ mod tests {
         }
     }
 
+    const TINT: Color32 = Color32::from_rgb(20, 250, 100);
+
+    fn bar(shaded: Option<bool>) -> (HintBarLayout, UiLayout) {
+        let layout = Arc::try_unwrap(pipboy_layout_with_shaded_hint_bar(shaded))
+            .unwrap_or_else(|_| unreachable!("a fresh layout has one owner"));
+        (HintBarLayout::resolve(&layout).unwrap(), layout)
+    }
+
+    fn shapes_painted_for(
+        shaded: Option<bool>,
+        hints: &[ButtonHint],
+    ) -> (HintBarLayout, Vec<egui::Shape>) {
+        let (bar, layout) = bar(shaded);
+        let ctx = egui::Context::default();
+        let defaults = egui::FontDefinitions::default();
+        let bytes = defaults.font_data["Ubuntu-Light"].font.to_vec();
+        ctx.set_fonts(PipBoyFonts::new(bytes.clone(), bytes).definitions());
+        let fit = bar.fit(Vec2::new(1280.0, 720.0));
+        let paint = |ctx: &egui::Context| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("hint bar"),
+                ));
+                bar.paint(
+                    &painter,
+                    &layout,
+                    &fit,
+                    SafeZone { x: 0.0, y: 0.0 },
+                    TINT,
+                    hints,
+                    0.0,
+                );
+            });
+            output.textures_delta.clear();
+            output
+        };
+        paint(&ctx);
+        let output = paint(&ctx);
+        let shapes = output
+            .shapes
+            .into_iter()
+            .map(|clipped| clipped.shape)
+            .collect();
+        (bar, shapes)
+    }
+
+    fn is_shade(shape: &egui::Shape) -> bool {
+        matches!(shape, egui::Shape::Rect(rect) if rect.fill == panel_fill(TINT))
+    }
+
+    fn the_rects_painted_for(
+        shaded: Option<bool>,
+        hints: &[ButtonHint],
+    ) -> (HintBarLayout, Vec<Rect>) {
+        let (bar, shapes) = shapes_painted_for(shaded, hints);
+        let rects = shapes
+            .iter()
+            .filter(|shape| is_shade(shape))
+            .map(egui::Shape::visual_bounding_rect)
+            .collect();
+        (bar, rects)
+    }
+
+    /// The text shapes in painted order, as the position and the colour of each.
+    fn texts(shapes: &[egui::Shape]) -> Vec<(egui::Pos2, Color32)> {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) => {
+                    Some((text.pos, text.galley.job.sections[0].format.color))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn black_texts(shapes: &[egui::Shape]) -> usize {
+        texts(shapes)
+            .iter()
+            .filter(|(_, colour)| *colour == Color32::BLACK)
+            .count()
+    }
+
     #[test]
-    fn each_hint_starts_its_predecessors_width_plus_the_gap_further() {
-        let rows = [row(-1.0, 9.0), row(0.0, 5.0), row(2.0, 4.0)];
-        assert_eq!(row_positions(&rows, 3.0), [0.0, 13.0, 21.0]);
+    fn a_bar_without_a_text_shadow_draws_no_black_text_and_the_ordinary_bar_does() {
+        let (bar, layout) = bar(Some(true));
+        let placement = |text_shadow| MoviePlacement {
+            origin: Pos2::new(640.0, 600.0),
+            backdrop: Shade::WHITE,
+            text_shadow,
+        };
+        let drawn = |text_shadow| {
+            let ctx = egui::Context::default();
+            let defaults = egui::FontDefinitions::default();
+            let bytes = defaults.font_data["Ubuntu-Light"].font.to_vec();
+            ctx.set_fonts(PipBoyFonts::new(bytes.clone(), bytes).definitions());
+            let run = || {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+                    let painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::new("movie bar"),
+                    ));
+                    bar.paint_in_movie(
+                        &painter,
+                        &layout,
+                        &placement(text_shadow),
+                        TINT,
+                        &hints(),
+                        0.0,
+                    );
+                });
+                output.textures_delta.clear();
+                output
+            };
+            run();
+            let shapes: Vec<egui::Shape> = run()
+                .shapes
+                .into_iter()
+                .map(|clipped| clipped.shape)
+                .collect();
+            shapes
+        };
+        assert_eq!(black_texts(&drawn(None)), 0);
+        assert_eq!(texts(&drawn(None)).len(), hints().len() * 2);
+        assert!(black_texts(&drawn(Some(HINT_SHADOW))) > 0);
+        let (_, shapes) = shapes_painted_for(Some(true), &hints());
+        assert_eq!(
+            black_texts(&shapes),
+            hints().len() * 2 * HINT_SHADOW.black_copies
+        );
+    }
+
+    #[test]
+    fn the_hint_shadow_is_the_measured_one() {
+        assert_eq!(
+            HINT_SHADOW,
+            PixelShadow {
+                shift_px: 1.0,
+                black_copies: 6,
+                bleed_share: 0.075,
+            }
+        );
+    }
+
+    #[test]
+    fn every_hint_text_is_drawn_over_its_black_stack_and_its_bleed_one_pixel_right_and_down() {
+        let (_, shapes) = shapes_painted_for(Some(true), &hints());
+        let texts = texts(&shapes);
+        let per_text = HINT_SHADOW.black_copies + 2;
+        assert_eq!(
+            texts.len(),
+            hints().len() * 2 * per_text,
+            "key and label of each hint"
+        );
+        for chunk in texts.chunks(per_text) {
+            let (&(text_at, text_colour), shadow) = chunk.split_last().unwrap();
+            let (black, bleed) = shadow.split_at(HINT_SHADOW.black_copies);
+            assert!(
+                black.iter().all(|(_, colour)| *colour == Color32::BLACK),
+                "{chunk:?}"
+            );
+            let [r, g, b, a] = text_colour.to_srgba_unmultiplied();
+            let share = |channel: u8| (f32::from(channel) * HINT_SHADOW.bleed_share).round() as u8;
+            assert_eq!(
+                bleed[0].1,
+                Color32::from_rgba_unmultiplied(share(r), share(g), share(b), a)
+            );
+            for (at, _) in shadow {
+                assert_close(at.x - text_at.x, 1.0);
+                assert_close(at.y - text_at.y, 1.0);
+            }
+        }
+    }
+    #[test]
+    fn the_shade_is_drawn_before_the_brackets_and_the_hint_text() {
+        let (_, shapes) = shapes_painted_for(Some(true), &hints());
+        let shade = shapes.iter().position(is_shade).expect("a shade");
+        assert_eq!(shapes.iter().filter(|shape| is_shade(shape)).count(), 1);
+        assert_eq!(shade, 0, "something is drawn under the shade: {shapes:?}");
+        assert!(
+            shapes.len() > 1
+                && shapes
+                    .iter()
+                    .any(|shape| matches!(shape, egui::Shape::Text(_))),
+            "the brackets and the text follow the shade"
+        );
+    }
+
+    fn hints() -> [ButtonHint; 2] {
+        [
+            ButtonHint::new(HintKey::E, "Take"),
+            ButtonHint::new(HintKey::R, "Close"),
+        ]
+    }
+
+    #[test]
+    fn the_bar_is_shaded_exactly_when_the_document_turns_the_background_on() {
+        assert!(bar(Some(true)).0.shaded_background.is_some());
+        assert!(bar(Some(false)).0.shaded_background.is_none());
+    }
+
+    #[test]
+    fn a_document_that_does_not_declare_the_flag_gives_a_bar_without_a_shade() {
+        let (bar, layout) = bar(None);
+        assert!(bar.shaded_background.is_none());
+        let (_, shapes) = shapes_painted_for(None, &hints());
+        assert!(!shapes.iter().any(is_shade), "{shapes:?}");
+        assert!(HintBarLayout::resolve(&layout).is_ok());
+    }
+
+    #[test]
+    fn a_shaded_bar_is_filled_with_the_panels_dim_and_an_unshaded_one_is_not() {
+        let (_, shaded) = the_rects_painted_for(Some(true), &hints());
+        let (_, plain) = the_rects_painted_for(Some(false), &hints());
+        assert_eq!(shaded.len(), 1);
+        assert!(plain.is_empty(), "{plain:?}");
+    }
+
+    #[test]
+    fn the_shade_spans_the_bracket_and_the_row_band_of_the_bar_as_laid_out() {
+        let (bar, shaded) = the_rects_painted_for(Some(true), &hints());
+        let [shade] = shaded[..] else {
+            panic!("one shade expected, got {shaded:?}");
+        };
+        let origin_y = bar.fit(Vec2::new(1280.0, 720.0)).visible.max.y + bar.bar_offset.y;
+        let brackets = [bar.left_bracket.bounds(), bar.right_bracket.bounds()];
+        let top = brackets
+            .iter()
+            .map(|bracket| bracket.min.y)
+            .fold(bar.row_extent[0], f32::min);
+        let bottom = brackets
+            .iter()
+            .map(|bracket| bracket.max.y)
+            .fold(bar.row_extent[1], f32::max);
+        assert_close(shade.min.y, origin_y + top);
+        assert_close(shade.max.y, origin_y + bottom);
+        let (_, shapes) = shapes_painted_for(Some(true), &hints());
+        let painted_brackets = shapes
+            .iter()
+            .filter(|shape| !is_shade(shape) && !matches!(shape, egui::Shape::Text(_)))
+            .map(egui::Shape::visual_bounding_rect)
+            .reduce(Rect::union)
+            .expect("the brackets are painted");
+        assert_close(shade.min.x, painted_brackets.min.x);
+        assert_close(shade.max.x, painted_brackets.max.x);
+    }
+
+    #[test]
+    fn more_hints_widen_the_shade_and_keep_its_height() {
+        let (_, one) = the_rects_painted_for(Some(true), &hints()[..1]);
+        let (_, two) = the_rects_painted_for(Some(true), &hints());
+        assert!(two[0].width() > one[0].width());
+        assert_close(two[0].height(), one[0].height());
+    }
+
+    #[test]
+    fn a_bar_without_hints_draws_no_shade() {
+        let (_, none) = the_rects_painted_for(Some(true), &[]);
+        assert!(none.is_empty(), "{none:?}");
     }
 
     fn key_at(frame: u32, mult: f32, add: f32) -> TrackKey {

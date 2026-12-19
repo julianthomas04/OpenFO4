@@ -2,13 +2,15 @@
 
 use super::card_layout::{CARD_KEYS, CardLayout, MOVIE};
 use super::doll::{DOLL_KEYS, DollLayout};
-use super::entry_text::{CountSuffix, CountSuffixKeys, EntryIconKeys, EntryIcons, icon_keys};
 use super::favourites::{FAVOURITES_KEYS, FavouritesLayout};
 use super::native;
 use super::quantity::{QUANTITY_KEYS, QuantityLayout};
-use crate::rendering::pipboy::scrolling_list::{ListKeys, ListLayout, list_keys};
-use crate::rendering::pipboy::shapes::OutlinedShape;
-use crate::sim::pipboy::inventory::SortMode;
+use crate::rendering::scaleform::entry_text::{
+    CountSuffix, CountSuffixKeys, EntryIconKeys, EntryIcons, icon_keys,
+};
+use crate::rendering::scaleform::scrolling_list::{ListKeys, ListLayout, list_keys};
+use crate::rendering::scaleform::shapes::OutlinedShape;
+use crate::sim::inventory::SortMode;
 use crate::ui_layout::{
     LiteralKey, ModuleKeys, NumberKey, ShapeKey, TextKey, UiLayout, UiLayoutError, key_check_fields,
 };
@@ -86,6 +88,25 @@ macro_rules! sort_text {
     };
 }
 
+/// The sort labels, one per mode, in the order of [`SortMode::ALL`].
+pub(crate) const SORT_TEXT_KEYS: [LiteralKey; 7] = [
+    sort_text!(0),
+    sort_text!(1),
+    sort_text!(2),
+    sort_text!(3),
+    sort_text!(4),
+    sort_text!(5),
+    sort_text!(6),
+];
+
+/// The index of `mode`'s label in [`SORT_TEXT_KEYS`].
+pub(crate) fn sort_text_index(mode: SortMode) -> usize {
+    SortMode::ALL
+        .iter()
+        .position(|known| *known == mode)
+        .expect("SortMode::ALL holds every mode")
+}
+
 struct HintKeys {
     labels: LiteralKey,
     sort: [LiteralKey; 7],
@@ -102,15 +123,7 @@ key_check_fields!(HintKeys {
 
 static HINT_KEYS: HintKeys = HintKeys {
     labels: LiteralKey::texts(MOVIE, "Pipboy_InvPage.<init>#new BSButtonHintData(0)", 10),
-    sort: [
-        sort_text!(0),
-        sort_text!(1),
-        sort_text!(2),
-        sort_text!(3),
-        sort_text!(4),
-        sort_text!(5),
-        sort_text!(6),
-    ],
+    sort: SORT_TEXT_KEYS,
     component_toggle: LiteralKey::texts(
         MOVIE,
         "Pipboy_InvPage.SetButtons#ComponentToggleButton.ButtonText=",
@@ -165,15 +178,7 @@ pub struct HintLabels {
 
 impl HintLabels {
     pub fn sort(&self, mode: SortMode) -> &str {
-        &self.sort[match mode {
-            SortMode::Alphabetical => 0,
-            SortMode::Damage => 1,
-            SortMode::RateOfFire => 2,
-            SortMode::Range => 3,
-            SortMode::Accuracy => 4,
-            SortMode::Value => 5,
-            SortMode::Weight => 6,
-        }]
+        &self.sort[sort_text_index(mode)]
     }
 
     fn resolve(
@@ -252,7 +257,7 @@ impl InventoryLayout {
             item_icons: EntryIcons::resolve(layout, &ITEM_ICONS)?,
             component_icons: EntryIcons::resolve(layout, &COMPONENT_ICONS)?,
             suffix: COUNT_SUFFIX.resolve(layout)?,
-            card: CardLayout::resolve(layout)?,
+            card: CardLayout::resolve(layout, &CARD_KEYS)?,
             doll: DollLayout::resolve(layout)?,
             quantity: QuantityLayout::resolve(layout, &rules)?,
             favourites: FavouritesLayout::resolve(layout, &rules)?,

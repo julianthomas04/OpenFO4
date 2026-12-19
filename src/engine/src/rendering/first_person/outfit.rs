@@ -6,9 +6,9 @@ use super::player::{PIPBOY_MODEL, full_path};
 use crate::assets::db::DbClient;
 use crate::assets::first_person_outfit::OutfitResolver;
 use crate::assets::types::glb_key::glb_key;
+use crate::sim::inventory::ItemDetails;
 use crate::sim::pipboy::PipBoyModel;
 use crate::sim::pipboy::character::Sex;
-use crate::sim::pipboy::inventory::ItemDetails;
 
 /// The armors the player has equipped, by form key, in inventory order. Only apparel with a
 /// record is worn.
@@ -58,7 +58,7 @@ mod tests {
 
     use super::*;
     use crate::assets::db::test_support::database_with;
-    use crate::sim::pipboy::inventory::{ApparelStats, InventoryCategory, InventoryItem, ItemId};
+    use crate::sim::inventory::{ApparelStats, InventoryCategory, InventoryItem, ItemId};
 
     fn stack(key: Option<&str>, equipped: bool, details: ItemDetails) -> InventoryItem {
         InventoryItem {

@@ -13,7 +13,7 @@ use super::shapes::Shade;
 use crate::ui_layout::scaleform_text::{
     AutoSize, FieldGeometry, FontMetrics, VerticalAlign, fit_size,
 };
-use crate::ui_layout::values::Align as FieldAlign;
+use crate::ui_layout::values::{Align as FieldAlign, TextField, TextSetting};
 use crate::ui_layout::{Declaration, KeyCheck, TextKey, UiLayout, UiLayoutError};
 
 /// How a field sizes its text: unchanged, or shrunk to fit. The mode that grows a field to fit
@@ -79,8 +79,20 @@ impl FieldSpec {
         key: &TextKey,
         auto_size: TextAutoSize,
     ) -> Result<Self, UiLayoutError> {
-        let font = layout.get(key)?.font;
-        Self::resolve_in_font(layout, key, auto_size, &font)
+        Self::resolve_set_as(layout, key, auto_size, TextSetting::Html)
+    }
+
+    /// The field `key` as it shows text its menu's code sets the way `setting` says (see
+    /// [`TextField::set_as`]).
+    pub fn resolve_set_as(
+        layout: &UiLayout,
+        key: &TextKey,
+        auto_size: TextAutoSize,
+        setting: TextSetting,
+    ) -> Result<Self, UiLayoutError> {
+        let field = layout.get(key)?.set_as(setting);
+        let font = field.font.clone();
+        Self::of_field(layout, key, &field, auto_size, &font)
     }
 
     /// The field `key` after its code sets the font class `font` on it.
@@ -90,12 +102,21 @@ impl FieldSpec {
         auto_size: TextAutoSize,
         font: &str,
     ) -> Result<Self, UiLayoutError> {
-        let field = layout.get(key)?;
+        Self::of_field(layout, key, &layout.get(key)?, auto_size, font)
+    }
+
+    fn of_field(
+        layout: &UiLayout,
+        key: &TextKey,
+        field: &TextField,
+        auto_size: TextAutoSize,
+        font: &str,
+    ) -> Result<Self, UiLayoutError> {
         let colour = field.color.ok_or_else(|| {
             UiLayoutError::unresolved(key.movie, key.path, "the text field names no text colour")
         })?;
         Ok(Self {
-            geometry: FieldGeometry::of(&field, layout.font_metrics(font)?),
+            geometry: FieldGeometry::of(field, layout.font_metrics(font)?),
             weight: weight_for_class(layout, font)?,
             shade: Shade::of(colour, &field.placement.world.color),
             auto_size,
@@ -133,7 +154,7 @@ impl FieldSpec {
         }
     }
 
-    /// Draws `text` in the field's own colour under the Pip-Boy `tint`.
+    /// Draws `text` in the field's own colour under the menu's `tint`.
     pub fn paint(&self, painter: &Painter, text: &str, tint: Color32) -> PaintedField {
         self.paint_coloured(painter, text, self.shade.colour(tint))
     }

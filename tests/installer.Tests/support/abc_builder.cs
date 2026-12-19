@@ -19,9 +19,13 @@ namespace InstallerTests
     {
         public const int ConstantUtf8 = 0x01;
         public const int ConstantInt = 0x03;
+        public const int ConstantUInt = 0x04;
         public const int ConstantDouble = 0x06;
+        public const int ConstantNamespace = 0x08;
         public const int ConstantTrue = 0x0B;
         public const int ConstantFalse = 0x0A;
+        public const int ConstantNull = 0x0C;
+        public const int MethodHasOptional = 0x08;
         public const int PackageNamespace = 0x16;
         public const int PrivateNamespace = 0x05;
         public const int QName = 0x07;
@@ -34,7 +38,7 @@ namespace InstallerTests
         private readonly List<(int Kind, int Name)> _namespaces = [];
         private readonly List<byte[]> _namespaceSets = [];
         private readonly List<byte[]> _multinames = [];
-        private readonly List<(int Parameters, int Name)> _methods = [];
+        private readonly List<(int Parameters, int Name, (int Index, int Kind)[] Defaults)> _methods = [];
         private readonly List<byte[]> _bodies = [];
         private readonly List<(byte[] Instance, byte[] Class)> _classes = [];
         private readonly List<byte[]> _scripts = [];
@@ -63,9 +67,10 @@ namespace InstallerTests
             return Intern(_multinames, [MultinameL, .. U30(set)]);
         }
 
-        public int Method(int parameters = 0, string name = "")
+        /// <param name="defaults">The pool index and constant kind of the default of each optional parameter, which are the last ones.</param>
+        public int Method(int parameters = 0, string name = "", (int Index, int Kind)[]? defaults = null)
         {
-            _methods.Add((parameters, name.Length == 0 ? 0 : String(name)));
+            _methods.Add((parameters, name.Length == 0 ? 0 : String(name), defaults ?? []));
             return _methods.Count - 1;
         }
 
@@ -116,14 +121,19 @@ namespace InstallerTests
             WritePool(w, _namespaceSets, set => set);
             WritePool(w, _multinames, name => name);
             w.AddRange(U30(_methods.Count));
-            foreach ((int parameters, int name) in _methods)
+            foreach ((int parameters, int name, (int Index, int Kind)[] defaults) in _methods)
             {
                 w.AddRange(U30(parameters));
                 w.AddRange(U30(0));
                 for (int i = 0; i < parameters; i++)
                     w.AddRange(U30(0));
                 w.AddRange(U30(name));
-                w.Add(0);
+                w.Add((byte)(defaults.Length > 0 ? MethodHasOptional : 0));
+                if (defaults.Length == 0)
+                    continue;
+                w.AddRange(U30(defaults.Length));
+                foreach ((int index, int kind) in defaults)
+                    w.AddRange([.. U30(index), (byte)kind]);
             }
             w.AddRange(U30(0));
             w.AddRange(U30(_classes.Count));

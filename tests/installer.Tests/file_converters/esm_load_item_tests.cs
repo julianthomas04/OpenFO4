@@ -102,6 +102,75 @@ namespace InstallerTests
             Assert.Equal(0, ChanceNone("FixtureLeveledList"));
         }
 
+        sealed class LeveledListRow
+        {
+            public string? ChanceNoneGlobal { get; init; }
+            public long? MaxCount { get; init; }
+            public string? Entries { get; init; }
+        }
+
+        LeveledListRow LeveledList(string editorId) =>
+            db.QuerySingle<LeveledListRow>("SELECT chance_none_global AS ChanceNoneGlobal, max_count AS MaxCount, entries AS Entries FROM leveled_items WHERE form_key = @key",
+                new { key = db.KeyOf(editorId) });
+
+        [Fact]
+        public void LeveledItem_StoresItsChanceNoneGlobalAndMaxCount()
+        {
+            var row = LeveledList("ExtendedLeveledList");
+
+            Assert.Equal(db.KeyOf("ChanceNoneGlobal"), row.ChanceNoneGlobal);
+            Assert.Equal((long)LoadedFixtureDatabase.ListMaxCount, row.MaxCount);
+        }
+
+        [Fact]
+        public void LeveledItem_WithoutGlobalAndMaxCount_LeavesThemNull()
+        {
+            var row = LeveledList("ChanceLeveledList");
+
+            Assert.Null(row.ChanceNoneGlobal);
+            Assert.Null(row.MaxCount);
+        }
+
+        [Fact]
+        public void LeveledItem_Entries_CarryTheirChanceNoneOnlyWhenTheyHaveOne()
+        {
+            var entries = System.Text.Json.JsonDocument.Parse(LeveledList("ExtendedLeveledList").Entries!).RootElement.EnumerateArray().ToList();
+
+            Assert.Equal(2, entries.Count);
+            Assert.Equal(LoadedFixtureDatabase.EntryChanceNone, entries[0].GetProperty("chance_none").GetInt32());
+            Assert.Equal((1, 2), (entries[0].GetProperty("level").GetInt32(), entries[0].GetProperty("count").GetInt32()));
+            Assert.False(entries[1].TryGetProperty("chance_none", out _));
+            Assert.Equal((5, 1), (entries[1].GetProperty("level").GetInt32(), entries[1].GetProperty("count").GetInt32()));
+        }
+
+        sealed class ContainerExtrasRow
+        {
+            public string? TakeAllSound { get; init; }
+            public string? FilterList { get; init; }
+        }
+
+        ContainerExtrasRow ContainerExtras(string editorId) =>
+            db.QuerySingle<ContainerExtrasRow>("SELECT take_all_sound AS TakeAllSound, filter_list AS FilterList FROM containers WHERE form_key = @key",
+                new { key = db.KeyOf(editorId) });
+
+        [Fact]
+        public void Container_StoresItsTakeAllSoundAndFilterList()
+        {
+            var row = ContainerExtras("ExtrasContainer");
+
+            Assert.Equal(db.KeyOf("ItemPickupSound"), row.TakeAllSound);
+            Assert.Equal(db.KeyOf("ContainerFilterList"), row.FilterList);
+        }
+
+        [Fact]
+        public void Container_WithoutThem_LeavesBothNull()
+        {
+            var row = ContainerExtras("BareContainer");
+
+            Assert.Null(row.TakeAllSound);
+            Assert.Null(row.FilterList);
+        }
+
         [Fact]
         public void LeveledNpc_StoresItsListLevelChanceNone() =>
             Assert.Equal((long)LoadedFixtureDatabase.LeveledListChanceNone,

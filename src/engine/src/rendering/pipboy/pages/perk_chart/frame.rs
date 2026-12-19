@@ -3,7 +3,7 @@
 
 use egui::{Color32, Painter, Pos2, Rect, Vec2};
 
-use crate::rendering::pipboy::paint::fill;
+use crate::rendering::scaleform::paint::fill;
 
 /// The outline of `path`, a stroke centred on its edges: vertical edges `thickness.x` thick,
 /// horizontal edges `thickness.y`, square corners.

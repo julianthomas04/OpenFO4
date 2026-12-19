@@ -18,7 +18,7 @@ namespace AssetConverter
         const string ComponentsRoot = @"Components\";
 
         /// <summary>Raised whenever the export changes its output for the same game files.</summary>
-        internal const int ExtractorVersion = 5;
+        internal const int ExtractorVersion = 6;
 
         /// <summary>Every export job runs its own ffdec JVM; more than two at once exhausts memory on a loaded machine.</summary>
         const int MaxConcurrentFfdecProcesses = 2;
@@ -101,7 +101,7 @@ namespace AssetConverter
         internal static Dictionary<string, ArtMovie> ReadMovies(string fo4Location)
         {
             string[] pages = [PipboyArtCatalog.InventoryPage, PipboyArtCatalog.StatsPage, PipboyArtCatalog.DataPage,
-                PipboyArtCatalog.MapPage, PipboyArtCatalog.Shell, PipboyArtCatalog.LevelUpMenu, PipboyArtCatalog.LoadingScreen, PipboyArtCatalog.HudMenu];
+                PipboyArtCatalog.MapPage, PipboyArtCatalog.Shell, PipboyArtCatalog.LevelUpMenu, PipboyArtCatalog.LoadingScreen, PipboyArtCatalog.HudMenu, PipboyArtCatalog.ContainerScreen];
             bool Wanted(string archivePath)
             {
                 if (!archivePath.StartsWith(InterfaceRoot, StringComparison.OrdinalIgnoreCase)) return false;

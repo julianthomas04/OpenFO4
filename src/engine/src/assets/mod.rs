@@ -1,3 +1,4 @@
+pub mod container_catalog;
 pub mod db;
 pub mod first_person_outfit;
 pub mod handle;

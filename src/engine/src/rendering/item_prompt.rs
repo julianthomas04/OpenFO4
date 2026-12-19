@@ -11,7 +11,8 @@ use super::rollover_prompt::{RolloverPrompt, Verb};
 use super::world_streamer::PlacedItem;
 use crate::assets::db::DbClient;
 use crate::sim::EntityId;
-use crate::sim::pipboy::{ItemDefinition, PipBoyCatalog};
+use crate::sim::inventory::ItemDefinition;
+use crate::sim::pipboy::PipBoyCatalog;
 use crate::startup::StartupError;
 use crate::utils::warn_once;
 
@@ -134,14 +135,14 @@ pub(super) fn catalog_item_prompt(
     Some(item_prompt(item, definition, prompts, player))
 }
 
-/// The prompt of the item last aimed at, so it is built once per aimed entity and not every
-/// frame.
+/// The prompt of the item or container last aimed at, so it is built once per aimed entity and
+/// not every frame.
 #[derive(Default)]
-pub(super) struct ItemPromptCache {
+pub(super) struct AimPromptCache {
     shown: Option<(EntityId, Option<RolloverPrompt>)>,
 }
 
-impl ItemPromptCache {
+impl AimPromptCache {
     /// The prompt of `entity`, from `build` unless it is the entity of the previous call.
     pub(super) fn get_or_build(
         &mut self,
@@ -169,8 +170,9 @@ mod tests {
     use super::*;
     use crate::assets::db::test_support::database_with;
     use crate::rendering::rollover_prompt::VerbTone;
-    use crate::sim::pipboy::inventory::ItemDetails;
-    use crate::sim::pipboy::{InventoryCategory, ItemKind};
+    use crate::sim::inventory::InventoryCategory;
+    use crate::sim::inventory::ItemDetails;
+    use crate::sim::inventory::ItemKind;
 
     const STUDIO_FACTION: &str = "0F0A01:Test.esm";
     const STRANGER: &str = "0F0B02:Test.esm";
@@ -319,7 +321,7 @@ mod tests {
                 verb: None,
             })
         };
-        let mut cache = ItemPromptCache::default();
+        let mut cache = AimPromptCache::default();
         let first = cache
             .get_or_build(EntityId(1), || prompt_named("one"))
             .cloned();
@@ -340,7 +342,7 @@ mod tests {
             builds.set(builds.get() + 1);
             None
         };
-        let mut cache = ItemPromptCache::default();
+        let mut cache = AimPromptCache::default();
         assert_eq!(cache.get_or_build(EntityId(1), none), None);
         assert_eq!(cache.get_or_build(EntityId(1), none), None);
         assert_eq!(builds.get(), 1);

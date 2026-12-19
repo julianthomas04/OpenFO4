@@ -4,7 +4,9 @@ use super::document::{
     CharacterDocument, InstanceDocument, MovieDocument, SpriteDocument, TextDocument,
 };
 use super::error::UiLayoutError;
-use super::values::{Align, MovieStage, Placement, Scalar, Shape, TextField, Timeline};
+use super::values::{
+    Align, MovieStage, Placement, RecordFormat, Scalar, Shape, TextField, Timeline,
+};
 
 const NEARBY_LIMIT: usize = 5;
 
@@ -148,8 +150,15 @@ impl Movie {
                 ),
             )),
         };
+        let record = RecordFormat {
+            align: text.align.unwrap_or(Align::Left),
+            left_margin: text.left_margin.unwrap_or(0.0),
+            right_margin: text.right_margin.unwrap_or(0.0),
+            indent: text.indent.unwrap_or(0.0),
+            leading: text.leading.unwrap_or(0.0),
+        };
         let align = match html_value(HTML_ALIGN) {
-            None => text.align.unwrap_or(Align::Left),
+            None => record.align,
             Some(Scalar::Text(name)) => parse_align(name)
                 .ok_or_else(|| self.unresolved(path, format!("unknown alignment '{name}'")))?,
             Some(other) => {
@@ -173,10 +182,10 @@ impl Movie {
             size,
             color: text.color,
             align,
-            left_margin: left_margin.or(text.left_margin).unwrap_or(0.0),
-            right_margin: right_margin.or(text.right_margin).unwrap_or(0.0),
-            indent: indent.or(text.indent).unwrap_or(0.0),
-            leading: leading.or(text.leading).unwrap_or(0.0),
+            left_margin: left_margin.unwrap_or(record.left_margin),
+            right_margin: right_margin.unwrap_or(record.right_margin),
+            indent: indent.unwrap_or(record.indent),
+            leading: leading.unwrap_or(record.leading),
             letter_spacing: letter_spacing.unwrap_or(0.0),
             multiline: text.flags.multiline,
             word_wrap: text.flags.word_wrap,
@@ -184,6 +193,7 @@ impl Movie {
             html: text.flags.html,
             initial_text: text.initial_text.clone(),
             placement,
+            record,
         })
     }
 
@@ -366,6 +376,28 @@ impl Movie {
             other.starts_with(method)
         });
         Err(self.missing(key, "literal list", nearby))
+    }
+
+    pub fn reference_list(&self, key: &str, expected: usize) -> Result<&[String], UiLayoutError> {
+        if let Some(names) = self.document.reference_lists.get(key) {
+            if names.len() != expected {
+                return Err(UiLayoutError::CountMismatch {
+                    movie: self.name.clone(),
+                    key: key.to_owned(),
+                    expected,
+                    actual: names.len(),
+                });
+            }
+            return Ok(names);
+        }
+        if let Some(reason) = self.document.unresolved.get(key) {
+            return Err(self.unresolved(key, reason));
+        }
+        let method = key.rfind('#').map_or(key, |hash| &key[..=hash]);
+        let nearby = nearest(self.document.reference_lists.keys(), |other| {
+            other.starts_with(method)
+        });
+        Err(self.missing(key, "reference list", nearby))
     }
 
     pub fn wrong_scalar(

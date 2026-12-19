@@ -4,7 +4,7 @@
 use egui::Vec2 as EVec2;
 use glam::{Vec2, Vec3};
 
-use crate::rendering::pipboy::shapes::alpha_at_frame;
+use crate::rendering::scaleform::shapes::alpha_at_frame;
 use crate::sim::pipboy::WorldMapProjection;
 use crate::ui_layout::{
     ModuleKeys, PlacementKey, StageKey, UiLayout, UiLayoutError, key_check_fields,

@@ -1,5 +1,7 @@
 //! Player character state shown on STAT: SPECIAL, limb condition, progression and active effects.
 
+use crate::sim::limb::Limb;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Sex {
     #[default]
@@ -61,27 +63,6 @@ impl SpecialStats {
     pub fn get(&self, special: Special) -> SpecialValue {
         self.0[special as usize]
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Limb {
-    Head,
-    Torso,
-    LeftArm,
-    RightArm,
-    LeftLeg,
-    RightLeg,
-}
-
-impl Limb {
-    pub const ALL: [Limb; 6] = [
-        Limb::Head,
-        Limb::Torso,
-        Limb::LeftArm,
-        Limb::RightArm,
-        Limb::LeftLeg,
-        Limb::RightLeg,
-    ];
 }
 
 /// Condition per limb as a fraction in `0..=1`; `0` is crippled.

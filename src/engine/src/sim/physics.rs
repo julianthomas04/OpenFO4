@@ -604,6 +604,17 @@ impl PhysicsContext {
             .is_ok()
     }
 
+    /// The world bounds of every collider attributed to `ref_id`, `None` when it has none.
+    #[cfg(test)]
+    pub(crate) fn ref_bounds(&self, ref_id: &str) -> Option<Aabb> {
+        self.world
+            .colliders
+            .iter()
+            .filter(|(_, collider)| self.ref_id_of(collider.user_data).as_deref() == Some(ref_id))
+            .map(|(_, collider)| collider.compute_aabb())
+            .reduce(|bounds, other| bounds.merged(&other))
+    }
+
     /// Whether a fixed tick must step the pipeline. Steps on a pending collider
     /// change (the dirty-flag fold), while the player mirror's latest move is
     /// still owed a step, or while any in-radius body is awake.

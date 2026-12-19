@@ -3,7 +3,7 @@
 //! difference, the owner text of the component view, the doll's underwear and the favourites glyph
 //! of an item. None of it is in the game's data, so each is one named stand-in here.
 
-use crate::sim::pipboy::inventory::{InventoryItem, ItemDetails};
+use crate::sim::inventory::{InventoryItem, ItemDetails};
 use crate::ui_layout::TranslateKey;
 
 /// A plain stat row: the translate key of its label and the decimals its value keeps.

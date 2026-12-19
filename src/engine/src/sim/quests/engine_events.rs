@@ -14,7 +14,7 @@ use super::rules;
 use super::script_vars::ScriptContext;
 use super::story::StoryError;
 use super::world_facts::{PlayerPlace, ReferenceLocation};
-use crate::sim::pipboy::ItemKind;
+use crate::sim::inventory::ItemKind;
 use crate::sim::{InventoryEvent, SimWorld};
 
 const CHANGE_LOCATION: StoryEventCode = StoryEventCode(*b"CLOC");
@@ -54,40 +54,49 @@ impl SimWorld {
         });
     }
 
-    /// Queues the event for the sound and the HUD. An added item raises its story event at once;
-    /// a dropped stack waits until the world took it ([`Self::confirm_item_drop`]), because the
-    /// units return to the inventory when the world refuses the drop.
+    /// Queues the event for the sound and the HUD. An added item, alone or in a take all, raises
+    /// its story event at once; a dropped stack waits until the world took it
+    /// ([`Self::confirm_item_drop`]), because the units return to the inventory when the world
+    /// refuses the drop.
     pub(in crate::sim) fn record_inventory_event(&mut self, event: InventoryEvent) {
-        if matches!(event, InventoryEvent::Added { .. }) {
-            self.raise_engine_story_event(|sim| sim.item_story_event(&event));
+        match &event {
+            InventoryEvent::Added { form_key, count }
+            | InventoryEvent::TakenAll { form_key, count } => {
+                self.raise_engine_story_event(|sim| {
+                    sim.item_story_event(
+                        ADD_ITEM_TO_PLAYER,
+                        form_key,
+                        *count,
+                        rules::acquire_type_of_pickup(),
+                    )
+                });
+            }
+            // A drop raises its event in `confirm_item_drop`; the remove type of a store in a
+            // container is unmeasured, so a store raises none yet.
+            InventoryEvent::Dropped { .. } | InventoryEvent::Stored { .. } => {}
         }
         self.inventory_events.push(event);
     }
 
     /// Raises `REMP` for a stack the world took after the player dropped it.
     pub fn confirm_item_drop(&mut self, form_key: &str, count: u32) {
-        let dropped = InventoryEvent::Dropped {
-            form_key: form_key.to_owned(),
-            count,
-        };
-        self.raise_engine_story_event(|sim| sim.item_story_event(&dropped));
-    }
-
-    fn item_story_event(&self, event: &InventoryEvent) -> StoryEvent {
-        let (code, form_key, count, first_value) = match event {
-            InventoryEvent::Added { form_key, count } => (
-                ADD_ITEM_TO_PLAYER,
-                form_key,
-                *count,
-                rules::acquire_type_of_pickup(),
-            ),
-            InventoryEvent::Dropped { form_key, count } => (
+        self.raise_engine_story_event(|sim| {
+            sim.item_story_event(
                 REMOVE_ITEM_FROM_PLAYER,
                 form_key,
-                *count,
+                count,
                 rules::remove_type_of_drop(),
-            ),
-        };
+            )
+        });
+    }
+
+    fn item_story_event(
+        &self,
+        code: StoryEventCode,
+        form_key: &str,
+        count: u32,
+        first_value: i32,
+    ) -> StoryEvent {
         let record = self
             .pipboy
             .catalog
@@ -96,7 +105,7 @@ impl SimWorld {
         StoryEvent {
             r1: Some(player()),
             f1: Some(FormRef {
-                key: form_key.clone(),
+                key: form_key.to_owned(),
                 record,
             }),
             v1: Some(first_value),
@@ -168,10 +177,8 @@ mod tests {
     use crate::assets::db::story_manager::{NodeQuest, StoryManagerTree, StoryNode, StoryNodeKind};
     use crate::conditions::GET_EVENT_DATA;
     use crate::conditions::test_support::{condition, record_param, with_params};
-    use crate::sim::pipboy::inventory::ItemDetails;
-    use crate::sim::pipboy::{
-        InventoryCategory, ItemDefinition, MarkerDiscoveryStart, PipBoyCatalog,
-    };
+    use crate::sim::inventory::{InventoryCategory, ItemDefinition, ItemDetails, ItemKind};
+    use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyCatalog};
     use crate::sim::quests::facts::RefTypes;
     use crate::sim::quests::test_support::{Q1, Q2, Q3, catalog, qk, quest};
     use crate::sim::quests::world_facts::WorldFacts;
@@ -286,7 +293,7 @@ mod tests {
     fn widget() -> ItemDefinition {
         ItemDefinition {
             form_key: ITEM.to_owned(),
-            kind: crate::sim::pipboy::ItemKind::Misc,
+            kind: ItemKind::Misc,
             editor_id: None,
             name: "Widget".to_owned(),
             category: InventoryCategory::Misc,
@@ -461,6 +468,44 @@ mod tests {
 
         assert!(running(&sim, Q2));
         assert_eq!(sim.drain_inventory_events().len(), 1);
+    }
+
+    #[test]
+    fn a_take_all_raises_the_story_event_of_an_added_item_with_the_same_data() {
+        let [root, child] = quest_node(
+            "N1",
+            *b"AIPL",
+            Q2,
+            vec![
+                is_form(*b"F1", ITEM),
+                has_value(*b"V1", rules::acquire_type_of_pickup()),
+                has_value(*b"V2", 3),
+            ],
+        );
+        let mut sim = begun(vec![root, child]);
+
+        sim.record_inventory_event(InventoryEvent::TakenAll {
+            form_key: ITEM.to_owned(),
+            count: 3,
+        });
+
+        assert!(running(&sim, Q2));
+    }
+
+    #[test]
+    fn storing_in_a_container_raises_no_story_event() {
+        for code in [*b"AIPL", *b"REMP"] {
+            let [root, child] = quest_node("N1", code, Q2, vec![]);
+            let mut sim = begun(vec![root, child]);
+
+            sim.record_inventory_event(InventoryEvent::Stored {
+                form_key: ITEM.to_owned(),
+                count: 2,
+            });
+
+            assert!(!running(&sim, Q2), "{code:?} was raised by a store");
+            assert_eq!(sim.drain_inventory_events().len(), 1);
+        }
     }
 
     #[test]

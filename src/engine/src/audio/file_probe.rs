@@ -87,7 +87,7 @@ pub(super) fn probe_sounds(
     Ok(missing)
 }
 
-fn require_directory(audio_dir: &Path) -> Result<(), ProbeError> {
+pub(super) fn require_directory(audio_dir: &Path) -> Result<(), ProbeError> {
     match std::fs::metadata(audio_dir) {
         Ok(metadata) if metadata.is_dir() => Ok(()),
         Ok(_) => Err(ProbeError::DirectoryMissing(audio_dir.to_path_buf())),

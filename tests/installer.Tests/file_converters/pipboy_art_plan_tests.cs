@@ -53,7 +53,7 @@ namespace InstallerTests
         static IReadOnlyList<ResolvedClip> ResolveHud(ArtMovie hud, string[] markers)
         {
             var plan = PipboyArtPlan.Build(Archive(markers: markers));
-            var hudWork = plan.Symbols.Where(work => work.Movie == PipboyArtCatalog.HudMenu).ToList();
+            var hudWork = plan.Symbols.Where(work => work.Movie == PipboyArtCatalog.HudMenu && work.ClipId.StartsWith("hud/", StringComparison.Ordinal)).ToList();
             return PipboyArtPlan.ResolveAll(new Dictionary<string, ArtMovie> { [PipboyArtCatalog.HudMenu] = hud }, new PipboyArtPlan(hudWork, []));
         }
 
@@ -152,6 +152,47 @@ namespace InstallerTests
 
             Assert.Equal(14, resolved.Single().Symbol.CharacterId);
             Assert.Equal([1, 2, 3], resolved.Single().Symbol.Frames);
+        }
+
+        [Fact]
+        public void Build_ContainerArt_ComesFromTheHudAndContainerMovies()
+        {
+            var plan = PipboyArtPlan.Build(Archive());
+
+            var movieOf = plan.Symbols.ToDictionary(work => work.ClipId, work => work.Movie);
+            Assert.Equal(PipboyArtCatalog.HudMenu, movieOf["quickloot/better"]);
+            Assert.Equal(PipboyArtCatalog.ContainerScreen, movieOf["container/equip"]);
+            Assert.Equal(PipboyArtCatalog.ContainerScreen, movieOf["container/header_arrow"]);
+        }
+
+        [Fact]
+        public void Build_ContainerScreenMissingFromTheArchive_NamesIt()
+        {
+            var movies = Archive();
+            movies.Remove(PipboyArtCatalog.ContainerScreen);
+
+            var failure = Assert.Throws<PipboyArtException>(() => PipboyArtPlan.Build(movies));
+
+            Assert.Contains(PipboyArtCatalog.ContainerScreen, failure.Message);
+        }
+
+        [Fact]
+        public void ResolveAll_ContainerEntryIcon_IsTheSpriteNamedInsideTheEntrysIconHolder()
+        {
+            var movie = new ArtMovie(PipboyArtCatalog.ContainerScreen, new SwfMovieBuilder()
+                .Shape(1, new TwipRect(0, 0, 20, 20), new SwfColor(255, 255, 255, 255))
+                .Sprite(14, t => t.Place(new SwfPlacement(1) { Character = 1 }).ShowFrame())
+                .Sprite(15, t => t.Place2(new SwfPlacement(1) { Character = 14, Name = "EquipIcon_mc" }).ShowFrame())
+                .Sprite(20, t => t.Place2(new SwfPlacement(1) { Character = 15, Name = "LeftIcon_mc" }).ShowFrame())
+                .SymbolClass((20, "ContainerListEntry")).Build());
+            var plan = PipboyArtPlan.Build(Archive());
+            var equip = plan.Symbols.Single(work => work.ClipId == "container/equip");
+
+            var resolved = PipboyArtPlan.ResolveAll(
+                new Dictionary<string, ArtMovie> { [PipboyArtCatalog.ContainerScreen] = movie }, new PipboyArtPlan([equip], []));
+
+            Assert.Equal(14, resolved.Single().Symbol.CharacterId);
+            Assert.Equal([1], resolved.Single().Symbol.Frames);
         }
 
         [Fact]

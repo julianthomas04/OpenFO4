@@ -2,13 +2,14 @@ use serde_json::json;
 
 use super::keys::{
     FlagKey, FontClassKey, KeyCheck, LiteralKey, MainTimelineKey, NumberKey, PlacementKey,
-    ShapeKey, StringKey, SymbolTimelineKey, TextKey, TimelineKey, TranslateKey,
+    ReferenceListKey, ShapeKey, StringKey, SymbolTimelineKey, TextKey, TimelineKey, TranslateKey,
 };
+use super::set_text::text_setting;
 use super::test_support::{
     FIXTURE_FONT_CLASS, assert_all_close, assert_close, font_config_json, instance,
     layout_with_movie, movie_json, text_character, translate_json,
 };
-use super::values::{Align, Edge};
+use super::values::{Align, Edge, Matrix, TextSetting};
 use super::{UiLayout, UiLayoutError};
 
 const MOVIE: &str = "Fixture";
@@ -54,6 +55,7 @@ fn fixture() -> UiLayout {
             },
             "constants": {"Shared.A.RATE": 0.65, "Shared.A.NAME": "x", "Shared.A.ON": true},
             "literals": {"Shared.A.run#go()": {"values": [1, 2]}},
+            "referenceLists": {"Shared.A.run#push(0)": ["firstMember", "secondMember"]},
             "unresolved": {"Shared.A.COMPUTED": "computed from an expression",
                            "Bar/Twice": "2 instances are named 'Twice' at frame 1"},
         }),
@@ -91,6 +93,42 @@ fn html_text_formats_override_the_record_layout() {
     assert_close(field.leading, 4.0);
     assert_close(field.letter_spacing, -0.5);
     assert_eq!(field.align, Align::Right);
+}
+
+#[test]
+fn text_set_as_plain_text_takes_the_record_format_without_letter_spacing() {
+    let layout = fixture();
+    let field = layout.get(&TextKey::new(MOVIE, "Bar/Html")).unwrap();
+
+    let plain = field.set_as(TextSetting::Plain);
+
+    assert_close(plain.leading, 2.0);
+    assert_close(plain.letter_spacing, 0.0);
+    assert_eq!(plain.align, Align::Left);
+    assert_eq!(plain.size, field.size);
+    assert_eq!(field.set_as(TextSetting::Html), field);
+}
+
+#[test]
+fn the_html_arguments_of_set_text_calls_say_how_they_set_the_text() {
+    let flags = |values: serde_json::Value| {
+        let movie = movie_json(
+            MOVIE,
+            &json!({ "literals": { "Shared.A.show#GlobalFunc.SetText(2)": { "values": values } } }),
+        );
+        let layout = layout_with_movie(MOVIE, &movie);
+        let key = LiteralKey::flags(MOVIE, "Shared.A.show#GlobalFunc.SetText(2)", 2);
+        text_setting(&layout, &key)
+    };
+
+    assert_eq!(flags(json!([false, false])).unwrap(), TextSetting::Plain);
+    assert_eq!(flags(json!([true, true])).unwrap(), TextSetting::Html);
+    assert!(
+        flags(json!([true, false]))
+            .unwrap_err()
+            .to_string()
+            .contains("both as HTML and as plain text")
+    );
 }
 
 #[test]
@@ -187,6 +225,31 @@ fn a_family_with_several_styles_has_no_unambiguous_metrics() {
     let layout = UiLayout::from_documents(&translate_json(), &fonts.to_string(), &[]).unwrap();
     let error = layout.family_metrics("Fixture Sans").unwrap_err();
     assert!(error.to_string().contains("several styles"), "{error}");
+}
+
+#[test]
+fn a_reference_list_gives_its_names_in_order_and_holds_its_count() {
+    let layout = fixture();
+    let names = ReferenceListKey::new(MOVIE, "Shared.A.run#push(0)", 2);
+
+    assert_eq!(
+        layout.reference_list(&names).unwrap(),
+        ["firstMember", "secondMember"]
+    );
+    assert!(matches!(
+        layout.reference_list(&ReferenceListKey::new(MOVIE, names.path, 3)),
+        Err(UiLayoutError::CountMismatch {
+            expected: 3,
+            actual: 2,
+            ..
+        })
+    ));
+    let missing = ReferenceListKey::new(MOVIE, "Shared.A.run#pop(0)", 1);
+    assert!(matches!(
+        layout.reference_list(&missing),
+        Err(UiLayoutError::MissingKey { .. })
+    ));
+    assert_eq!(missing.failures(&layout).len(), 1);
 }
 
 #[test]
@@ -500,4 +563,18 @@ fn collect_movies(root: &std::path::Path, dir: &std::path::Path, names: &mut Vec
             }
         }
     }
+}
+
+#[test]
+fn a_matrix_composed_with_its_inverse_is_the_identity() {
+    let matrix = Matrix::from([0.0, -0.5, 1.25, 0.0, 640.0, 360.0]);
+    let inverse = matrix.inverse().unwrap();
+    let (x, y) = inverse.apply(matrix.apply(30.0, -12.0).0, matrix.apply(30.0, -12.0).1);
+    assert_close(x, 30.0);
+    assert_close(y, -12.0);
+}
+
+#[test]
+fn a_matrix_that_flattens_the_plane_has_no_inverse() {
+    assert_eq!(Matrix::from([1.0, 2.0, 2.0, 4.0, 0.0, 0.0]).inverse(), None);
 }

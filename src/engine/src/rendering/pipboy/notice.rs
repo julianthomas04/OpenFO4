@@ -6,8 +6,10 @@
 
 use egui::{Pos2, Rect, Vec2};
 
-use super::paint::{self, BLACK, TextField, TextStyle, faded, shade, text_field};
 use super::tab::TabContext;
+use crate::rendering::scaleform::paint::{
+    self, BLACK, TextField, TextStyle, faded, shade, text_field,
+};
 
 /// Stand-in: seconds a message stays fully opaque.
 const VISIBLE_SECONDS: f64 = 3.0;

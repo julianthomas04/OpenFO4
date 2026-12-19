@@ -3,7 +3,7 @@
 //! `ActionScript` implementation.
 
 use super::layout::MOVIE;
-use crate::rendering::pipboy::art::ColourMatrix;
+use crate::rendering::scaleform::art::ColourMatrix;
 use crate::ui_layout::{KeyGroup, LiteralKey, NumberKey, UiLayout, UiLayoutError};
 
 macro_rules! literal {

@@ -68,6 +68,328 @@ namespace InstallerTests
             Assert.DoesNotContain("Pkg.Widget.KINDS", map.ReferenceLists.Keys);
         }
 
+        /// <summary>A method of three parameters whose last two are optional, defaulting to the int 5 and to <paramref name="lastKind"/>.</summary>
+        private static int MethodWithDefaults(AbcBuilder abc, int lastKind = AbcBuilder.ConstantNull) =>
+            abc.Body(abc.Method(3, defaults: [(abc.Int(5), AbcBuilder.ConstantInt), (0, lastKind)]), new AbcCode().ReturnVoid().ToArray(), localCount: 4);
+
+        [Fact]
+        public void Literals_DefaultOfAnOptionalParameter_IsKeyedByItsLocalRegister()
+        {
+            var map = Extract(Widget(instanceTraits: a => [new AbcMethodTraitSpec(a.Name("Format"), MethodWithDefaults(a, AbcBuilder.ConstantFalse))]));
+
+            Assert.Equal([5], map.Literals["Pkg.Widget.Format#<default $2>"].Values);
+            Assert.Equal([false], map.Literals["Pkg.Widget.Format#<default $3>"].Values);
+            Assert.DoesNotContain("Pkg.Widget.Format#<default $1>", map.Literals.Keys);
+        }
+
+        [Fact]
+        public void Literals_NullDefault_IsUnresolvedSayingSo()
+        {
+            var map = Extract(Widget(instanceTraits: a => [new AbcMethodTraitSpec(a.Name("Format"), MethodWithDefaults(a))]));
+
+            Assert.Equal("its stated default is null", map.Unresolved["Pkg.Widget.Format#<default $3>"]);
+            Assert.DoesNotContain("Pkg.Widget.Format#<default $3>", map.Literals.Keys);
+        }
+
+        private static int MethodDefaulting(AbcBuilder abc, params (int Index, int Kind)[] defaults) =>
+            abc.Body(abc.Method(defaults.Length, defaults: defaults), new AbcCode().ReturnVoid().ToArray(), localCount: defaults.Length + 1);
+
+        [Fact]
+        public void Literals_DefaultsOfEveryPlainKind_AreTheirValues()
+        {
+            var map = Extract(Widget(instanceTraits: a => [new AbcMethodTraitSpec(a.Name("Format"), MethodDefaulting(a,
+                (a.UInt(4000000000), AbcBuilder.ConstantUInt), (a.Double(0.25), AbcBuilder.ConstantDouble), (a.String("left"), AbcBuilder.ConstantUtf8), (0, AbcBuilder.ConstantTrue)))]));
+
+            Assert.Equal([4000000000u], map.Literals["Pkg.Widget.Format#<default $1>"].Values);
+            Assert.Equal([0.25], map.Literals["Pkg.Widget.Format#<default $2>"].Values);
+            Assert.Equal(["left"], map.Literals["Pkg.Widget.Format#<default $3>"].Values);
+            Assert.Equal([true], map.Literals["Pkg.Widget.Format#<default $4>"].Values);
+        }
+
+        [Fact]
+        public void Literals_NaNAndNamespaceDefaults_AreUnresolvedAsNoPlainValue()
+        {
+            var map = Extract(Widget(instanceTraits: a => [new AbcMethodTraitSpec(a.Name("Format"), MethodDefaulting(a,
+                (a.Double(double.NaN), AbcBuilder.ConstantDouble), (a.Namespace("Pkg"), AbcBuilder.ConstantNamespace)))]));
+
+            Assert.Equal("its stated default is not a plain value", map.Unresolved["Pkg.Widget.Format#<default $1>"]);
+            Assert.Equal("its stated default is not a plain value", map.Unresolved["Pkg.Widget.Format#<default $2>"]);
+        }
+
+        [Fact]
+        public void Literals_DefaultOfAStaticMethod_IsKeyedOnTheClass()
+        {
+            var map = Extract(Widget(classTraits: a => [new AbcMethodTraitSpec(a.Name("Format"), MethodDefaulting(a, (a.Int(3), AbcBuilder.ConstantInt)))]));
+
+            Assert.Equal([3], map.Literals["Pkg.Widget.Format#<default $1>"].Values);
+        }
+
+        [Fact]
+        public void Literals_DefaultOfAClosure_IsKeyedByItsOwner()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) => c.NewFunction(MethodDefaulting(a, (a.Int(3), AbcBuilder.ConstantInt))).Pop()));
+
+            Assert.Equal([3], map.Literals["Pkg.Widget.Fill/fn0#<default $1>"].Values);
+        }
+
+        [Fact]
+        public void Literals_DefaultsOfANameOfTwoMethods_AreUnresolved()
+        {
+            var map = Extract(Widget(
+                instanceTraits: a => [new AbcMethodTraitSpec(a.Name("Format"), MethodWithDefaults(a))],
+                classTraits: a => [new AbcMethodTraitSpec(a.Name("Format"), a.Function(new AbcCode().ReturnVoid().ToArray()))]));
+
+            Assert.Contains("names 2 methods", map.Unresolved["Pkg.Widget.Format#<default $2>"], StringComparison.Ordinal);
+            Assert.DoesNotContain("Pkg.Widget.Format#<default $2>", map.Literals.Keys);
+        }
+
+        private static AbcCode PushOwn(AbcBuilder a, AbcCode c, string vector, Func<AbcCode, AbcCode> argument) =>
+            argument(c.GetLocal0().GetProperty(a.Name(vector))).CallPropVoid(a.Name("push"), 1);
+
+        [Fact]
+        public void ReferenceLists_RepeatedPushOfLookedUpNames_IsTheListInBytecodeOrder()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                PushOwn(a, c, "hints", code => code.GetLex(a.Name("Shared", "Pkg")).GetProperty(a.Name("SORT")));
+                return PushOwn(a, c, "hints", code => code.GetLex(a.Name("exitButton")));
+            }));
+
+            Assert.Equal(["takeButton", "Pkg.Shared.SORT", "exitButton"], map.ReferenceLists["Pkg.Widget.Fill#hints.push(0)"]);
+        }
+
+        [Fact]
+        public void ReferenceLists_ArrayLiteralOfNamesAsCallArgument_IsItsNamesInOrder()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+                c.FindPropStrict(a.Name("SetHints")).GetLocal0().GetProperty(a.Name("takeButton")).GetLex(a.Name("Beta", "Pkg")).Op(0x56, 2)
+                 .CallPropVoid(a.Name("SetHints"), 1)));
+
+            Assert.Equal(["takeButton", "Pkg.Beta"], map.ReferenceLists["Pkg.Widget.Fill#SetHints(0)"]);
+        }
+
+        /// <summary>Sets element <paramref name="index"/> of the vector on top of the stack, keeping the vector there, as a vector literal does.</summary>
+        private static AbcCode VectorElement(AbcBuilder a, AbcCode c, sbyte index, Func<AbcCode, AbcCode> element) =>
+            element(c.Op(0x2A).PushByte(index)).SetProperty(a.RuntimeName());
+
+        private static AbcCode NewVector(AbcBuilder a, AbcCode c, sbyte length) =>
+            c.GetLex(a.Name("Vector")).GetLex(a.Name("Data", "Pkg")).Op(0x53, 1).PushByte(length).Op(0x42, 1);
+
+        [Fact]
+        public void ReferenceLists_VectorLiteralOfNamesAsCallArgument_IsItsNamesInOrder()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                NewVector(a, c.FindPropStrict(a.Name("SetHints")), 2);
+                VectorElement(a, c, 0, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                VectorElement(a, c, 1, code => code.GetLex(a.Name("exitButton")));
+                return c.CallPropVoid(a.Name("SetHints"), 1);
+            }));
+
+            Assert.Equal(["takeButton", "exitButton"], map.ReferenceLists["Pkg.Widget.Fill#SetHints(0)"]);
+        }
+
+        [Fact]
+        public void ReferenceLists_VectorLiteralWithAComputedElement_IsNotAList()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                NewVector(a, c.FindPropStrict(a.Name("SetHints")), 2);
+                VectorElement(a, c, 0, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                VectorElement(a, c, 1, code => code.GetLocal(1));
+                return c.CallPropVoid(a.Name("SetHints"), 1);
+            }, parameters: 1));
+
+            Assert.DoesNotContain("Pkg.Widget.Fill#SetHints(0)", map.ReferenceLists.Keys);
+        }
+
+        [Fact]
+        public void ReferenceLists_VectorElementsSetOutOfOrder_AreNotAList()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                NewVector(a, c.FindPropStrict(a.Name("SetHints")), 2);
+                VectorElement(a, c, 1, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                VectorElement(a, c, 0, code => code.GetLex(a.Name("exitButton")));
+                return c.CallPropVoid(a.Name("SetHints"), 1);
+            }));
+
+            Assert.DoesNotContain("Pkg.Widget.Fill#SetHints(0)", map.ReferenceLists.Keys);
+        }
+
+        [Fact]
+        public void ReferenceLists_PushOfAComputedValueAmongNames_IsNotAList()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                PushOwn(a, c, "hints", code => code.GetLocal(1));
+                return PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("exitButton")));
+            }, parameters: 1));
+
+            Assert.DoesNotContain("Pkg.Widget.Fill#hints.push(0)", map.ReferenceLists.Keys);
+        }
+
+        [Fact]
+        public void ReferenceLists_SingleNameArgument_IsNotAList()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) => PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("takeButton")))));
+
+            Assert.DoesNotContain("Pkg.Widget.Fill#hints.push(0)", map.ReferenceLists.Keys);
+        }
+
+        [Fact]
+        public void ReferenceLists_PushOfAConstantAmongNames_IsNotAList()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("exitButton")));
+                return PushOwn(a, c, "hints", code => code.PushByte(3));
+            }));
+
+            Assert.DoesNotContain("Pkg.Widget.Fill#hints.push(0)", map.ReferenceLists.Keys);
+            Assert.Equal([3], map.Literals["Pkg.Widget.Fill#hints.push(0)"].Values);
+        }
+
+        [Fact]
+        public void ReferenceLists_StaticConstantsAsArguments_AreLiteralsNotAList()
+        {
+            var map = Extract(WidgetApplying(a => [Const(a, "LIMIT", 42), Const(a, "FLOOR", 1)], (a, c) =>
+                FadeWithStatic(a, FadeWithStatic(a, c, "LIMIT"), "FLOOR")));
+
+            Assert.Equal([42, 1], map.Literals["Pkg.Widget.Apply#fade(0)"].Values);
+            Assert.DoesNotContain("Pkg.Widget.Apply#fade(0)", map.ReferenceLists.Keys);
+        }
+
+        [Fact]
+        public void ReferenceLists_TwoArrayLiteralsPassedToOneSignature_AreNotOneList()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+                c.FindPropStrict(a.Name("SetHints")).GetLex(a.Name("Alpha", "Pkg")).Op(0x56, 1).CallPropVoid(a.Name("SetHints"), 1)
+                 .FindPropStrict(a.Name("SetHints")).GetLex(a.Name("Beta", "Pkg")).Op(0x56, 1).CallPropVoid(a.Name("SetHints"), 1)));
+
+            Assert.DoesNotContain("Pkg.Widget.Fill#SetHints(0)", map.ReferenceLists.Keys);
+        }
+
+        [Fact]
+        public void ReferenceLists_MemberArrayOfOwnProperties_IsComputedAsBefore()
+        {
+            var map = Extract(Widget(
+                instanceTraits: a => [Slot(a, "order")],
+                instanceInit: (a, c) => c.GetLocal0().GetLocal0().GetProperty(a.Name("first")).GetLocal0().GetProperty(a.Name("second")).Op(0x56, 2)
+                    .InitProperty(a.Name("order"))));
+
+            Assert.Equal("computed from an expression", map.Unresolved["Pkg.Widget.order"]);
+        }
+
+        [Fact]
+        public void ReferenceLists_MemberArrayHoldingUndefined_IsComputed()
+        {
+            var map = Extract(Widget(
+                classTraits: a => [Slot(a, "KINDS")],
+                classInit: (a, c) => c.FindProperty(a.Name("KINDS")).GetLex(a.Name("Alpha", "Pkg")).GetLex(a.Name("undefined")).Op(0x56, 2).InitProperty(a.Name("KINDS"))));
+
+            Assert.Equal("computed from an expression", map.Unresolved["Pkg.Widget.KINDS"]);
+        }
+
+        [Fact]
+        public void ReferenceLists_PropertiesOfALookedUpField_AreNoNames()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                PushOwn(a, c, "hints", code => code.GetLex(a.Name("textField")).GetProperty(a.Name("text")));
+                return PushOwn(a, c, "hints", code => code.GetLex(a.Name("label")).GetProperty(a.Name("text")));
+            }));
+
+            Assert.DoesNotContain("Pkg.Widget.Fill#hints.push(0)", map.ReferenceLists.Keys);
+        }
+
+        [Fact]
+        public void ReferenceLists_StaticsOfAClassThisBlockDefinesInTheTopLevelPackage_AreNames()
+        {
+            var abc = new AbcBuilder();
+            abc.Class("", "Menu", 0, abc.Method(), abc.Method());
+            var code = new AbcCode().GetLocal0().PushScope();
+            PushOwn(abc, code, "hints", c => c.GetLex(abc.Name("Menu")).GetProperty(abc.Name("FIRST")));
+            PushOwn(abc, code, "hints", c => c.GetLex(abc.Name("Menu")).GetProperty(abc.Name("SECOND")));
+            int method = abc.Function(code.ReturnVoid().ToArray());
+
+            var map = Extract(Widget(instanceTraits: a => [new AbcMethodTraitSpec(a.Name("Fill"), method)], into: abc));
+
+            Assert.Equal(["Menu.FIRST", "Menu.SECOND"], map.ReferenceLists["Pkg.Widget.Fill#hints.push(0)"]);
+        }
+
+        private const string Unordered = "called on exclusive branches or in a loop";
+
+        [Fact]
+        public void ReferenceLists_PushesOnTheTwoSidesOfAnIfElse_AreUnresolved()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                c.GetLocal(1);
+                int otherwise = c.IfFalse();
+                PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                int end = c.Jump();
+                c.Here(otherwise);
+                PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("exitButton")));
+                return c.Here(end);
+            }, parameters: 1));
+
+            Assert.DoesNotContain("Pkg.Widget.Fill#hints.push(0)", map.ReferenceLists.Keys);
+            Assert.Equal(Unordered, map.Unresolved["Pkg.Widget.Fill#hints.push(0)"]);
+        }
+
+        [Fact]
+        public void ReferenceLists_PushAfterAnEarlyReturn_KeepsItsPlace()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                c.GetLocal(1);
+                int carryOn = c.IfTrue();
+                c.ReturnVoid();
+                c.Here(carryOn);
+                return PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("exitButton")));
+            }, parameters: 1));
+
+            Assert.Equal(["takeButton", "exitButton"], map.ReferenceLists["Pkg.Widget.Fill#hints.push(0)"]);
+        }
+
+        [Fact]
+        public void ReferenceLists_PushSkippedByAnIfWithoutElse_KeepsItsPlaceAmongTheOthers()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                c.GetLocal(1);
+                int skip = c.IfFalse();
+                PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("equipButton")));
+                c.Here(skip);
+                return PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("exitButton")));
+            }, parameters: 1));
+
+            Assert.Equal(["takeButton", "equipButton", "exitButton"], map.ReferenceLists["Pkg.Widget.Fill#hints.push(0)"]);
+        }
+
+        [Fact]
+        public void ReferenceLists_PushesInALoop_AreUnresolved()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                int top = c.Label().Offset;
+                PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                PushOwn(a, c, "hints", code => code.GetLocal0().GetProperty(a.Name("exitButton")));
+                c.GetLocal(1);
+                int done = c.IfFalse();
+                c.JumpTo(top - 1);
+                return c.Here(done);
+            }, parameters: 1));
+
+            Assert.Equal(Unordered, map.Unresolved["Pkg.Widget.Fill#hints.push(0)"]);
+        }
+
         [Fact]
         public void Constants_StatedDefaultOfAConst_IsItsValue()
         {

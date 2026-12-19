@@ -1,4 +1,9 @@
-//! Seedable random numbers: a trait the tests can script and a deterministic generator.
+//! Seedable random numbers: a trait the tests can script, a deterministic generator and the
+//! seeds of the session's rolls.
+
+use std::collections::hash_map::DefaultHasher;
+use std::env::VarError;
+use std::hash::{Hash, Hasher};
 
 /// Steps of `RandomSource::unit`; a power of two no larger than the `f32` mantissa, so every step is
 /// exactly representable and 1.0 is never reached.
@@ -70,9 +75,71 @@ impl RandomSource for SplitMix64 {
     }
 }
 
+/// The nonce of the `load`-th cell load of a session: distinct for every load in every session.
+pub fn cell_load_nonce(session_seed: u64, load: u64) -> u64 {
+    mixed(&(session_seed, load))
+}
+
+/// The seed of one roll of the thing `key` names under `nonce`: a cell load's nonce for a
+/// placeholder reference, the session seed for container contents. Hashed, so neighbouring nonces
+/// and neighbouring keys share no structure.
+pub fn roll_seed(nonce: u64, key: u64) -> u64 {
+    mixed(&(nonce, key))
+}
+
+/// The seed `subject` rolls from: the value of the environment variable `var` (`pinned`) when it
+/// is a whole number, else `fresh`, which differs between runs. A pin that is no seed is reported
+/// with a warning naming `var`.
+pub fn pinned_seed(var: &str, subject: &str, pinned: Result<String, VarError>, fresh: u64) -> u64 {
+    let ignored = |reason: String| {
+        tracing::warn!("{var} is ignored, {reason}; {subject} rolls from {fresh}");
+        fresh
+    };
+    match pinned {
+        Ok(raw) => raw
+            .trim()
+            .parse()
+            .unwrap_or_else(|error| ignored(format!("{raw:?} is not a whole number: {error}"))),
+        Err(VarError::NotPresent) => fresh,
+        Err(error @ VarError::NotUnicode(_)) => ignored(error.to_string()),
+    }
+}
+
+fn mixed(value: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_roll_seed_is_fixed_by_its_nonce_and_key() {
+        assert_eq!(roll_seed(7, 40), roll_seed(7, 40));
+    }
+
+    #[test]
+    fn neighbouring_nonces_and_keys_get_unrelated_seeds() {
+        let seeds = [
+            roll_seed(7, 40),
+            roll_seed(8, 40),
+            roll_seed(7, 41),
+            roll_seed(8, 41),
+            roll_seed(40, 7),
+        ];
+
+        assert_eq!(
+            seeds.iter().collect::<std::collections::HashSet<_>>().len(),
+            seeds.len()
+        );
+        assert_ne!(
+            seeds[1].wrapping_sub(seeds[0]),
+            seeds[3].wrapping_sub(seeds[2]),
+            "a step in the nonce must not shift every key's seed alike"
+        );
+    }
 
     #[test]
     fn the_same_seed_yields_the_same_sequence() {

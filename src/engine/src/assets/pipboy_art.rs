@@ -281,6 +281,21 @@ pub enum FixedArt {
     /// The Vault-Tec logo of the loading screen, an endless loop in the logo sprite's own
     /// coordinates; the loading screen's layout places it.
     LoadingIcon,
+    /// The container screen's list scroll arrow, pointing up; the down arrow is the same clip
+    /// turned round.
+    ContainerScrollArrow,
+    /// The container screen's list header arrow, pointing right; the left arrow is the same clip
+    /// mirrored.
+    ContainerHeaderArrow,
+    /// The container screen's list entry border: the selection bar of a row.
+    ContainerEntryBorder,
+    /// The container screen's row markers: a favourite stack and a legendary one.
+    ContainerFavourite,
+    ContainerLegendary,
+    /// The container screen's quantity menu: its side bracket, the right one is the same clip
+    /// mirrored, and its scroll bar's arrow, pointing right.
+    ContainerQuantityBracket,
+    ContainerScrollbarArrow,
 }
 
 impl FixedArt {
@@ -300,6 +315,13 @@ impl FixedArt {
                 FixedArt::QuestDefaultBoy,
                 FixedArt::ListScrollArrow,
                 FixedArt::LoadingIcon,
+                FixedArt::ContainerScrollArrow,
+                FixedArt::ContainerHeaderArrow,
+                FixedArt::ContainerEntryBorder,
+                FixedArt::ContainerFavourite,
+                FixedArt::ContainerLegendary,
+                FixedArt::ContainerQuantityBracket,
+                FixedArt::ContainerScrollbarArrow,
             ])
     }
 
@@ -316,6 +338,13 @@ impl FixedArt {
             FixedArt::QuestDefaultBoy => "quest/default_boy".to_owned(),
             FixedArt::ListScrollArrow => "list/scroll_arrow".to_owned(),
             FixedArt::LoadingIcon => "loading/vault_tec_logo".to_owned(),
+            FixedArt::ContainerScrollArrow => "container/scroll_arrow".to_owned(),
+            FixedArt::ContainerHeaderArrow => "container/header_arrow".to_owned(),
+            FixedArt::ContainerEntryBorder => "container/entry_border".to_owned(),
+            FixedArt::ContainerFavourite => "container/favourite".to_owned(),
+            FixedArt::ContainerLegendary => "container/legendary".to_owned(),
+            FixedArt::ContainerQuantityBracket => "container/quantity_bracket".to_owned(),
+            FixedArt::ContainerScrollbarArrow => "container/scrollbar_arrow".to_owned(),
         }
     }
 }
@@ -667,9 +696,80 @@ pub fn normalize_swf_path(path: &str) -> String {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    pub const SHARED_FRAME: &str = "shared.svg";
+
+    pub fn clip(id: &str, frames: &[&str]) -> Value {
+        json!({
+            "id": id,
+            "source": "Components\\VaultBoys\\Perks\\StrongBack.swf",
+            "colour": "mask",
+            "fps": 30.0,
+            "script": [],
+            "bounds": [0.0, 0.0, 10.0, 10.0],
+            "frames": frames,
+        })
+    }
+
+    pub fn fixed_clips() -> Vec<Value> {
+        FixedArt::all()
+            .map(|art| clip(&art.clip_id(), &[SHARED_FRAME]))
+            .collect()
+    }
+
+    pub struct Fixture {
+        pub dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        /// An asset root whose manifest holds the fixed clips plus `extra`, with `files`
+        /// (relative to the art folder) present on disk.
+        pub fn new(extra: Vec<Value>, files: &[&str]) -> Self {
+            let mut clips = fixed_clips();
+            clips.extend(extra);
+            Self::with_manifest(&json!({ "format": 3, "clips": clips }).to_string(), files)
+        }
+
+        pub fn with_manifest(manifest: &str, files: &[&str]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let art = dir.path().join(INTERFACE_DIR).join(PIPBOY_DIR);
+            for file in std::iter::once(&SHARED_FRAME).chain(files) {
+                let path = art.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "<svg/>").unwrap();
+            }
+            std::fs::write(art.join(PIPBOY_ART_MANIFEST_FILE), manifest).unwrap();
+            Self { dir }
+        }
+
+        /// An asset root whose manifest holds the fixed clips alone, each spanning `bounds`.
+        pub fn with_fixed_bounds(bounds: [f32; 4]) -> Self {
+            let clips: Vec<Value> = fixed_clips()
+                .into_iter()
+                .map(|mut clip| {
+                    clip["bounds"] = json!(bounds);
+                    clip
+                })
+                .collect();
+            let manifest = json!({ "format": MANIFEST_FORMAT, "clips": clips });
+            Self::with_manifest(&manifest.to_string(), &[])
+        }
+
+        pub fn load(&self) -> Result<ArtLibrary, ArtManifestError> {
+            ArtLibrary::load(self.dir.path())
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
+    use super::test_support::{Fixture, SHARED_FRAME, clip, fixed_clips};
     use super::*;
     use crate::installer_source;
 
@@ -703,56 +803,6 @@ mod tests {
             catalog.contains(&installer_marker_id),
             "the installer no longer builds HUD marker ids as {installer_marker_id}"
         );
-    }
-
-    const SHARED_FRAME: &str = "shared.svg";
-
-    fn clip(id: &str, frames: &[&str]) -> Value {
-        json!({
-            "id": id,
-            "source": "Components\\VaultBoys\\Perks\\StrongBack.swf",
-            "colour": "mask",
-            "fps": 30.0,
-            "script": [],
-            "bounds": [0.0, 0.0, 10.0, 10.0],
-            "frames": frames,
-        })
-    }
-
-    fn fixed_clips() -> Vec<Value> {
-        FixedArt::all()
-            .map(|art| clip(&art.clip_id(), &[SHARED_FRAME]))
-            .collect()
-    }
-
-    struct Fixture {
-        dir: tempfile::TempDir,
-    }
-
-    impl Fixture {
-        /// An asset root whose manifest holds the fixed clips plus `extra`, with `files`
-        /// (relative to the art folder) present on disk.
-        fn new(extra: Vec<Value>, files: &[&str]) -> Self {
-            let mut clips = fixed_clips();
-            clips.extend(extra);
-            Self::with_manifest(&json!({ "format": 3, "clips": clips }).to_string(), files)
-        }
-
-        fn with_manifest(manifest: &str, files: &[&str]) -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let art = dir.path().join(INTERFACE_DIR).join(PIPBOY_DIR);
-            for file in std::iter::once(&SHARED_FRAME).chain(files) {
-                let path = art.join(file);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, "<svg/>").unwrap();
-            }
-            std::fs::write(art.join(PIPBOY_ART_MANIFEST_FILE), manifest).unwrap();
-            Self { dir }
-        }
-
-        fn load(&self) -> Result<ArtLibrary, ArtManifestError> {
-            ArtLibrary::load(self.dir.path())
-        }
     }
 
     #[test]
@@ -851,7 +901,7 @@ mod tests {
         let ids: HashSet<String> = FixedArt::all().map(FixedArt::clip_id).collect();
         assert_eq!(
             ids.len(),
-            Icon::ALL.len() + DollPiece::ALL.len() + 17 + 1 + 7 + 6
+            Icon::ALL.len() + DollPiece::ALL.len() + 17 + 1 + 7 + 6 + 3 + 4
         );
     }
 

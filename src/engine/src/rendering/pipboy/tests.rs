@@ -6,24 +6,23 @@ use std::sync::Arc;
 use egui::emath::TSTransform;
 use egui::{Pos2, Rect, Vec2};
 
-use super::fonts::PipBoyFonts;
-use super::hint_bar::ScreenFit;
 use super::input::ShellInput;
 use super::nav::{Page, Screen, SubTab, TabId};
-use super::shapes::OutlinedShape;
-use super::tab::{ButtonHint, HintKey, NavInput};
 use super::{PipBoyScreen, stage::StageFit};
 use crate::assets::layout::{INTERFACE_DIR, PIPBOY_ART_MANIFEST_FILE, PIPBOY_DIR};
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt};
+use crate::rendering::scaleform::fonts::PipBoyFonts;
+use crate::rendering::scaleform::hint_bar::{ButtonHint, HintKey, ScreenFit};
+use crate::rendering::scaleform::nav_input::NavInput;
+use crate::rendering::scaleform::shapes::OutlinedShape;
 use crate::rendering::ui_colour::{UiColourSet, UiColours, UiTint};
-use crate::sim::pipboy::inventory::{
-    ApparelStats, ComponentAmount, DamageValue, InventoryCategory, InventoryItem, ItemDetails,
-    ItemId, WeaponStats,
+use crate::sim::inventory::{
+    ApparelStats, ComponentAmount, DamageType, DamageValue, InventoryCategory, InventoryItem,
+    ItemDetails, ItemId, SortMode, WeaponStats,
 };
 use crate::sim::pipboy::perks::PerkRank;
 use crate::sim::pipboy::{
-    DamageType, PerkDefinition, PerkId, PipBoyAction, PipBoyCatalog, PipBoyModel, PipBoySnapshot,
-    PlayerVitals,
+    PerkDefinition, PerkId, PipBoyAction, PipBoyCatalog, PipBoyModel, PipBoySnapshot, PlayerVitals,
 };
 
 const WINDOW: Vec2 = Vec2::new(1920.0, 1080.0);
@@ -138,10 +137,7 @@ fn populated_model() -> PipBoyModel {
         InventoryCategory::Apparel,
         ItemDetails::Apparel(ApparelStats {
             resistances: vec![damage(DamageType::Physical, 5.0)],
-            covers: vec![
-                crate::sim::pipboy::Limb::Torso,
-                crate::sim::pipboy::Limb::Head,
-            ],
+            covers: vec![crate::sim::limb::Limb::Torso, crate::sim::limb::Limb::Head],
             slot_mask: 1,
         }),
     ));
@@ -492,8 +488,12 @@ fn the_perk_chart_uses_the_hud_colour_and_the_pages_the_pipboy_colour() {
         "the level box is drawn in the HUD colour"
     );
     assert!(
-        !chart_text.is_empty() && chart_text.iter().all(|colour| is_shade_of(*colour, hud)),
-        "every chart text is a visible shade of the HUD colour"
+        !chart_text.is_empty()
+            && chart_text
+                .iter()
+                .filter(|colour| **colour != egui::Color32::BLACK)
+                .all(|colour| is_shade_of(*colour, hud)),
+        "every chart text but its black drop shadow is a visible shade of the HUD colour"
     );
     assert!(
         !chart.contains(&pipboy),
@@ -532,7 +532,10 @@ fn inventory_keys_emit_the_matching_actions() {
         clock: crate::sim::WorldClock::fixture().date(),
         vitals: vitals(),
     };
-    let weapon = model.inventory.listed(InventoryCategory::Weapons)[0].id;
+    let weapon = model
+        .inventory
+        .listed(InventoryCategory::Weapons, SortMode::Alphabetical)[0]
+        .id;
 
     screen.show(Screen::Shell(TabId::Sub(SubTab::Weapons)), None);
     screen.dispatch(ShellInput::Nav(NavInput::Hint(HintKey::E)), &snapshot);
@@ -1193,4 +1196,125 @@ fn on_the_wrist_the_shell_sits_centred_in_the_glass_with_the_originals_margins()
                 (1.0 + super::GLASS_MARGINS.top - super::GLASS_MARGINS.bottom) / 2.0,
             );
     assert!((drawn.center() - content_centre).length() < 1e-2);
+}
+
+const WRIST_BACKGROUND: u8 = 100;
+/// Premultiplied: the colour (0, 60, 0) at alpha 128 of 255.
+const WRIST_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(0, 60, 0, 128);
+const WRIST_FILL_PIXEL: [u32; 2] = [320, 512];
+/// The pixel whose centre the white shape's right edge runs through.
+const WRIST_EDGE_PIXEL: [u32; 2] = [900, 512];
+
+/// The RGBA bytes of a wrist screen pixel after the stage pass painted, over an opaque grey, a
+/// translucent fill on the left half and a white shape whose edge covers half of
+/// `WRIST_EDGE_PIXEL`.
+fn wrist_screen_pixel(test: &str, pixel: [u32; 2]) -> Option<[u8; 4]> {
+    use crate::rendering::egui_pass::EguiTarget;
+    use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
+    use crate::rendering::gpu_test::{read_mip, test_device};
+
+    let (device, queue) = test_device(test)?;
+    let (mut pass, screen_texture) =
+        super::stage_pass_and_wrist_screen(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let size = screen_texture.size_px();
+    let edge_x = WRIST_EDGE_PIXEL[0] as f32 + 0.5;
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            ..Default::default()
+        },
+        |_ui| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::ZERO, size),
+                0.0,
+                egui::Color32::from_gray(WRIST_BACKGROUND),
+            );
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(size.x / 2.0, size.y)),
+                0.0,
+                WRIST_FILL,
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(edge_x - 100.0, 0.0),
+                    Pos2::new(edge_x, 0.0),
+                    Pos2::new(edge_x, size.y),
+                    Pos2::new(edge_x - 100.0, size.y),
+                ],
+                egui::Color32::WHITE,
+                egui::Stroke::NONE,
+            ));
+        },
+    );
+    let mut profiler = GpuProfiler::new(&device, &queue);
+    profiler.begin_frame();
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let target = EguiTarget {
+        label: "wrist screen test",
+        view: screen_texture.render_view(),
+        size_in_pixels: screen_texture.size(),
+        pixels_per_point: 1.0,
+        profiled_as: GpuPass::Hud,
+        clear: Some(screen_texture.clear_color()),
+    };
+    pass.draw(
+        &device,
+        &queue,
+        &mut encoder,
+        &profiler,
+        &target,
+        &ctx,
+        output,
+    );
+    queue.submit(std::iter::once(encoder.finish()));
+
+    let [width, height] = screen_texture.size();
+    let pixels = read_mip(
+        &device,
+        &queue,
+        screen_texture.texture(),
+        0,
+        glam::UVec2::new(width, height),
+        4,
+    );
+    let start = ((pixel[1] * width + pixel[0]) * 4) as usize;
+    Some(pixels[start..start + 4].try_into().unwrap())
+}
+
+/// `over` (premultiplied by its `coverage`) over `under`, blended on the stored sRGB-encoded
+/// bytes as Flash composites them.
+fn encoded_blend(over: f32, coverage: f32, under: u8) -> f32 {
+    over + (1.0 - coverage) * f32::from(under)
+}
+
+#[test]
+fn a_translucent_fill_on_the_wrist_screen_blends_on_the_encoded_values() {
+    let Some([_, green, _, _]) = wrist_screen_pixel("wrist translucent fill", WRIST_FILL_PIXEL)
+    else {
+        return;
+    };
+
+    let coverage = f32::from(WRIST_FILL.a()) / 255.0;
+    let expected = encoded_blend(f32::from(WRIST_FILL.g()), coverage, WRIST_BACKGROUND);
+    assert!(
+        (f32::from(green) - expected).abs() <= 1.5,
+        "{green} against {expected}"
+    );
+}
+
+#[test]
+fn an_anti_aliased_edge_on_the_wrist_screen_blends_on_the_encoded_values() {
+    let Some([red, _, _, _]) = wrist_screen_pixel("wrist anti-aliased edge", WRIST_EDGE_PIXEL)
+    else {
+        return;
+    };
+
+    let half_coverage = 0.5;
+    let expected = encoded_blend(255.0 * half_coverage, half_coverage, WRIST_BACKGROUND);
+    assert!(
+        (f32::from(red) - expected).abs() <= 3.0,
+        "{red} against {expected}"
+    );
 }

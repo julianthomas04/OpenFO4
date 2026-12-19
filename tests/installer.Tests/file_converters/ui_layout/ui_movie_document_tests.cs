@@ -70,7 +70,7 @@ namespace InstallerTests.UiLayout
         private static JsonDocument Write(byte[] swf) => JsonDocument.Parse(Convert(swf));
 
         /// <summary>The extractor version and the SHA-256 of the synthetic movie's document it writes.</summary>
-        private static readonly (int ExtractorVersion, string Sha256) Golden = (6, "1bd5cc173e4fa2adb2e583418430c3f13472cac5c660b1d30b71d27ee40f099a");
+        private static readonly (int ExtractorVersion, string Sha256) Golden = (8, "524158a16f8e0a6fd44052d0e491dc407e1b779095ad2e136ae9eca4766397d7");
 
         [Fact]
         public void Write_ChangedOutput_RaisesTheExtractorVersion()

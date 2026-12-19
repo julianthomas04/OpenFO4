@@ -9,7 +9,8 @@ use std::f32::consts::{PI, TAU};
 
 use glam::Vec2;
 
-use super::pipboy::{ItemId, PipBoyModel, PipBoyPresence};
+use super::inventory::ItemId;
+use super::pipboy::{PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::ready_weapon::{ReadyEdge, ReadyKey};
 use super::{FIXED_DT, MAX_FRAME_SECONDS, MouseLookSettings, SimWorld};
@@ -510,7 +511,7 @@ impl SimWorld {
     /// `pipboyDown`). Vanilla walks on there with a key held across the close, while the lowering
     /// clip still plays (`self-animation_pipboy-research-4.md`, section 2).
     pub(super) fn pipboy_holds_player(&self) -> bool {
-        self.pipboy.open
+        self.open_menu().is_some()
             || self
                 .stepping_animation()
                 .is_some_and(|animation| animation.animator.pipboy_holds_slot())
@@ -530,7 +531,7 @@ impl SimWorld {
     /// Pip-Boy (vanilla stops it with the Tab release, not at the end of the raise), until the close
     /// is accepted; it runs again while the arm lowers the Pip-Boy.
     pub(super) fn world_paused(&self) -> bool {
-        self.pipboy.open
+        self.paused_by_menu()
     }
 
     /// Names of the dominant active states of the player's graph, from the root down.
@@ -708,11 +709,9 @@ mod tests {
     use super::*;
     use crate::anim::actor::WeaponStance;
     use crate::anim::actor::tests::test_animator;
+    use crate::sim::inventory::{InventoryCategory, InventoryItem, ItemDetails, WeaponStats};
     use crate::sim::mouse_look::tests::{original_settings, pitch_of_counts, yaw_of_counts};
     use crate::sim::pipboy::PipBoyAction;
-    use crate::sim::pipboy::inventory::{
-        InventoryCategory, InventoryItem, ItemDetails, WeaponStats,
-    };
     use crate::sim::ready_weapon::HOLSTER_HOLD_SECONDS;
     use crate::sim::test_world::{
         SPAWN_AT, flat_world, hold, position, prop_box, running, spawned_at, tick, world_with,

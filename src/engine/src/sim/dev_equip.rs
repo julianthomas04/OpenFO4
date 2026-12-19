@@ -4,7 +4,8 @@
 //! development aid and not part of the game: nothing in the game sets it.
 
 use super::SimWorld;
-use super::pipboy::{InventoryError, PipBoyAction, PipBoyActionError};
+use super::inventory::InventoryError;
+use super::pipboy::{PipBoyAction, PipBoyActionError};
 
 pub const DEV_EQUIP_ENV: &str = "OPENFO4_DEV_EQUIP";
 
@@ -88,11 +89,12 @@ impl SimWorld {
 mod tests {
     use std::sync::Arc;
 
-    use super::super::pipboy::InventoryCategory;
-    use super::super::pipboy::inventory::{
+    use super::super::inventory::InventoryCategory;
+    use super::super::inventory::{
         ApparelStats, DamageType, DamageValue, ItemDetails, WeaponStats,
     };
-    use super::super::pipboy::{ItemDefinition, ItemKind, PipBoyCatalog};
+    use super::super::inventory::{ItemDefinition, ItemKind};
+    use super::super::pipboy::PipBoyCatalog;
     use super::super::test_world::flat_world;
     use super::*;
 

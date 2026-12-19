@@ -12,6 +12,7 @@ use super::footsteps::Footsteps;
 use super::item_sounds::{ItemSoundKind, ItemSounds};
 use super::music::{MusicCommand, MusicDirector};
 use super::music_output::{MusicOutput, Playing, SoundSettings, open_music_file};
+use super::one_shots::{OneShotSoundError, OneShotSounds};
 use super::place::PlaceSnapshot;
 use super::settings::MenuMusicSettings;
 use super::sfx_output::SfxOutput;
@@ -61,6 +62,8 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
     footsteps: Option<Footsteps>,
     item_sounds: Option<ItemSounds>,
     animation_sounds: Option<AnimationSounds>,
+    /// The sound records [`Self::play_sound_once`] plays.
+    one_shots: Option<OneShotSounds>,
     /// `None` while there are no weather sounds, and for good once their data failed.
     weather: Option<WeatherAudio>,
     /// The phase of the latest frame; footsteps, item sounds and weather play only in a gameplay phase.
@@ -118,6 +121,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             footsteps: None,
             item_sounds: None,
             animation_sounds: None,
+            one_shots: None,
             weather: None,
             phase: Phase::MainMenu,
             menu: None,
@@ -149,6 +153,11 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Lets `play_animation_sound` play the sounds animations name.
     pub fn set_animation_sounds(&mut self, sounds: AnimationSounds) {
         self.animation_sounds = Some(sounds);
+    }
+
+    /// Lets `play_sound_once` play the sound records of `sounds`.
+    pub fn set_one_shot_sounds(&mut self, sounds: OneShotSounds) {
+        self.one_shots = Some(sounds);
     }
 
     /// Lets the frames' weather play as loops and thunder; replaces the weather sounds set before.
@@ -206,6 +215,23 @@ impl<B: AudioBackend> AudioSystem<B> {
             return Ok(());
         };
         for layer in sounds.sound(name) {
+            self.sfx.play_layer(&layer)?;
+        }
+        Ok(())
+    }
+
+    /// Plays the sound record `descriptor` once at the listener, without direction or distance;
+    /// dropped outside the gameplay phases (`in_world`) and while no one-shot sounds are set, like
+    /// `play_item_sound`. An error is fatal: a descriptor that is not among the sounds set, or a
+    /// file that cannot be decoded or played.
+    pub fn play_sound_once(&mut self, descriptor: &str) -> Result<(), AudioError> {
+        if !in_world(self.phase) {
+            return Ok(());
+        }
+        let Some(sounds) = &mut self.one_shots else {
+            return Ok(());
+        };
+        if let Some(layer) = sounds.layer(descriptor).map_err(OneShotSoundError::from)? {
             self.sfx.play_layer(&layer)?;
         }
         Ok(())

@@ -1,8 +1,8 @@
 //! Which key triggers which inventory action. The one place the approved bindings are written
 //! down: the page reads its input and its hint keys from here.
 
-use crate::rendering::pipboy::tab::HintKey;
-use crate::sim::pipboy::InventoryCategory;
+use crate::rendering::scaleform::hint_bar::HintKey;
+use crate::sim::inventory::InventoryCategory;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {

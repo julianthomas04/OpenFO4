@@ -6,11 +6,33 @@
 //! This Rust implementation re-creates observed runtime behavior using constants extracted
 //! from the installed game's movie; it does not copy the movie's `ActionScript` implementation.
 //!
-//! Only plain-text assignment is modelled; no consumer sets html text through the rule.
+//! Only plain-text assignment is modelled; no consumer sets html text through the rule. How a
+//! call sets its field's text, as HTML or as plain text, is its html argument ([`text_setting`]).
 
 use super::error::UiLayoutError;
 use super::keys::{Declaration, KeyCheck, LiteralKey, NumberKey};
 use super::layout::UiLayout;
+use super::values::TextSetting;
+
+/// How the `SetText` calls of the literal list `key`, their html arguments
+/// (`...#GlobalFunc.SetText(2)`), set their field's text; the calls must agree.
+pub fn text_setting(layout: &UiLayout, key: &LiteralKey) -> Result<TextSetting, UiLayoutError> {
+    let html = layout.lit_flag(key, 0)?;
+    for index in 1..key.count {
+        if layout.lit_flag(key, index)? != html {
+            return Err(UiLayoutError::unresolved(
+                key.movie,
+                key.path,
+                "the calls set the field's text both as HTML and as plain text",
+            ));
+        }
+    }
+    Ok(if html {
+        TextSetting::Html
+    } else {
+        TextSetting::Plain
+    })
+}
 
 /// The keys of the rule in one movie; declare one per movie whose text goes through it.
 pub struct SetTextKeys {

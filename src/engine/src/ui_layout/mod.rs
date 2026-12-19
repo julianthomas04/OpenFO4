@@ -22,8 +22,8 @@ pub(crate) use keys::key_check_fields;
 pub use keys::{
     BoundsKey, Declaration, DeclaredKind, FlagKey, FontClassKey, InstanceClassKey, Key, KeyCheck,
     KeyGroup, LabelKey, LiteralKey, MainTimelineKey, ModuleKeys, NumberKey, PlacementKey,
-    ScalarKind, ShapeKey, StageKey, StringKey, SymbolTimelineKey, TextKey, TimelineKey,
-    TranslateKey,
+    ReferenceListKey, ScalarKind, ShapeKey, StageKey, StringKey, SymbolTimelineKey, TextKey,
+    TimelineKey, TranslateKey,
 };
 pub use layout::{FONT_CONFIG_DOCUMENT, UiLayout};
 pub use movie::Movie;

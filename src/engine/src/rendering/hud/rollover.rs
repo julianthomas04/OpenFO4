@@ -1,21 +1,23 @@
 //! The rollover widget of the HUD movie: the name of what the crosshair rests on, centred above a
-//! one-hint button bar (the key and its verb). The movie places both relative to the centre of the
-//! stage, where the crosshair is; the hint row is centred on the bar by the rules of the shared
-//! button hint component. The widget draws neither brackets nor a shaded background: the movie
-//! turns both off for its hint bar, and boot refuses a layout that turns one on.
+//! one-hint button bar (the key and its verb, the verb's detail on a second line of the hint's
+//! multiline label). The movie places both relative to the centre of the stage, where the
+//! crosshair is; the hint row is laid out by [`HintRowSpec`]. The widget draws neither brackets
+//! nor a shaded background: the movie turns both off for its hint bar, and boot refuses a layout
+//! that turns one on, or whose hint label cannot hold the detail line.
 
 use std::sync::Arc;
 
 use super::field_text::{ScreenMap, TextExtent, TextItem};
+use super::hint_row::{HintRowSpec, HudHint};
 use super::layout::Layout;
 use super::meters;
 use super::text_face::TextFace;
 use super::warning::WARNING_RGB;
 use crate::rendering::rollover_prompt::RolloverPrompt;
 use crate::rendering::ui_colour::UiTint;
-use crate::ui_layout::button_hint::{ButtonHintKeys, ButtonHintRules};
-use crate::ui_layout::scaleform_text::{AutoSize, VerticalAlign};
-use crate::ui_layout::set_text::{SetTextRules, upper_case};
+use crate::ui_layout::button_hint::ButtonHintKeys;
+use crate::ui_layout::scaleform_text::VerticalAlign;
+use crate::ui_layout::set_text::upper_case;
 use crate::ui_layout::{
     LiteralKey, PlacementKey, TextKey, UiLayout, UiLayoutError, key_check_fields,
 };
@@ -96,13 +98,10 @@ pub struct RolloverSpec {
     /// The stage point the crosshair sits at.
     centre: (f32, f32),
     name: TextFace,
-    key: TextFace,
-    label: TextFace,
     /// The registration point of the hint bar.
     bar: (f32, f32),
     key_name: String,
-    hint: ButtonHintRules,
-    set_text: SetTextRules,
+    hints: HintRowSpec,
 }
 
 impl RolloverSpec {
@@ -116,10 +115,16 @@ impl RolloverSpec {
                 ));
             }
         }
-        let hint = KEYS.hint.resolve(layout)?;
+        let hints = HintRowSpec::resolve(layout, &KEYS.hint, meters::SET_TEXT.resolve(layout)?)?;
+        if !hints.label_is_multiline() {
+            return Err(UiLayoutError::unresolved(
+                MOVIE,
+                KEYS.hint.label.path,
+                "the hint label holds one line, but a verb's detail goes on a second",
+            ));
+        }
         let centre = layout.get(&KEYS.centre)?.world.matrix;
         let bar = layout.get(&KEYS.bar)?.world.matrix;
-        let key_face = TextFace::resolve(layout, &KEYS.hint.key_field, Some(&hint.key_font))?;
         let name = TextFace::resolve(layout, &KEYS.name, None)?;
         Ok(Self {
             centre: (centre.tx, centre.ty),
@@ -127,21 +132,15 @@ impl RolloverSpec {
                 geometry: name.geometry.with_valign(vertical_align(layout)?),
                 ..name
             },
-            key: TextFace {
-                geometry: key_face.geometry.translated(0.0, hint.key_y_offset),
-                ..key_face
-            },
-            label: TextFace::resolve(layout, &KEYS.hint.label, None)?,
             bar: (bar.tx, bar.ty),
             key_name: layout.lit_string(&KEYS.key_name, 0)?,
-            hint,
-            set_text: meters::SET_TEXT.resolve(layout)?,
+            hints,
         })
     }
 
     /// The families of the faces the widget draws in.
-    pub fn families(&self) -> [&str; 3] {
-        [&self.name.family, &self.key.family, &self.label.family].map(String::as_str)
+    pub fn families(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.name.family.as_str()).chain(self.hints.families())
     }
 
     /// The text items of `prompt` on a framebuffer laid out by `layout`, every line in the
@@ -172,17 +171,9 @@ impl RolloverSpec {
         ui: &UiLayout,
         layout: &Layout,
         tint: &UiTint,
-        mut measure: impl FnMut(&TextItem) -> TextExtent,
+        measure: impl FnMut(&TextItem) -> TextExtent,
     ) -> Vec<TextItem> {
-        let scale = layout.scale();
-        let (centre_x, centre_y) = layout.center();
-        let map = ScreenMap {
-            origin: (
-                centre_x - scale * self.centre.0,
-                centre_y - scale * self.centre.1,
-            ),
-            scale,
-        };
+        let map = ScreenMap::centred_on(layout, self.centre);
         let name_geometry = self.name.geometry;
         let name = TextItem {
             wrap_width: name_geometry
@@ -196,41 +187,18 @@ impl RolloverSpec {
         let Some(verb) = &prompt.verb else {
             return vec![name];
         };
-        let key_text = self.hint.key_caption(&self.key_name);
-        let label_text = self.hint.label_text(&self.set_text, ui, &verb.text);
-        let mut box_width = |face: &TextFace, text: &str| {
-            let item = face.item(face.geometry, text.to_owned(), map, tint);
-            let natural = measure(&item).width / scale;
-            let sized = face.geometry.auto_sized(AutoSize::Left, natural);
-            sized.right - sized.left
+        let hint = HudHint {
+            key: &self.key_name,
+            label: &verb.text,
+            detail: verb.detail.as_deref(),
+            enabled: true,
         };
-        let key_box = box_width(&self.key, &key_text);
-        let label_box = box_width(&self.label, &label_text);
-        let label_shift = self.hint.label_shift(key_box);
-        let bounds = self.hint.row_bounds(
-            self.key.geometry.left,
-            key_box,
-            self.label.geometry.left,
-            label_box,
-        );
-        let row_x = self.hint.centred_origin(self.bar.0, bounds.width());
-        vec![
-            name,
-            self.key.item(
-                self.key.geometry.translated(row_x, self.bar.1),
-                key_text,
-                map,
-                tint,
-            ),
-            self.label.item(
-                self.label
-                    .geometry
-                    .translated(row_x + label_shift, self.bar.1),
-                label_text,
-                map,
-                tint,
-            ),
-        ]
+        std::iter::once(name)
+            .chain(
+                self.hints
+                    .items(self.bar, &[hint], ui, layout, map, tint, measure),
+            )
+            .collect()
     }
 }
 
@@ -317,6 +285,7 @@ pub(super) mod tests {
         backdrop: bool,
         upper_case_labels: bool,
         vertical_align: &'static str,
+        multiline_label: bool,
     }
 
     const BASE: Variant = Variant {
@@ -324,13 +293,14 @@ pub(super) mod tests {
         backdrop: false,
         upper_case_labels: true,
         vertical_align: "bottom",
+        multiline_label: true,
     };
 
-    fn text_character(bounds: [f32; 4], align: &str, wraps: bool) -> Value {
+    fn text_character(bounds: [f32; 4], align: &str, wraps: bool, multiline: bool) -> Value {
         json!({
             "kind": "text", "bounds": bounds, "font": FIXTURE_REGULAR_CLASS, "size": 20,
             "color": [255, 255, 255, 255], "align": align,
-            "flags": {"wordWrap": wraps, "multiline": wraps, "autoSize": false, "html": false},
+            "flags": {"wordWrap": wraps, "multiline": multiline, "autoSize": false, "html": false},
         })
     }
 
@@ -343,9 +313,9 @@ pub(super) mod tests {
         let setting = format!("{BAR_SETTING}.");
         let overlay = json!({
             "characters": {
-                "10": text_character([-2.0, -2.0, 102.0, 52.0], "center", true),
-                "11": text_character([-2.0, -2.0, 48.0, 24.0], "left", false),
-                "12": text_character([-2.0, -2.0, 98.0, 24.0], "left", false),
+                "10": text_character([-2.0, -2.0, 102.0, 52.0], "center", true, true),
+                "11": text_character([-2.0, -2.0, 48.0, 24.0], "left", false, false),
+                "12": text_character([-2.0, -2.0, 98.0, 24.0], "left", false, variant.multiline_label),
             },
             "instances": {
                 "CenterGroup_mc": instance(1, "sprite", 640.0, 360.0),
@@ -402,11 +372,13 @@ pub(super) mod tests {
         }
     }
 
+    /// Every character `CHAR_WIDTH` wide; a text is as wide as its longest line.
     fn fake_measure(item: &TextItem) -> TextExtent {
+        let longest = item.text.lines().map(|line| line.chars().count()).max();
         TextExtent {
             left: 0.0,
             top: 0.0,
-            width: item.text.chars().count() as f32 * CHAR_WIDTH * item.map.scale,
+            width: longest.unwrap_or(0) as f32 * CHAR_WIDTH * item.map.scale,
             height: 0.0,
         }
     }
@@ -441,7 +413,6 @@ pub(super) mod tests {
         assert_eq!(spec.bar, (893.0, 388.0));
         assert_eq!(spec.key_name, "K");
         assert_eq!(spec.name.geometry.valign, VerticalAlign::Bottom);
-        assert_eq!(spec.key.geometry.valign, VerticalAlign::Top);
     }
 
     #[test]
@@ -464,6 +435,32 @@ pub(super) mod tests {
         assert!(
             error.to_string().contains("bUseShadedBackground"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn a_hint_label_that_holds_one_line_is_refused() {
+        let error = RolloverSpec::resolve(&fixture(Variant {
+            multiline_label: false,
+            ..BASE
+        }))
+        .unwrap_err();
+        assert!(error.to_string().contains("second"), "{error}");
+    }
+
+    #[test]
+    fn a_verb_detail_is_a_second_label_line_and_the_widest_line_centres_the_row() {
+        let detailed = RolloverPrompt {
+            name: "Safe".into(),
+            verb: Some(Verb::normal("Open".into()).with_detail("[Hard]".into())),
+        };
+        let items = items_at((1280, 720), &detailed);
+        assert_eq!(items[2].text, "OPEN\n[HARD]");
+        let plain = items_at((1280, 720), &prompt("Safe", "Open"));
+        let wider_by = ("[HARD]".len() - "OPEN".len()) as f32 * CHAR_WIDTH;
+        assert_close(
+            plain[1].geometry.left - items[1].geometry.left,
+            wider_by / CENTRE_DIVISOR,
         );
     }
 

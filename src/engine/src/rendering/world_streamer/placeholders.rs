@@ -1,11 +1,10 @@
 //! Leveled-item placeholders: placed references with a leveled link, which stand for a roll of
 //! their list, and references on a marker item base.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
+use std::env::VarError;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tracing::{debug, warn};
 
@@ -13,9 +12,9 @@ use crate::assets::db::DbClient;
 use crate::assets::db::leveled_items::LeveledItemRow;
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::leveled_items::{ItemStack, LeveledLists, resolve};
-use crate::random::SplitMix64;
+use crate::random::{SplitMix64, cell_load_nonce, pinned_seed, roll_seed};
 use crate::sim::pipboy::character::STARTING_LEVEL;
-use crate::sim::{EntityId, refr_entity_id};
+use crate::sim::refr_entity_id;
 use crate::utils::warn_once;
 
 /// The `leveled_items` table is missing or malformed: a database converted before leveled item
@@ -67,7 +66,8 @@ impl Effective {
 pub(super) struct Placeholders {
     marker_bases: HashSet<String>,
     /// `None` when the database holds no leveled lists: every linked reference spawns nothing.
-    lists: Option<LeveledLists>,
+    /// Shared with the container contents, which roll from the same lists.
+    lists: Option<Arc<LeveledLists>>,
     /// Ref key -> the item its roll produced. A roll that produced an item sticks to the
     /// reference for the session, across cell loads and worldspace switches; one that produced
     /// nothing is not kept, so the reference rolls again at its next cell load. Bounded by the
@@ -86,13 +86,18 @@ impl Placeholders {
             );
             None
         } else {
-            Some(LeveledLists::from_rows(rows))
+            Some(Arc::new(LeveledLists::from_rows(rows)))
         };
         Self {
             marker_bases,
             lists,
             kept: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The leveled lists of the database; `None` when it holds none.
+    pub(super) fn lists(&self) -> Option<Arc<LeveledLists>> {
+        self.lists.clone()
     }
 
     /// Every reference with a leveled link stands for its list's roll, whatever its base (the
@@ -120,7 +125,7 @@ impl Placeholders {
             debug!("{}", leveled_log_line(ref_key, list, Leveled::Kept(&stack)));
             return Effective::Resolved(stack);
         }
-        let mut rng = SplitMix64::new(roll_seed(roll.load_nonce, refr_entity_id(ref_key)));
+        let mut rng = SplitMix64::new(roll_seed(roll.load_nonce, refr_entity_id(ref_key).0));
         match resolve(lists, is_item, list, roll.player_level, &mut rng) {
             Ok(Some(stack)) => {
                 let stack = self.keep(ref_key, stack);
@@ -235,6 +240,16 @@ pub(super) struct CellRoll {
     pub load_nonce: u64,
 }
 
+/// Pins the seed every leveled roll of the session derives from, the placed leveled references
+/// and the container contents alike, so a run rolls the same items again (as for a capture).
+pub(crate) const ROLL_SEED_VAR: &str = "OPENFO4_ROLL_SEED";
+
+/// The seed of the session's leveled rolls: the value of [`ROLL_SEED_VAR`] (`pinned`) when it is a
+/// whole number, else `fresh`. A pin that is no seed is reported.
+pub(super) fn session_roll_seed(pinned: Result<String, VarError>, fresh: u64) -> u64 {
+    pinned_seed(ROLL_SEED_VAR, "every leveled roll", pinned, fresh)
+}
+
 /// The state the workers draw a cell's roll from: the player level the main thread publishes and
 /// a count of cell loads.
 pub(super) struct RollState {
@@ -253,6 +268,11 @@ impl RollState {
         }
     }
 
+    /// The seed this session's rolls derive from.
+    pub(super) fn session_seed(&self) -> u64 {
+        self.session_seed
+    }
+
     /// Takes effect for cells loaded afterwards.
     pub(super) fn set_player_level(&self, level: u32) {
         self.player_level.store(level, Ordering::Relaxed);
@@ -263,21 +283,9 @@ impl RollState {
         let load = self.loads.fetch_add(1, Ordering::Relaxed);
         CellRoll {
             player_level: self.player_level.load(Ordering::Relaxed),
-            load_nonce: mixed(&(self.session_seed, load)),
+            load_nonce: cell_load_nonce(self.session_seed, load),
         }
     }
-}
-
-/// The seed of one reference's roll in one cell load. Hashed, so neighbouring loads and
-/// neighbouring entities share no structure.
-pub(super) fn roll_seed(load_nonce: u64, entity: EntityId) -> u64 {
-    mixed(&(load_nonce, entity.0))
-}
-
-fn mixed(value: &impl Hash) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
 }
 
 #[cfg(test)]
@@ -308,12 +316,15 @@ mod tests {
             editor_id: None,
             chance_none,
             flags: 0,
+            chance_none_global: None,
+            max_count: None,
             entries: entries
                 .iter()
                 .map(|&(target, level, count)| LeveledEntryRow {
                     target: target.to_owned(),
                     level,
                     count,
+                    chance_none: 0,
                 })
                 .collect(),
         }
@@ -742,25 +753,23 @@ mod tests {
     }
 
     #[test]
-    fn a_roll_seed_is_fixed_by_its_load_and_entity() {
-        assert_eq!(roll_seed(7, EntityId(40)), roll_seed(7, EntityId(40)));
+    fn a_pinned_roll_seed_wins_and_without_one_the_session_rolls_from_the_fresh_seed() {
+        assert_eq!(session_roll_seed(Ok("1".to_owned()), 7), 1);
+        assert_eq!(session_roll_seed(Err(VarError::NotPresent), 7), 7);
     }
 
     #[test]
-    fn neighbouring_loads_and_entities_get_unrelated_seeds() {
-        let seeds = [
-            roll_seed(7, EntityId(40)),
-            roll_seed(8, EntityId(40)),
-            roll_seed(7, EntityId(41)),
-            roll_seed(8, EntityId(41)),
-            roll_seed(40, EntityId(7)),
-        ];
+    fn a_roll_seed_pin_that_is_no_seed_is_reported_naming_its_variable() {
+        let log = crate::audio::test_support::SharedBuffer::default();
+        let guard = log.capture("warn");
+        let seed = session_roll_seed(Ok("seed".to_owned()), 7);
+        drop(guard);
 
-        assert_eq!(seeds.iter().collect::<HashSet<_>>().len(), seeds.len());
-        assert_ne!(
-            seeds[1].wrapping_sub(seeds[0]),
-            seeds[3].wrapping_sub(seeds[2]),
-            "a step in the load must not shift every entity's seed alike"
+        assert_eq!(seed, 7);
+        let logged = log.drain();
+        assert!(
+            logged.contains(ROLL_SEED_VAR) && logged.contains("rolls from 7"),
+            "{logged}"
         );
     }
 

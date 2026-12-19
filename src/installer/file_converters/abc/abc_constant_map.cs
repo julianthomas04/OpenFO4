@@ -8,12 +8,16 @@ namespace AssetConverter.Abc
     /// <list type="bullet">
     /// <item><c>Constants</c>, keyed <c>Class.member</c>: a slot's stated default or the one unconditional constant its initialiser assigns.</item>
     /// <item><c>Literals</c>, keyed <c>Class.method#signature</c>: every constant inside a method body, by the signature of its consumer;
-    /// a static member passed as a call argument contributes its constant's value at its place in the method's order.</item>
+    /// a static member passed as a call argument contributes its constant's value at its place in the method's order. The stated
+    /// default of an optional parameter is the one value of <c>Class.method#&lt;default $N&gt;</c>, N the parameter's local register.</item>
     /// <item><c>Unresolved</c>: keys that exist but have no single value, with the reason (assigned twice, computed, conditional, a
     /// signature with an operand that cannot be described, ...); a bare class name when its definitions extend different classes.</item>
     /// <item><c>SuperClasses</c>: the class each defined class extends, by qualified name, where every definition agrees.</item>
     /// <item><c>ReferenceLists</c>, keyed <c>Class.member</c>: a member the initialiser assigns an array literal of looked-up names (the
-    /// names the list holds, qualified where they are classes, in order); such a member is in no other map.</item>
+    /// names the list holds, qualified where they are classes, in order); such a member is in no other map. Keyed
+    /// <c>Class.method#signature</c>: the two or more names a call argument receives where it is only ever a looked-up name or a
+    /// literal list of them, in the order the calls run (a call that may be skipped keeps its place); a key whose calls lie on exclusive
+    /// branches or in a loop is unresolved, and a key with constants is in <c>Literals</c> instead.</item>
     /// </list>
     /// </summary>
     internal sealed record AbcConstantMap(
@@ -61,7 +65,10 @@ namespace AssetConverter.Abc
             public Dictionary<string, string> SuperClasses { get; } = new(StringComparer.Ordinal);
             public Dictionary<string, IReadOnlyList<string>> ReferenceLists { get; } = new(StringComparer.Ordinal);
 
-            public IEnumerable<string> Keys => Constants.Keys.Concat(Literals.Keys).Concat(Statics.Keys).Concat(Unresolved.Keys).Concat(ReferenceLists.Keys);
+            /// <summary>The call keys whose names are no single order: their calls lie on exclusive branches or in a loop.</summary>
+            public HashSet<string> UnorderedNameLists { get; } = new(StringComparer.Ordinal);
+
+            public IEnumerable<string> Keys => Constants.Keys.Concat(Literals.Keys).Concat(Statics.Keys).Concat(Unresolved.Keys).Concat(ReferenceLists.Keys).Concat(UnorderedNameLists);
         }
 
         private static AbcConstantMap MergeBlocks(List<BlockResult> blocks)
@@ -97,6 +104,10 @@ namespace AssetConverter.Abc
             }
             foreach (BlockResult block in blocks)
                 ResolveStatics(block, constants, folded, literals, unresolved);
+            foreach (string key in literals.Keys)
+                referenceLists.Remove(key);
+            foreach (string key in blocks.SelectMany(b => b.UnorderedNameLists).Where(k => !literals.ContainsKey(k) && !unresolved.ContainsKey(k)))
+                unresolved[key] = CalledConditionally;
             foreach (string key in unresolved.Keys)
             {
                 constants.Remove(key);
@@ -172,6 +183,8 @@ namespace AssetConverter.Abc
             }
 
             foreach ((string name, List<int> methods) in methodNames)
+                ResolveDefaults(abc, name, methods.Distinct().ToList(), result);
+            foreach ((string name, List<int> methods) in methodNames)
             {
                 var distinct = methods.Distinct().Where(analysed.ContainsKey).ToList();
                 if (distinct.Count == 0)
@@ -191,6 +204,13 @@ namespace AssetConverter.Abc
                         result.Literals[key] = list;
                         result.LiteralOrigins[key] = origins;
                     }
+                }
+                foreach ((string key, IReadOnlyList<string> arguments, bool ordered) in ArgumentNameLists(name, analysed[distinct[0]]))
+                {
+                    if (ordered)
+                        result.ReferenceLists[key] = arguments;
+                    else
+                        result.UnorderedNameLists.Add(key);
                 }
                 foreach (var group in analysed[distinct[0]].StaticUses.GroupBy(u => $"{name}#{u.Signature}", StringComparer.Ordinal))
                 {
@@ -236,6 +256,65 @@ namespace AssetConverter.Abc
                     uses.Select((u, i) => (u, i)).Where(p => p.u.Literal.Folded).Select(p => p.i).ToList()),
                     (IReadOnlyList<int>)uses.Select(u => u.Literal.Origin).ToList());
             });
+
+        /// <summary>
+        /// The names each call signature of a method receives, where every argument it receives is a plain lookup or a literal list of
+        /// them: the one list a single call passes, or the names of repeated calls (<c>v.push(a)</c>, <c>v.push(b)</c>) in bytecode
+        /// order. Several lists, or lists mixed with single names, are not one order and give nothing; neither does a single name, which
+        /// states no order and would only grow the document. The names are the order the calls run in only where the calls form one
+        /// sequence (<c>Ordered</c>, see <see cref="AbcCallArgumentNames.InSequence"/>); calls on exclusive branches or in a loop do not.
+        /// </summary>
+        private static IEnumerable<(string Key, IReadOnlyList<string> Names, bool Ordered)> ArgumentNameLists(string method, AbcMethodLiterals literals) =>
+            literals.Arguments.GroupBy(a => a.Signature, StringComparer.Ordinal)
+                .Where(g => !g.Key.Contains(AbcValues.Undescribable, StringComparison.Ordinal) && g.All(a => a.Names is not null))
+                .Where(g => g.Count() == 1 || g.All(a => !a.IsList))
+                .Select(g => ($"{method}#{g.Key}", (IReadOnlyList<string>)g.OrderBy(a => a.Call).SelectMany(a => a.Names!).ToList(), g.All(a => a.InSequence)))
+                .Where(list => list.Item2.Count >= MinimumNameList);
+
+        private const string CalledConditionally = "called on exclusive branches or in a loop";
+
+        private const int MinimumNameList = 2;
+
+        /// <summary>The key of the stated default of parameter <paramref name="parameter"/> (1-based, the local register it arrives in).</summary>
+        private static string DefaultKey(string method, int parameter) => $"{method}#<default ${parameter}>";
+
+        /// <summary>
+        /// The stated default of each optional parameter of the method <paramref name="name"/> names, keyed by <see cref="DefaultKey"/>.
+        /// A null or undefined default, or one that is no plain value, is unresolved with what it is; a name that names several methods
+        /// with defaults leaves all their default keys unresolved.
+        /// </summary>
+        private static void ResolveDefaults(AbcFile abc, string name, List<int> methods, BlockResult result)
+        {
+            var withDefaults = methods.Where(m => (m < abc.Methods.Count
+                ? abc.Methods[m]
+                : throw new AbcFormatException($"'{name}' names method {m}, outside the {abc.Methods.Count} methods.")).Defaults.Count > 0).ToList();
+            if (withDefaults.Count == 0)
+                return;
+            if (methods.Count > 1)
+            {
+                foreach (int method in withDefaults)
+                    foreach (int parameter in OptionalParameters(abc.Methods[method]))
+                        result.Unresolved[DefaultKey(name, parameter)] = $"the method name '{name}' names {methods.Count} methods";
+                return;
+            }
+            AbcMethod signature = abc.Methods[withDefaults[0]];
+            foreach ((int parameter, AbcValueRef stated) in OptionalParameters(signature).Zip(signature.Defaults))
+            {
+                string key = DefaultKey(name, parameter);
+                if (!TryStatedValue(abc, stated, out object? value, out bool isEmpty))
+                    result.Unresolved[key] = "its stated default is not a plain value";
+                else if (isEmpty)
+                    result.Unresolved[key] = stated.Kind == ValueNull ? "its stated default is null" : "its stated default is undefined";
+                else
+                {
+                    result.Literals[key] = new AbcLiteralList([value!], []);
+                    result.LiteralOrigins[key] = [-1];
+                }
+            }
+        }
+
+        private static IEnumerable<int> OptionalParameters(AbcMethod method) =>
+            Enumerable.Range(method.ParameterCount - method.Defaults.Count + 1, method.Defaults.Count);
 
         /// <summary>Every method a trait or initialiser names, as <c>Class.method</c> (<c>get:</c>/<c>set:</c> for accessors).</summary>
         private static List<(int, string)> NamedMethods(AbcFile abc)
@@ -388,6 +467,6 @@ namespace AssetConverter.Abc
         }
 
         private static T Pool<T>(IReadOnlyList<T> pool, int index) =>
-            index > 0 && index < pool.Count ? pool[index] : throw new AbcFormatException($"A slot default names pool index {index} outside the pool of {pool.Count}.");
+            index > 0 && index < pool.Count ? pool[index] : throw new AbcFormatException($"A stated default names pool index {index} outside the pool of {pool.Count}.");
     }
 }

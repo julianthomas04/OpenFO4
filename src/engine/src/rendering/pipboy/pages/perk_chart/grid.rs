@@ -11,9 +11,9 @@ use crate::assets::pipboy_playback::PlaybackStart;
 use crate::rendering::pipboy::pages::perk_chart_layout::{
     COLUMNS, Cell, GridView, grid_stars, special_star_count,
 };
-use crate::rendering::pipboy::paint::draw_sprite;
-use crate::rendering::pipboy::scaleform_text::paint_field;
 use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::paint::draw_sprite;
+use crate::rendering::scaleform::scaleform_text::paint_field;
 use crate::sim::pipboy::{PipBoyModel, Special};
 use crate::ui_layout::scaleform_text::FieldGeometry;
 

@@ -6,10 +6,11 @@ use tempfile::TempDir;
 
 use crate::assets::layout::{INTERFACE_DIR, PIPBOY_ART_MANIFEST_FILE, PIPBOY_DIR};
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt};
-use crate::rendering::pipboy::art::ArtCache;
-use crate::rendering::pipboy::fonts::PipBoyFonts;
-use crate::rendering::pipboy::tab::{InputResult, NavInput, ShellRequest, Tab, TabContext};
+use crate::rendering::pipboy::tab::{InputResult, ShellRequest, Tab, TabContext};
 use crate::rendering::pipboy::world_map_texture::WorldMapImage;
+use crate::rendering::scaleform::art::ArtCache;
+use crate::rendering::scaleform::fonts::PipBoyFonts;
+use crate::rendering::scaleform::nav_input::NavInput;
 use crate::sim::pipboy::{PipBoyAction, PipBoyModel, PipBoySnapshot, PlayerVitals};
 
 const TINY_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10" fill="white"/></svg>"#;

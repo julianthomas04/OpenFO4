@@ -13,14 +13,20 @@ pub mod collision_box;
 pub mod collision_repose;
 mod command_budget;
 pub mod commands;
+pub mod container_menu;
+pub mod container_overrides;
+pub mod containers;
 pub mod dev_equip;
 mod drop_body_log;
 mod dynamic_body;
 mod dynamic_contact;
 pub mod globals;
 pub mod hud;
+pub mod inventory;
 mod inventory_event;
 mod kinematic;
+pub mod limb;
+pub mod menu;
 mod mirror;
 pub mod mouse_look;
 mod physics;
@@ -28,7 +34,9 @@ pub mod pipboy;
 mod player;
 pub mod player_anim;
 mod player_movement;
+pub mod quantity;
 pub mod quests;
+pub mod quick_loot;
 mod ragdoll;
 mod ragdoll_pose;
 pub mod ragdoll_spec;
@@ -38,6 +46,7 @@ mod rounded_hull;
 mod sidecar_hash;
 mod solid_mass;
 mod sound_pose;
+pub mod start_items;
 mod terrain_field;
 mod water_materials;
 pub mod water_physics;
@@ -295,6 +304,10 @@ pub struct SimWorld {
     /// Empty until `install_world_facts`.
     world_facts: WorldFacts,
     player_animation: Option<Box<player_anim::PlayerAnimation>>,
+    containers: containers::ContainerStore,
+    quick_loot: quick_loot::QuickLoot,
+    container_menu: Option<container_menu::ContainerMenuSession>,
+    container_menu_rules: container_menu::ContainerMenuRules,
 }
 
 impl SimWorld {
@@ -325,6 +338,10 @@ impl SimWorld {
             ref_types: RefTypes::default(),
             world_facts: WorldFacts::default(),
             player_animation: None,
+            containers: containers::ContainerStore::default(),
+            quick_loot: quick_loot::QuickLoot::default(),
+            container_menu: None,
+            container_menu_rules: container_menu::ContainerMenuRules::default(),
         }
     }
 
@@ -377,10 +394,32 @@ impl SimWorld {
         self.weather.as_ref().map(WeatherCycle::snapshot)
     }
 
-    /// The seconds of world time a frame of `dt` seconds carries: none while the Pip-Boy pauses
-    /// the world.
+    /// The menu open over the world, if any.
+    pub fn open_menu(&self) -> Option<menu::Menu> {
+        if self.pipboy.open {
+            Some(menu::Menu::PipBoy)
+        } else {
+            self.container_menu.as_ref().map(|_| menu::Menu::Container)
+        }
+    }
+
+    /// The player lets go of a carried body while a menu is open; the player stands still through
+    /// `pipboy_holds_player`.
+    fn hold_for_open_menu(&mut self) {
+        if self.open_menu().is_some() {
+            self.physics.release(ReleaseReason::MenuOpened);
+        }
+    }
+
+    /// Whether the open menu stops the world.
+    pub fn paused_by_menu(&self) -> bool {
+        self.open_menu().is_some_and(menu::Menu::pauses_world)
+    }
+
+    /// The seconds of world time a frame of `dt` seconds carries: none while a menu pauses the
+    /// world.
     pub fn world_dt(&self, dt: f32) -> f32 {
-        if self.world_paused() { 0.0 } else { dt }
+        if self.paused_by_menu() { 0.0 } else { dt }
     }
 
     /// Advances the world clock and the weather for one frame. The clock runs only in gameplay
@@ -583,7 +622,7 @@ impl SimWorld {
 
     fn grab_body(&mut self, entity: EntityId) {
         let placed = self.player.spawned && self.player.pending_spawn.is_none();
-        let grabbed = if self.pipboy.open || self.fold_hold {
+        let grabbed = if self.paused_by_menu() || self.fold_hold {
             Err(GrabRefusal::SimulationPaused)
         } else if placed {
             self.physics.grab(entity, self.player.eye(), self.view())
@@ -660,7 +699,25 @@ impl SimWorld {
         self.grant_units(form_key, count)
     }
 
+    /// Installs the container records and the store their contents are kept in.
+    pub fn install_containers(&mut self, store: containers::ContainerStore) {
+        self.containers = store;
+    }
+
+    /// Adds `count` units of `form_key` to what the player holds: bottle caps to the caps the
+    /// Pip-Boy counts, anything else to the inventory. On `Err` nothing changed.
     fn grant_units(&mut self, form_key: &str, count: u32) -> Result<(), ItemGrantError> {
+        if form_key == pipboy::CAPS_FORM_KEY {
+            self.pipboy.caps =
+                self.pipboy
+                    .caps
+                    .checked_add(count)
+                    .ok_or(ItemGrantError::CapsOverflow {
+                        held: self.pipboy.caps,
+                        count,
+                    })?;
+            return Ok(());
+        }
         let definition =
             self.pipboy
                 .catalog
@@ -669,6 +726,28 @@ impl SimWorld {
                     form_key: form_key.to_owned(),
                 })?;
         self.pipboy.inventory.add_units(definition, count)?;
+        Ok(())
+    }
+
+    /// Adds `count` units moved out of another inventory's `stack` to what the player holds:
+    /// bottle caps to the caps the Pip-Boy counts, anything else of a record the catalog knows
+    /// with the stack's own data (see [`inventory::Inventory::add_moved`]). On `Err` nothing
+    /// changed.
+    fn grant_moved(
+        &mut self,
+        stack: &inventory::InventoryItem,
+        count: u32,
+    ) -> Result<(), ItemGrantError> {
+        let form_key = stack.form_key.as_deref().unwrap_or_default();
+        if form_key == pipboy::CAPS_FORM_KEY {
+            return self.grant_units(form_key, count);
+        }
+        if self.pipboy.catalog.item(form_key).is_none() {
+            return Err(ItemGrantError::UnknownItem {
+                form_key: form_key.to_owned(),
+            });
+        }
+        self.pipboy.inventory.add_moved(stack, count)?;
         Ok(())
     }
 
@@ -697,6 +776,10 @@ impl SimWorld {
     }
 
     fn apply_pipboy(&mut self, action: pipboy::PipBoyAction) {
+        if action == pipboy::PipBoyAction::Open && self.container_menu.is_some() {
+            tracing::warn!("sim: the Pip-Boy does not open over the container screen");
+            return;
+        }
         let open_or_close = matches!(
             action,
             pipboy::PipBoyAction::Open | pipboy::PipBoyAction::Close
@@ -736,9 +819,7 @@ impl SimWorld {
                 count: stack.count,
             });
         }
-        if self.pipboy.open {
-            self.physics.release(ReleaseReason::MenuOpened);
-        }
+        self.hold_for_open_menu();
     }
 
     /// The latest player input as the player acts on it: the keys the player holds stay in
@@ -1178,6 +1259,15 @@ impl SimWorld {
         self.physics.static_ray_distance(origin, dir, max_dist)
     }
 
+    /// The centre of the world bounds of the colliders of the reference `ref_id`, `None` when it
+    /// has none.
+    #[cfg(test)]
+    pub(crate) fn ref_collider_centre(&self, ref_id: &str) -> Option<Vec3> {
+        self.physics
+            .ref_bounds(ref_id)
+            .map(|bounds| bounds.center())
+    }
+
     /// Where the tracked body of `entity` is, `None` without one.
     #[cfg(test)]
     pub(crate) fn body_translation(&self, entity: EntityId) -> Option<Vec3> {
@@ -1506,18 +1596,18 @@ mod tests {
             WorldClock::fixture(),
         );
         let mut model = pipboy::PipBoyModel::new(Arc::default());
-        model.inventory.insert(pipboy::InventoryItem {
-            id: pipboy::ItemId(0),
+        model.inventory.insert(inventory::InventoryItem {
+            id: inventory::ItemId(0),
             form_key: Some(pipboy::actions::STIMPAK_FORM_KEY.to_owned()),
             name: "Stimpak".to_owned(),
-            category: pipboy::InventoryCategory::Aid,
+            category: inventory::InventoryCategory::Aid,
             count,
             weight: 0.5,
             value: 48,
             equipped: false,
             favourite: None,
             legendary: false,
-            details: pipboy::inventory::ItemDetails::Aid(vec![pipboy::inventory::AidEffect {
+            details: inventory::ItemDetails::Aid(vec![inventory::AidEffect {
                 description: format!("Restores {heal} hit points"),
                 restores_hp: heal,
                 duration_seconds: None,
@@ -2432,9 +2522,9 @@ mod static_ray_tests {
 
 #[cfg(test)]
 mod item_pickup_tests {
-    use super::pipboy::{
-        InventoryCategory, InventoryError, ItemDefinition, ItemKind, PipBoyCatalog,
-    };
+    use super::inventory::{InventoryCategory, InventoryError};
+    use super::inventory::{ItemDefinition, ItemKind};
+    use super::pipboy::PipBoyCatalog;
     use super::test_world::{
         SPAWN_AT, pinned_prop, prop_box, prop_entity, spawned_at, tick, world_with,
     };
@@ -2458,7 +2548,7 @@ mod item_pickup_tests {
             category: InventoryCategory::Misc,
             weight: 3.5,
             value: 41,
-            details: pipboy::inventory::ItemDetails::Misc,
+            details: inventory::ItemDetails::Misc,
         }
     }
 
@@ -2486,6 +2576,34 @@ mod item_pickup_tests {
 
     fn body_count(sim: &SimWorld) -> usize {
         sim.physics.tracked_body_count()
+    }
+
+    #[test]
+    fn granted_bottle_caps_raise_the_caps_held_and_never_become_a_stack() {
+        let mut sim = sim_with_item_on_the_ground();
+
+        assert_eq!(sim.grant_units(pipboy::CAPS_FORM_KEY, 25), Ok(()));
+        assert_eq!(sim.grant_units(pipboy::CAPS_FORM_KEY, 5), Ok(()));
+
+        assert_eq!(sim.pipboy_snapshot().model.caps, 30);
+        assert_eq!(stacks(&sim), []);
+    }
+
+    #[test]
+    fn caps_that_would_overflow_are_refused_and_change_nothing() {
+        let mut sim = sim_with_item_on_the_ground();
+        sim.grant_units(pipboy::CAPS_FORM_KEY, u32::MAX - 1)
+            .unwrap();
+
+        assert_eq!(
+            sim.grant_units(pipboy::CAPS_FORM_KEY, 2),
+            Err(ItemGrantError::CapsOverflow {
+                held: u32::MAX - 1,
+                count: 2
+            })
+        );
+
+        assert_eq!(sim.pipboy_snapshot().model.caps, u32::MAX - 1);
     }
 
     #[test]
@@ -2678,9 +2796,10 @@ mod item_pickup_tests {
             .drain_inventory_events()
             .iter()
             .map(|event| match event {
-                InventoryEvent::Added { count, .. } | InventoryEvent::Dropped { count, .. } => {
-                    *count
-                }
+                InventoryEvent::Added { count, .. }
+                | InventoryEvent::TakenAll { count, .. }
+                | InventoryEvent::Dropped { count, .. }
+                | InventoryEvent::Stored { count, .. } => *count,
             })
             .collect();
         assert_eq!(counts, [1, 1, 2]);
@@ -2690,7 +2809,7 @@ mod item_pickup_tests {
     const DROPPED_UNITS: u32 = 2;
 
     /// A grounded player holding `STOCK` units of the widget.
-    fn sim_with_stock() -> (SimWorld, pipboy::ItemId) {
+    fn sim_with_stock() -> (SimWorld, inventory::ItemId) {
         let mut sim = world_with(&[]);
         sim.set_pipboy_catalog(
             Arc::new(PipBoyCatalog {
@@ -2713,7 +2832,7 @@ mod item_pickup_tests {
         (sim, stack)
     }
 
-    fn drop_action(stack: pipboy::ItemId, count: u32) -> SimCommand {
+    fn drop_action(stack: inventory::ItemId, count: u32) -> SimCommand {
         SimCommand::PipBoy(pipboy::PipBoyAction::Drop { item: stack, count })
     }
 

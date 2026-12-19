@@ -85,7 +85,8 @@ pub(super) fn apply_each<S, A>(
 mod tests {
     use super::*;
     use crate::assets::db::test_support::database_with;
-    use crate::sim::pipboy::{ItemId, PipBoyAction, PipBoyCatalog, PipBoyModel};
+    use crate::sim::inventory::ItemId;
+    use crate::sim::pipboy::{PipBoyAction, PipBoyCatalog, PipBoyModel};
 
     const KEY_TEXT: &str = "Cannot do that with a key";
     const JUMP_TEXT: &str = "Cannot do that in mid-air";

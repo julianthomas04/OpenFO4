@@ -6,9 +6,11 @@
 use egui::{Painter, Pos2, Rect, Vec2};
 
 use super::nav::{Nav, Page, Step};
-use super::scaleform_text::{FieldSpec, PaintedField, TextAutoSize, natural_width, paint_field};
-use super::shapes::{Bracket, OutlinedShape, Shade, code_colour};
 use super::tab::TabContext;
+use crate::rendering::scaleform::scaleform_text::{
+    FieldSpec, PaintedField, TextAutoSize, natural_width, paint_field,
+};
+use crate::rendering::scaleform::shapes::{Bracket, OutlinedShape, Shade, code_colour};
 use crate::ui_layout::scaleform_text::{AutoSize, FIELD_GUTTER_PX};
 use crate::ui_layout::set_text::{SetTextKeys, SetTextRules};
 use crate::ui_layout::{
@@ -534,7 +536,7 @@ impl Chrome {
             (left_border.x, selector_x[0], left_border.y),
             (selector_x[1], right_border.x, right_border.y),
         ] {
-            super::paint::fill(
+            crate::rendering::scaleform::paint::fill(
                 painter,
                 Rect::from_min_max(Pos2::new(from, y - half), Pos2::new(to, y + half)),
                 colour,

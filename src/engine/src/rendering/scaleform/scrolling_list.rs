@@ -8,10 +8,11 @@
 
 use egui::{Color32, Painter, Pos2, Rect, Vec2};
 
+use super::art::ArtCanvas;
+use super::nav_input::NavInput;
 use super::paint::{faded, fill};
 use super::scaleform_text::{FieldSpec, PaintedField, TextAutoSize};
-use super::shapes::{Shade, code_colour, rect_of};
-use super::tab::{NavInput, TabContext};
+use super::shapes::{Shade, code_colour, glyph_shade, rect_of};
 use crate::assets::pipboy_art::FixedArt;
 use crate::ui_layout::scaleform_text::AutoSize;
 use crate::ui_layout::set_text::{SetTextKeys, SetTextRules};
@@ -52,6 +53,8 @@ pub struct ArrowKeys {
     pub down: ShapeKey,
     pub up_clip: PlacementKey,
     pub down_clip: PlacementKey,
+    /// The exported clip the arrows are drawn with.
+    pub art: FixedArt,
 }
 
 /// The keys every list of a movie shares: the list and entry classes' own constants and
@@ -117,8 +120,9 @@ impl SharedListKeys {
 /// `list` is the list clip's path, `set_prop` the class method that sets its component
 /// parameters, `entry` the entry symbol's class and `border` the path of the border shape inside
 /// the entry's `border` clip. `arrows` names the shape inside the list's `ScrollUp` and
-/// `ScrollDown` clips, for lists that have them. `member` is the list's member name in the
-/// class that sets its parameters, `List_mc` when left out.
+/// `ScrollDown` clips, for lists that have them, and `arrow_art` the exported clip they are drawn
+/// with, the Pip-Boy's list arrow when left out. `member` is the list's member name in the class
+/// that sets its parameters, `List_mc` when left out.
 ///
 /// ```ignore
 /// static LIST: ListKeys = list_keys!(
@@ -140,7 +144,7 @@ macro_rules! list_keys {
         border: $border:literal,
         arrows: none $(,)?
     ) => {
-        $crate::rendering::pipboy::scrolling_list::list_keys!(
+        $crate::rendering::scaleform::scrolling_list::list_keys!(
             @build $movie, $list, $prop, [$($member)?], $entry, $border, None
         )
     };
@@ -151,37 +155,41 @@ macro_rules! list_keys {
         $(member: $member:literal,)?
         entry: $entry:literal,
         border: $border:literal,
-        arrows: $arrow:literal $(,)?
+        arrows: $arrow:literal
+        $(, arrow_art: $art:expr)? $(,)?
     ) => {
-        $crate::rendering::pipboy::scrolling_list::list_keys!(
+        $crate::rendering::scaleform::scrolling_list::list_keys!(
             @build $movie, $list, $prop, [$($member)?], $entry, $border,
-            Some($crate::rendering::pipboy::scrolling_list::ArrowKeys {
+            Some($crate::rendering::scaleform::scrolling_list::ArrowKeys {
                 up: $crate::ui_layout::ShapeKey::new($movie, concat!($list, "/ScrollUp/", $arrow)),
                 down: $crate::ui_layout::ShapeKey::new($movie, concat!($list, "/ScrollDown/", $arrow)),
                 up_clip: $crate::ui_layout::PlacementKey::new($movie, concat!($list, "/ScrollUp")),
                 down_clip: $crate::ui_layout::PlacementKey::new($movie, concat!($list, "/ScrollDown")),
+                art: $crate::rendering::scaleform::scrolling_list::list_keys!(@art $($art)?),
             })
         )
     };
+    (@art) => { $crate::assets::pipboy_art::FixedArt::ListScrollArrow };
+    (@art $art:expr) => { $art };
     (@member []) => { "List_mc" };
     (@member [$member:literal]) => { $member };
     (@build $movie:literal, $list:literal, $prop:literal, [$($member:literal)?], $entry:literal, $border:literal, $arrows:expr) => {
-        $crate::rendering::pipboy::scrolling_list::ListKeys {
+        $crate::rendering::scaleform::scrolling_list::ListKeys {
             movie: $movie,
             list: $crate::ui_layout::PlacementKey::new($movie, $list),
             border: $crate::ui_layout::PlacementKey::new($movie, concat!($list, "/border")),
             border_bounds: $crate::ui_layout::BoundsKey::new($movie, concat!($list, "/border")),
-            num_items: $crate::ui_layout::LiteralKey::new($movie, concat!($prop, "#", $crate::rendering::pipboy::scrolling_list::list_keys!(@member [$($member)?]), ".numListItems="), 1),
-            spacing: $crate::ui_layout::LiteralKey::new($movie, concat!($prop, "#", $crate::rendering::pipboy::scrolling_list::list_keys!(@member [$($member)?]), ".verticalSpacing="), 1),
-            text_option: $crate::ui_layout::LiteralKey::texts($movie, concat!($prop, "#", $crate::rendering::pipboy::scrolling_list::list_keys!(@member [$($member)?]), ".textOption="), 1),
-            entry_class: $crate::ui_layout::LiteralKey::texts($movie, concat!($prop, "#", $crate::rendering::pipboy::scrolling_list::list_keys!(@member [$($member)?]), ".listEntryClass="), 1),
+            num_items: $crate::ui_layout::LiteralKey::new($movie, concat!($prop, "#", $crate::rendering::scaleform::scrolling_list::list_keys!(@member [$($member)?]), ".numListItems="), 1),
+            spacing: $crate::ui_layout::LiteralKey::new($movie, concat!($prop, "#", $crate::rendering::scaleform::scrolling_list::list_keys!(@member [$($member)?]), ".verticalSpacing="), 1),
+            text_option: $crate::ui_layout::LiteralKey::texts($movie, concat!($prop, "#", $crate::rendering::scaleform::scrolling_list::list_keys!(@member [$($member)?]), ".textOption="), 1),
+            entry_class: $crate::ui_layout::LiteralKey::texts($movie, concat!($prop, "#", $crate::rendering::scaleform::scrolling_list::list_keys!(@member [$($member)?]), ".listEntryClass="), 1),
             entry_symbol: $entry,
             entry: $crate::ui_layout::BoundsKey::new($movie, concat!("[", $entry, "]")),
             entry_border: $crate::ui_layout::ShapeKey::new($movie, concat!("[", $entry, "]/border/", $border)),
             entry_border_clip: $crate::ui_layout::PlacementKey::new($movie, concat!("[", $entry, "]/border")),
             entry_text: $crate::ui_layout::TextKey::new($movie, concat!("[", $entry, "]/textField")),
             arrows: $arrows,
-            shared: $crate::rendering::pipboy::scrolling_list::SharedListKeys::new($movie),
+            shared: $crate::rendering::scaleform::scrolling_list::SharedListKeys::new($movie),
         }
     };
 }
@@ -266,6 +274,7 @@ struct Arrow {
     clip: Matrix,
     hit: Rect,
     shade: Shade,
+    art: FixedArt,
 }
 
 impl Arrow {
@@ -273,31 +282,27 @@ impl Arrow {
         layout: &UiLayout,
         key: &ShapeKey,
         clip: &PlacementKey,
+        art: FixedArt,
     ) -> Result<Self, UiLayoutError> {
         let clip = layout.get(clip)?.world.matrix;
         let shape = layout.get(key)?;
         let matrix = shape.placement.world.matrix;
-        let line = shape.lines.first().ok_or_else(|| {
-            UiLayoutError::unresolved(key.movie, key.path, "the arrow has no line style")
-        })?;
-        let colour = line.color.ok_or_else(|| {
-            UiLayoutError::unresolved(key.movie, key.path, "the arrow's line has no colour")
-        })?;
         Ok(Self {
             clip,
             hit: rect_of(matrix.bounds(shape.bounds)),
-            shade: Shade::of(colour, &shape.placement.world.color),
+            shade: glyph_shade(key, &shape)?,
+            art,
         })
     }
 
-    fn paint(&self, cx: &mut TabContext<'_>, offset: Vec2) {
+    fn paint(&self, cx: &mut impl ArtCanvas, offset: Vec2) {
         let clip = Matrix {
             tx: self.clip.tx + offset.x,
             ty: self.clip.ty + offset.y,
             ..self.clip
         };
-        let colour = self.shade.colour(cx.tint);
-        cx.draw_fixed_affine(FixedArt::ListScrollArrow, 0, &clip, colour);
+        let colour = self.shade.colour(cx.tint());
+        cx.draw_fixed_affine(self.art, 0, &clip, colour);
     }
 }
 
@@ -353,13 +358,19 @@ fn selection_bar_shade(fill: [u8; 4], placement: &Placement) -> Shade {
     }
 }
 
-fn translation(movie: &str, key: &str, matrix: &Matrix) -> Result<Vec2, UiLayoutError> {
-    let translated = Matrix {
-        tx: matrix.tx,
-        ty: matrix.ty,
-        ..Matrix::IDENTITY
-    };
-    if *matrix == translated {
+/// Where the list clip `matrix` places its entries, which are drawn unscaled: the clip may only
+/// move them, or scale them by so little that no point of the list's `extent` (its entries'
+/// width, its height) moves by half a stage pixel (an authoring tool's rounding of a unit
+/// scale), which drawing them unscaled cannot show.
+fn translation(
+    movie: &str,
+    key: &str,
+    matrix: &Matrix,
+    extent: Vec2,
+) -> Result<Vec2, UiLayoutError> {
+    const HALF_PIXEL: f32 = 0.5;
+    let unscaled = |scale: f32, extent: f32| (scale - 1.0).abs() * extent < HALF_PIXEL;
+    if matrix.is_axis_aligned() && unscaled(matrix.a, extent.x) && unscaled(matrix.d, extent.y) {
         Ok(Vec2::new(matrix.tx, matrix.ty))
     } else {
         Err(UiLayoutError::unresolved(
@@ -374,9 +385,18 @@ impl ListLayout {
     pub fn resolve(layout: &UiLayout, keys: &ListKeys) -> Result<Self, UiLayoutError> {
         let shared = &keys.shared;
         let list = layout.get(&keys.list)?;
-        let origin = translation(keys.movie, keys.list.path, &list.world.matrix)?;
+        let entry_bounds = layout.get(&keys.entry)?;
         let border = layout.get(&keys.border)?;
         let [_, border_top, _, border_bottom] = layout.get(&keys.border_bounds)?;
+        let origin = translation(
+            keys.movie,
+            keys.list.path,
+            &list.world.matrix,
+            Vec2::new(
+                entry_bounds[2] - entry_bounds[0],
+                border_bottom - border_top,
+            ),
+        )?;
         let class = layout.lit_string(&keys.entry_class, 0)?;
         if class != keys.entry_symbol {
             return Err(UiLayoutError::unresolved(
@@ -417,12 +437,11 @@ impl ListLayout {
             })?;
         let arrows = match &keys.arrows {
             Some(arrows) => Some(Arrows {
-                up: Arrow::resolve(layout, &arrows.up, &arrows.up_clip)?,
-                down: Arrow::resolve(layout, &arrows.down, &arrows.down_clip)?,
+                up: Arrow::resolve(layout, &arrows.up, &arrows.up_clip, arrows.art)?,
+                down: Arrow::resolve(layout, &arrows.down, &arrows.down_clip, arrows.art)?,
             }),
             None => None,
         };
-        let entry_bounds = layout.get(&keys.entry)?;
         Ok(Self {
             origin: (origin + Vec2::new(0.0, border.local.matrix.ty)).to_pos2(),
             list_height: border_bottom - border_top,
@@ -452,6 +471,23 @@ impl ListLayout {
             multiline_above: layout.lit_whole(&shared.multiline_above, 0)? as usize,
             arrows,
             rules: shared.set_text.resolve(layout)?,
+        })
+    }
+
+    /// The colour of a row's selection bar under `tint`, the row at `alpha`; `None` where the bar
+    /// does not show (an unselected row's bar is transparent).
+    pub fn bar_colour(&self, selected: bool, alpha: f32, tint: Color32) -> Option<Color32> {
+        let bar_alpha = if selected {
+            self.selected_alpha
+        } else {
+            self.unselected_alpha
+        };
+        (bar_alpha > 0.0).then(|| {
+            Shade {
+                alpha: self.bar_shade.alpha * bar_alpha * alpha,
+                ..self.bar_shade
+            }
+            .colour(tint)
         })
     }
 
@@ -518,6 +554,9 @@ pub struct ListView<'a> {
     /// Whether entries can be selected. A display-only list scrolls instead: up and down move
     /// the scroll position, the wheel never selects and clicks only reach the arrows.
     pub selectable: bool,
+    /// Whether the list fills its selection bar's box; a menu that draws the bar as art paints it
+    /// itself in its row callback, coloured by [`ListLayout::bar_colour`].
+    paints_bar: bool,
 }
 
 impl<'a> ListView<'a> {
@@ -529,6 +568,16 @@ impl<'a> ListView<'a> {
             offset: Vec2::ZERO,
             dimmed: None,
             selectable: true,
+            paints_bar: true,
+        }
+    }
+
+    /// The list as one whose rows paint their own selection bar.
+    #[must_use]
+    pub fn bar_painted_by_rows(self) -> Self {
+        Self {
+            paints_bar: false,
+            ..self
         }
     }
 
@@ -664,6 +713,16 @@ pub struct Row {
     pub alpha: f32,
 }
 
+/// Where the entry `index`, shown `top` below the list origin, takes the pointer.
+fn row_rect(view: &ListView<'_>, index: usize, top: f32) -> Rect {
+    let [x0, y0, x1, _] = view.layout.entry_bounds;
+    let origin = view.origin().to_pos2() + Vec2::new(0.0, top);
+    Rect::from_min_max(
+        origin + Vec2::new(x0, y0),
+        origin + Vec2::new(x1, y0 + view.height(index)),
+    )
+}
+
 /// Selection and scroll position of a list, changed the way the game's list changes them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ListState {
@@ -679,6 +738,11 @@ impl ListState {
 
     pub fn scroll(&self) -> usize {
         self.scroll
+    }
+
+    /// Drops the selection and keeps the scroll position, as a list's `selectedIndex` of -1 does.
+    pub fn deselect(&mut self) {
+        self.selected = None;
     }
 
     /// Re-establishes the list after its entries changed: the selection stays inside the list
@@ -735,17 +799,20 @@ impl ListState {
         true
     }
 
-    fn row_at(&self, view: &ListView<'_>, pos: Pos2) -> Option<usize> {
-        let layout = view.layout;
-        let [x0, y0, x1, _] = layout.entry_bounds;
-        view.rows(self.scroll).into_iter().find_map(|(index, top)| {
-            let origin = view.origin().to_pos2() + Vec2::new(0.0, top);
-            let rect = Rect::from_min_max(
-                origin + Vec2::new(x0, y0),
-                origin + Vec2::new(x1, y0 + view.height(index)),
-            );
-            rect.contains(pos).then_some(index)
-        })
+    /// The entry whose row is under `pos`, among the rows shown.
+    pub fn row_at(&self, view: &ListView<'_>, pos: Pos2) -> Option<usize> {
+        view.rows(self.scroll)
+            .into_iter()
+            .find_map(|(index, top)| row_rect(view, index, top).contains(pos).then_some(index))
+    }
+
+    /// Where the entry `index` takes the pointer, if it is among the rows shown.
+    #[cfg(test)]
+    pub fn row_rect(&self, view: &ListView<'_>, index: usize) -> Option<Rect> {
+        view.rows(self.scroll)
+            .into_iter()
+            .find(|(row, _)| *row == index)
+            .map(|(row, top)| row_rect(view, row, top))
     }
 
     fn arrow_at(&self, view: &ListView<'_>, pos: Pos2) -> Option<isize> {
@@ -890,22 +957,15 @@ impl ListState {
             let origin = view.origin() + Vec2::new(0.0, top);
             let selected = self.selected == Some(index);
             let alpha = view.alpha(index);
-            let bar_alpha = if selected {
-                layout.selected_alpha
-            } else {
-                layout.unselected_alpha
-            };
-            if bar_alpha > 0.0 {
-                let shade = Shade {
-                    alpha: layout.bar_shade.alpha * bar_alpha * alpha,
-                    ..layout.bar_shade
-                };
+            if let Some(colour) = layout.bar_colour(selected, alpha, tint)
+                && view.paints_bar
+            {
                 let mut bar = layout.bar.translate(origin);
                 if let RowHeights::Each(_) = view.heights {
                     let above_bar = layout.bar.min.y - layout.entry_bounds[1];
                     bar.max.y = bar.min.y + view.height(index) - above_bar;
                 }
-                fill(painter, bar, shade.colour(tint));
+                fill(painter, bar, colour);
             }
             let text_shade = if selected {
                 selected_shade
@@ -928,7 +988,7 @@ impl ListState {
 
     /// Paints the scroll arrows that apply: up while scrolled down, down while more entries
     /// follow.
-    pub fn paint_arrows(&self, cx: &mut TabContext<'_>, view: &ListView<'_>) {
+    pub fn paint_arrows(&self, cx: &mut impl ArtCanvas, view: &ListView<'_>) {
         let Some(arrows) = view.layout.arrows else {
             return;
         };
@@ -957,7 +1017,7 @@ pub fn brightness(colour: Color32, amount: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rendering::pipboy::fonts::Weight;
+    use crate::rendering::scaleform::fonts::Weight;
     use crate::ui_layout::scaleform_text::FieldGeometry;
     use crate::ui_layout::test_support::{
         FIXTURE_METRICS, assert_close, layout_with_movie, placement, set_text_movie, text_field,
@@ -982,6 +1042,7 @@ mod tests {
             },
             hit: Rect::from_min_size(Pos2::new(60.0, y), Vec2::splat(13.0)),
             shade: Shade::WHITE,
+            art: FixedArt::ListScrollArrow,
         };
         ListLayout {
             origin: ORIGIN,
@@ -1022,6 +1083,24 @@ mod tests {
             }),
             rules: rules(),
         }
+    }
+
+    #[test]
+    fn a_list_clip_may_only_move_its_entries_or_scale_them_by_less_than_half_a_pixel() {
+        let extent = Vec2::new(400.0, 300.0);
+        let clip = |a: f32, b: f32| Matrix {
+            a,
+            b,
+            tx: 12.0,
+            ty: 34.0,
+            ..Matrix::IDENTITY
+        };
+
+        let origin = |matrix: Matrix| translation("Fixture", "List_mc", &matrix, extent);
+        assert_eq!(origin(clip(1.0, 0.0)).unwrap(), Vec2::new(12.0, 34.0));
+        assert_eq!(origin(clip(0.9999, 0.0)).unwrap(), Vec2::new(12.0, 34.0));
+        assert!(origin(clip(0.998, 0.0)).is_err(), "0.8 px over the width");
+        assert!(origin(clip(1.0, 0.1)).is_err(), "rotated");
     }
 
     fn row_centre(visible_row: usize) -> Pos2 {

@@ -1,7 +1,7 @@
 //! The shell's own hint, added after every page's hints: it opens the perk chart and reads
 //! "LEVEL UP (n)", flashing, while perk points are unspent.
 
-use super::tab::{ButtonHint, HintKey};
+use crate::rendering::scaleform::hint_bar::{ButtonHint, HintKey};
 use crate::ui_layout::{LiteralKey, ModuleKeys, UiLayout, UiLayoutError, key_check_fields};
 
 const MOVIE: &str = "PipboyMenu";
