@@ -5635,6 +5635,76 @@ mod alias_activation {
         assert_eq!(run(&mut link), [message("alias heard marker")]);
     }
 
+    /// Registers for the animation event `FootLeft` of the player and hears it.
+    fn player_watcher() -> ObjectBuilder {
+        script("PlayerWatcher")
+            .parent("ObjectReference")
+            .function(
+                func("OnInit")
+                    .local("::player", "Actor")
+                    .global_call("Game", "GetPlayer", "::player", vec![])
+                    .method(
+                        "RegisterForAnimationEvent",
+                        id("self"),
+                        "::nonevar",
+                        vec![id("::player"), string("FootLeft")],
+                    ),
+            )
+            .function(notify(
+                func("OnAnimationEvent")
+                    .param("akSource", "ObjectReference")
+                    .param("asEventName", "String"),
+                "heard the player step",
+            ))
+    }
+
+    /// A sim whose animated player has run for `ticks` fixed steps.
+    fn running_player(ticks: u32) -> SimWorld {
+        use crate::anim::actor::tests::test_animator;
+        use crate::sim::mouse_look::tests::original_settings;
+        use crate::sim::player_anim::PlayerAnimation;
+        use crate::sim::test_world::{SPAWN_AT, hold, running, spawned_at, tick};
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        sim.install_player_animation(Box::new(PlayerAnimation::new(
+            Box::new(test_animator()),
+            HashMap::new(),
+            original_settings(),
+        )));
+        hold(&mut sim, running(0.0));
+        tick(&mut sim, ticks);
+        sim
+    }
+
+    #[test]
+    fn a_name_the_players_animation_raised_reaches_the_script_registered_for_it_one_frame_later() {
+        const TICKS: u32 = 90;
+        let steps = running_player(TICKS)
+            .drain_player_raised_names()
+            .iter()
+            .filter(|name| *name == "FootLeft")
+            .count();
+        assert_ne!(steps, 0, "the animation raised no FootLeft");
+        let mut link = link_with(base_types().add(player_watcher()));
+        load(&mut link, &cell(&["R"], &[("R", "PlayerWatcher")]));
+        run(&mut link);
+        link.sim = running_player(TICKS);
+
+        assert_eq!(
+            run(&mut link),
+            [],
+            "nothing is delivered before the frame's drain"
+        );
+        link.link.player_animation_events(&mut link.sim);
+
+        assert_eq!(
+            run(&mut link),
+            vec![message("heard the player step"); steps],
+            "FootRight and the sound are not registered for"
+        );
+        link.link.player_animation_events(&mut link.sim);
+        assert_eq!(run(&mut link), [], "a name is delivered once");
+    }
+
     fn door_collection() -> ObjectBuilder {
         script("DoorCollection")
             .parent("RefCollectionAlias")

@@ -54,6 +54,7 @@ impl State {
         for marker in self.animated_objects.take_markers() {
             self.scripts.animation_event(&marker.key, marker.name);
         }
+        self.scripts.player_animation_events(&mut self.sim);
         let actions = self.scripts.tick(vm, world_dt, started, &mut self.sim);
         for action in actions {
             self.apply_engine_action(action);

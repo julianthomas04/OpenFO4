@@ -709,6 +709,14 @@ impl ScriptLink {
         });
     }
 
+    /// The names the player's animation raised since the last frame reach the scripts registered
+    /// for them on the player, through the same path as the markers of any other clip.
+    pub(crate) fn player_animation_events(&mut self, sim: &mut SimWorld) {
+        for name in sim.drain_player_raised_names() {
+            self.animation_event(PLAYER_REF, name);
+        }
+    }
+
     /// Queues `event` for the scripts of an attached reference, behind its attach, and for the
     /// scripts of the aliases holding the reference. The aliases are read when the event is
     /// served (see `serve`), not now: an alias filled since the last frame is not known yet.

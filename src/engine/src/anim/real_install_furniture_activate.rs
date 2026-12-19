@@ -3,6 +3,8 @@
 //! the clip. Run with
 //! `OPENFO4_INSTALL_DIR=<install> cargo test --lib real_install_furniture -- --ignored --nocapture`.
 
+use super::behavior::AnnotationFilter;
+use super::behavior::tests::{Graph, TestClips, instance};
 use super::clip::{Clip, Cycle};
 use super::player::{AnimPlayer, FiredMarker};
 use super::real_install_self_animation::Install;
@@ -166,4 +168,54 @@ fn the_pipboy_pickup_clip_fires_its_annotations_at_the_times_in_the_data() {
 #[ignore = "needs the converted first-person clips in the install"]
 fn the_vault_console_clip_fires_its_annotations_at_the_times_in_the_data() {
     assert_plays_as_the_data_says(&VAULT_CONSOLE);
+}
+
+/// The names the behavior graph raises while it plays the real pickup clip once, as the player's
+/// animation hands them to the scripts: `raised_names` of every tick, with the clip time of the
+/// tick. It starts at the clip's own time zero; the furniture slot of the player's graph, which
+/// would start the clip from the furniture activation, is not part of this run.
+fn names_raised_while_the_graph_plays(clip: Clip) -> Vec<(String, f32)> {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let root = graph.clip("Pickup", "Pickup.hkt", "singlePlay");
+    let file = graph.file(root);
+    let mut clips = TestClips::default().with("Pickup.hkt", clip);
+    let mut instance = instance(&file, &mut clips);
+    let mut raised = Vec::new();
+    let frames = (PIPBOY_PICKUP.length_seconds / FRAME_SECONDS).ceil() as usize + 2;
+    for frame in 1..=frames {
+        let output = instance.tick(FRAME_SECONDS, &[], &[]).unwrap();
+        let time = frame as f32 * FRAME_SECONDS;
+        raised.extend(
+            output
+                .raised_names(instance.names(), AnnotationFilter::All)
+                .map(|name| (name.to_owned(), time)),
+        );
+    }
+    raised
+}
+
+#[test]
+#[ignore = "needs the converted first-person clips in the install"]
+fn the_names_the_graph_raises_while_the_pickup_clip_plays_include_pipboy_idle_root_at_its_time() {
+    let install = Install::open();
+    let clip = install.clip(PIPBOY_PICKUP.name).unwrap();
+    let raised = names_raised_while_the_graph_plays((*clip).clone());
+    let (_, expected) = PIPBOY_PICKUP
+        .annotations
+        .iter()
+        .find(|(text, _)| *text == "pipboyIdleRoot")
+        .unwrap();
+
+    let times: Vec<f32> = raised
+        .iter()
+        .filter(|(name, _)| name == "pipboyIdleRoot")
+        .map(|&(_, time)| time)
+        .collect();
+    assert_eq!(times.len(), 1, "pipboyIdleRoot is raised once: {raised:?}");
+    let late = times[0] - expected;
+    assert!(
+        (-DATA_PRECISION_SECONDS..=FRAME_SECONDS + DATA_PRECISION_SECONDS).contains(&late),
+        "pipboyIdleRoot raised at {} s, data {expected} s",
+        times[0]
+    );
 }

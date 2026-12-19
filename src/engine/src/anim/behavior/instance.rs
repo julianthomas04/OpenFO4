@@ -38,6 +38,32 @@ pub struct AnimOutput {
     pub tagged_state: Option<i32>,
 }
 
+/// Which annotations [`AnimOutput::raised_names`] lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnotationFilter {
+    All,
+}
+
+impl AnimOutput {
+    /// What the tick raised, as the raw names scripts register for: first every graph event in the
+    /// order it was raised, then the kept annotations' texts in time order.
+    pub fn raised_names<'a>(
+        &'a self,
+        names: &'a NameTable,
+        annotations: AnnotationFilter,
+    ) -> impl Iterator<Item = &'a str> + 'a {
+        let events = self.graph_events.iter().map(|&id| names.event_name(id));
+        let texts = self
+            .annotations
+            .iter()
+            .filter(move |_| match annotations {
+                AnnotationFilter::All => true,
+            })
+            .map(|annotation| annotation.text.as_str());
+        events.chain(texts)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SwapError {
     #[error("the root graph has no BSBehaviorGraphSwapGenerator")]

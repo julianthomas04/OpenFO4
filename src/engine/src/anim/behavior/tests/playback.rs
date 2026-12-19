@@ -1,5 +1,5 @@
 use super::*;
-use crate::anim::behavior::Value;
+use crate::anim::behavior::{AnnotationFilter, Value};
 
 fn looping_ramp_with_markers(
     markers: Vec<crate::anim::clip::Marker>,
@@ -171,4 +171,34 @@ fn a_bone_switch_overlays_each_child_on_its_bones() {
     let output = tick(&mut instance(&graph.file(switch), &mut clips), 0.1);
     assert_close(root_x(&output), 1.0);
     assert_close(arm_x(&output), 9.0);
+}
+
+#[test]
+fn the_raised_names_list_the_graph_events_before_the_annotations() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let alarm = graph.event("Alarm");
+    let timer = graph.node(
+        "BSTimerModifier",
+        Some("Timer"),
+        json!({ "enable": true, "alarmTimeSeconds": 0.1, "alarmEvent": { "id": alarm, "payload": null }, "resetAlarm": false }),
+    );
+    let clip = graph.clip("Ramp", "Ramp.hkx", "looping");
+    let root = graph.modifier_generator(timer, clip);
+    let file = graph.file(root);
+    let ramp = ramp_clip("Ramp", 1.0);
+    let marked = Clip::new(
+        "Ramp".to_owned(),
+        1.0,
+        Cycle::Loop,
+        ramp.tracks().to_vec(),
+        vec![marker(0.0, "Mark")],
+    )
+    .unwrap();
+    let mut clips = TestClips::default().with("Ramp.hkx", marked);
+    let mut instance = instance(&file, &mut clips);
+    let output = tick(&mut instance, 0.5);
+    let names: Vec<&str> = output
+        .raised_names(instance.names(), AnnotationFilter::All)
+        .collect();
+    assert_eq!(names, ["Alarm", "Mark"]);
 }
