@@ -119,7 +119,7 @@ namespace InstallerTests.ShaderTranslation
 
             Assert.Equal("rgba32uint", SequentialBinding(asm).UavFormat);
             var ex = Assert.Throws<WgslUnsupportedException>(() => Emit(asm));
-            Assert.Contains("typed UAV", ex.Message);
+            Assert.Contains("not a raw or structured buffer", ex.Message);
         }
 
         [Fact]
