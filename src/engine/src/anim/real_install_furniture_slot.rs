@@ -29,8 +29,6 @@ const POD_GRAPH: &str = "furniturebehavior";
 /// folder.
 const ACTIVATE_CLIP: &str = r"Animations\Furniture\DoctorUseSyringe\Activate.hkt";
 
-/// Where the clip's annotations that its start restart fires a second time lie.
-const START_SECONDS: f32 = 0.0;
 const SETTLE_SECONDS: f32 = 1.0;
 const HOLD_SECONDS: f32 = 5.0;
 const AFTER_END_SECONDS: f32 = 30.0;
@@ -350,8 +348,7 @@ fn the_pickups_end_names_come_as_annotations_and_again_as_graph_events() {
 
 #[test]
 #[ignore = "needs the converted first-person graphs and clips in the install"]
-fn the_start_event_restarts_the_pickup_so_its_start_annotations_fire_twice_and_no_name_follows_the_end()
- {
+fn each_pickup_annotation_fires_once_the_clamp_sound_too_and_no_name_follows_the_end() {
     let install = Install::open();
     let mut visit = Visit::new(&install, PICKUP_FURNITURE);
     visit.play_until_ended(&PIPBOY_PICKUP);
@@ -371,15 +368,15 @@ fn the_start_event_restarts_the_pickup_so_its_start_annotations_fire_twice_and_n
         .collect();
     eprintln!("firings of the pickup's annotations in the first pass: {observed:?}");
     let also_graph_events = ["idleChairSittingNoPerspectiveSwitch", "idleChairGetUp"];
-    for (name, data_time) in PIPBOY_PICKUP.annotations {
-        let restarted = *data_time == START_SECONDS;
-        let expected = if restarted || also_graph_events.contains(name) {
+    for (name, _) in PIPBOY_PICKUP.annotations {
+        let expected = if also_graph_events.contains(name) {
             2
         } else {
             1
         };
         assert_eq!(fired(name), expected, "{name}: {observed:?}");
     }
+    assert_eq!(fired("SoundPlay.NPCHumanPipboyClampOn"), 1);
 
     visit.play(AFTER_END_SECONDS);
     assert_eq!(

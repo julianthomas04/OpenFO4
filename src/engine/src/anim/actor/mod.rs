@@ -10,6 +10,7 @@ mod inputs;
 mod loadout;
 mod locomotion;
 mod outputs;
+mod swap;
 #[cfg(test)]
 pub(crate) mod tests;
 

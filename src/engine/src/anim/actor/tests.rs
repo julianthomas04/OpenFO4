@@ -80,6 +80,20 @@ fn unarmed_idle_clip() -> Clip {
     Clip::new("UnarmedIdle".to_owned(), 1.0, Cycle::Loop, tracks, vec![]).unwrap()
 }
 
+/// The furniture clip, annotated at its very start as the real ones are.
+fn furniture_clip() -> Clip {
+    arm_clip(
+        "Furniture",
+        FURNITURE_SECONDS,
+        FURNITURE_POSE,
+        &[
+            (0.00001, "CullBone.PipboyBone"),
+            (FURNITURE_MIDPOINT, "pipboyIdleRoot"),
+            (0.9, "ReevaluateGraphState"),
+        ],
+    )
+}
+
 fn clips() -> Clips {
     Clips(
         TestClips::default()
@@ -97,7 +111,10 @@ fn clips() -> Clips {
                     ],
                 ),
             )
-            .with("GunEquip.hkt", arm_clip("GunEquip", 0.5, GUN_EQUIP, &[]))
+            .with(
+                "GunEquip.hkt",
+                arm_clip("GunEquip", 0.5, GUN_EQUIP, &[(0.00001, "EquipStart")]),
+            )
             .with(
                 "GunEquipFast.hkt",
                 arm_clip("GunEquipFast", 0.4, GUN_EQUIP_FAST, &[]),
@@ -107,19 +124,7 @@ fn clips() -> Clips {
                 "GunUnequip.hkt",
                 arm_clip("GunUnequip", 0.5, GUN_UNEQUIP, &[]),
             )
-            .with(
-                "Furniture.hkt",
-                arm_clip(
-                    "Furniture",
-                    FURNITURE_SECONDS,
-                    FURNITURE_POSE,
-                    &[
-                        (0.00001, "CullBone.PipboyBone"),
-                        (FURNITURE_MIDPOINT, "pipboyIdleRoot"),
-                        (0.9, "ReevaluateGraphState"),
-                    ],
-                ),
-            )
+            .with("Furniture.hkt", furniture_clip())
             .with("PipIdle.hkt", arm_clip("PipIdle", 1.0, PIPBOY_IDLE, &[]))
             .with("PipUp.hkt", arm_clip("PipUp", 0.3, PIPBOY_UP, &[]))
             .with(

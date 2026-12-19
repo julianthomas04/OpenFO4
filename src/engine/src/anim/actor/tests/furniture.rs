@@ -4,11 +4,11 @@
 use super::{
     Actor, DT, FURNITURE, FURNITURE_ENTRY_SECONDS, FURNITURE_MIDPOINT, FURNITURE_POSE,
     FURNITURE_SECONDS, GUN_READY, PIPBOY_UP, UNARMED_IDLE, WeaponDraws, actor_of, actor_with,
-    assert_arm, count, equip, furniture_graph, standing,
+    assert_arm, count, equip, furniture_clip, furniture_graph, standing,
 };
 use crate::anim::actor::{ActorCommand, ActorEvent, FurniturePhase, TRANSITION_TIMEOUT_SECONDS};
 use crate::anim::behavior::AnnotationFilter;
-use crate::anim::behavior::tests::TestBehaviors;
+use crate::anim::behavior::tests::{TestBehaviors, TestClips, instance};
 use crate::anim::subgraphs::Role;
 
 const START_ANNOTATION: &str = "CullBone.PipboyBone";
@@ -104,18 +104,14 @@ fn the_clip_plays_once_and_the_end_is_reported_when_it_has_played_out_and_held()
 }
 
 #[test]
-fn leaving_blends_the_unarmed_graph_back_in_and_clears_the_phase() {
+fn leaving_shows_the_unarmed_graphs_own_pose_at_once_and_clears_the_phase() {
     let mut actor = furniture_actor();
     actor.idle(0.5, &[enter()]);
     actor.idle_until("the end", |actor| phase(actor) == FurniturePhase::Ended);
 
     actor.idle(DT, &[ActorCommand::LeaveFurniture]);
     assert_eq!(phase(&actor), FurniturePhase::Inactive);
-    assert!(
-        actor.arm_x() > UNARMED_IDLE && actor.arm_x() < FURNITURE_POSE,
-        "the furniture pose blends out: arm at {}",
-        actor.arm_x()
-    );
+    assert_arm(&actor, UNARMED_IDLE);
     actor.idle(2.0, &[]);
     assert_arm(&actor, UNARMED_IDLE);
 }
@@ -248,11 +244,10 @@ fn a_second_entry_while_in_furniture_changes_nothing() {
     assert!(clip_time(&actor) > time, "the clip plays on, not restarted");
 }
 
-/// The start event enters the furniture graph's one state again from itself, which plays the clip
-/// from its start once more: an annotation at the very start of the clip fires in the swap-in step
-/// and again in the step after the restart.
+/// The start event reaches the furniture graph before its first advance, so the clip it restarts
+/// has not yet played: an annotation at the very start of the clip fires once, in the swap-in step.
 #[test]
-fn the_start_event_restarts_the_clip_so_an_annotation_at_its_start_fires_twice() {
+fn an_annotation_at_the_start_of_the_furniture_clip_fires_once() {
     let mut actor = furniture_actor();
     actor.idle(0.5, &[]);
 
@@ -262,6 +257,51 @@ fn the_start_event_restarts_the_clip_so_an_annotation_at_its_start_fires_twice()
         .iter()
         .enumerate()
         .filter(|(_, raised)| raised.iter().any(|name| name == START_ANNOTATION))
+        .map(|(tick, _)| tick)
+        .collect();
+    assert_eq!(starts, [0]);
+}
+
+/// The transition's flags (`allowSelfTransitionByTransitionFromAnyState` and `isGlobalWildcard`)
+/// let the start event enter the state the graph is in, which restarts the clip.
+#[test]
+fn a_start_event_sent_to_the_running_graph_restarts_the_clip() {
+    let mut clips = TestClips::default().with("Furniture.hkt", furniture_clip());
+    let mut instance = instance(&furniture_graph("singlePlay"), &mut clips);
+    let start = instance.names().event_id("activateStartFromStand").unwrap();
+    let mut played = 0.0;
+    while played < FURNITURE_MIDPOINT {
+        instance.tick(DT, &[], &[]).unwrap();
+        played += DT;
+    }
+    let before = instance.active_clip_states()[0].time;
+
+    let output = instance.tick(DT, &[], &[start]).unwrap();
+
+    assert!(instance.active_clip_states()[0].time < before);
+    assert!(
+        output
+            .raised_names(instance.names(), AnnotationFilter::All)
+            .any(|name| name == START_ANNOTATION)
+    );
+}
+
+/// A weapon's draw sends its start event after the new graph's first advance, as before: the gun
+/// graph's equip clip, restarted by `weapEquip`, fires an annotation at its start twice
+/// (`loadout.rs` `start_draw`). The Pip-Boy's open (`raise_pipboy`) and the unarmed graph's
+/// `g_archetypeBaseStateStart` (`plan`) use the same `AfterFirstAdvance` order; the
+/// `the_pipboy_graph_never_shows_its_raised_idle_before_the_raise` test covers the first.
+#[test]
+fn a_weapon_swap_still_sends_its_event_after_the_first_advance() {
+    let mut actor = super::actor_entered_by_transitions();
+    actor.idle(0.5, &[]);
+
+    let ticks = names_per_tick(&mut actor, 1.0, &[equip()]);
+
+    let starts: Vec<usize> = ticks
+        .iter()
+        .enumerate()
+        .filter(|(_, raised)| raised.iter().any(|name| name == "EquipStart"))
         .map(|(tick, _)| tick)
         .collect();
     assert_eq!(starts, [0, 1]);

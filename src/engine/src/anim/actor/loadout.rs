@@ -4,11 +4,10 @@
 //! graph takes the slot when asked and gives it back when the actor leaves.
 
 use super::bindings::GraphBindings;
-use super::furniture::{
-    FurnitureEnd, FurniturePhase, FurnitureProgress, LEAVE_BLEND_SECONDS, START_EVENT,
-};
+use super::furniture::{FurnitureEnd, FurniturePhase, FurnitureProgress, START_EVENT};
 use super::inputs::ActorCommand;
 use super::outputs::{ActorEvent, WeaponStance};
+use super::swap::StartOrder;
 use crate::anim::behavior::Annotation;
 
 /// Longest a graph-driven transition may take; past it the transition completes without the
@@ -31,6 +30,8 @@ pub(super) struct SwapRequest {
     /// Sent in the tick the swap takes effect, once the swapped-in graph runs and before the
     /// tick's pose is built.
     pub then_send: Option<&'static str>,
+    /// Where in that tick `then_send` reaches the new graph.
+    pub start_order: StartOrder,
     pub fade: SwapFade,
 }
 
@@ -451,24 +452,23 @@ impl Loadout {
         let keywords = self.furniture_wanted.clone().unwrap_or_default();
         self.begin_overlay(Slot::Furniture, out);
         self.furniture = FurnitureProgress::Starting { elapsed: 0.0 };
-        swap(
+        let mut action = swap(
             SwapTarget::Furniture { keywords },
             DrawSync::Keep,
             Some(START_EVENT),
-        )
+        );
+        if let SlotAction::Swap(request) = &mut action {
+            request.start_order = StartOrder::BeforeFirstAdvance;
+        }
+        action
     }
 
-    /// The unarmed graph blends back in; a weapon that is wanted meanwhile is drawn by the
-    /// ordinary path afterwards.
+    /// The unarmed graph replaces the furniture's at once; a weapon that is wanted meanwhile is
+    /// drawn by the ordinary path afterwards.
     fn leave_furniture(&mut self) -> SlotAction {
         self.slot = Slot::Unarmed;
         self.furniture = FurnitureProgress::Inactive;
-        SlotAction::Swap(SwapRequest {
-            target: SwapTarget::Unarmed,
-            draw_sync: DrawSync::Keep,
-            then_send: None,
-            fade: SwapFade::Linear(LEAVE_BLEND_SECONDS),
-        })
+        swap(SwapTarget::Unarmed, DrawSync::Keep, None)
     }
 
     fn raise_pipboy(
@@ -614,6 +614,7 @@ fn swap(target: SwapTarget, draw_sync: DrawSync, then_send: Option<&'static str>
         target,
         draw_sync,
         then_send,
+        start_order: StartOrder::AfterFirstAdvance,
         fade: SwapFade::EntryTransition,
     })
 }

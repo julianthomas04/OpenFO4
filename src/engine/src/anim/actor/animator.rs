@@ -9,6 +9,7 @@ use super::loadout::{
 };
 use super::locomotion::LocomotionTracker;
 use super::outputs::{self, ActorEvent, WeaponStance};
+use super::swap::{StartOrder, StartPass};
 use crate::anim::behavior::format::VariableType;
 use crate::anim::behavior::{
     ActiveClip, AnimOutput, AnnotationFilter, BehaviorInstance, BehaviorResolver, CompiledBehavior,
@@ -70,6 +71,7 @@ pub struct ActorAnimator {
     /// Movement type names by the state the graphs' state tags select them with.
     movement_types: HashMap<i32, Arc<str>>,
     buffers: TickBuffers,
+    start_pass: StartPass,
 }
 
 /// What one tick builds, kept so ticks do not allocate.
@@ -112,6 +114,7 @@ impl ActorAnimator {
             active_state_path: Vec::new(),
             movement_types,
             buffers: TickBuffers::default(),
+            start_pass: StartPass::default(),
         };
         animator.swap_in(&SwapTarget::Unarmed, SwapBlend::Immediate)?;
         Ok(animator)
@@ -166,8 +169,10 @@ impl ActorAnimator {
             }
         }
 
+        self.start_pass.run(&mut self.instance, &buffers.typed)?;
         self.instance
             .tick_into(dt, &buffers.typed, &buffers.event_ids, &mut buffers.output)?;
+        self.start_pass.lead(&mut buffers.output);
         let output = &buffers.output;
         let names = self.instance.names();
         let raised = output.graph_events.iter().map(|&id| names.event_name(id));
@@ -290,9 +295,12 @@ impl ActorAnimator {
             Ok(()) => {
                 self.apply_draw_sync(request.draw_sync);
                 if let Some(event) = request.then_send {
-                    match self.instance.names().event_id(event) {
-                        Some(id) => self.instance.raise_after_advance(id),
-                        None => warn_unknown_event(event),
+                    match (self.instance.names().event_id(event), request.start_order) {
+                        (Some(id), StartOrder::AfterFirstAdvance) => {
+                            self.instance.raise_after_advance(id);
+                        }
+                        (Some(id), StartOrder::BeforeFirstAdvance) => self.start_pass.schedule(id),
+                        (None, _) => warn_unknown_event(event),
                     }
                 }
             }

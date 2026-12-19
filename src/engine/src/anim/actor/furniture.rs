@@ -12,11 +12,6 @@ pub const FORCE_FIRST_PERSON: &str = "0A56D7:Fallout4.esm";
 /// The graph event that starts the furniture's clip, taken by the graph's own entry transition.
 pub(super) const START_EVENT: &str = "activateStartFromStand";
 
-/// Seconds the furniture graph blends out over when the actor leaves the furniture. Not from the
-/// game's data: the graphs describe no way back to the actor's own graph. A capture of the view's
-/// first frames after the release, compared against the clip's last pose, would replace it.
-pub(super) const LEAVE_BLEND_SECONDS: f32 = 0.5;
-
 /// Whether the furniture's keywords (form keys) force the first-person view.
 pub fn forces_first_person(keywords: &[String]) -> bool {
     keywords.iter().any(|keyword| keyword == FORCE_FIRST_PERSON)
