@@ -27,10 +27,12 @@ pub mod hud;
 pub mod inventory;
 mod inventory_event;
 mod kinematic;
+mod kinematic_carry;
 pub mod limb;
 pub mod menu;
 mod mirror;
 pub mod mouse_look;
+mod mover_scene;
 pub mod npc_body;
 pub mod npc_capsule;
 pub mod npc_follow;
@@ -1475,6 +1477,8 @@ mod carry_tests;
 mod interior_spawn_real_install_tests;
 #[cfg(test)]
 mod npc_solid_tests;
+#[cfg(test)]
+mod platform_carry_tests;
 #[cfg(test)]
 mod spawn_real_install_tests;
 #[cfg(test)]

@@ -125,6 +125,8 @@ use fire_hooks::{
 pub(crate) use fire_hooks::{LightKey, ModelLight, ParticleHost};
 use item_boxes::ItemBoxes;
 mod load_pacing;
+#[cfg(test)]
+mod moving_collision_real_install_tests;
 mod physics_prebake;
 #[cfg(test)]
 pub(crate) use physics_prebake::test_install;

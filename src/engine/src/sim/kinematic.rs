@@ -32,8 +32,36 @@ struct PartBody {
     handle: RigidBodyHandle,
 }
 
+/// Where a watched body stood before a physics step.
+#[derive(Copy, Clone)]
+pub(crate) struct PoseBeforeStep {
+    body: RigidBodyHandle,
+    pose: Pose,
+}
+
+/// The rigid motion of a body across one physics step.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct BodyMotion {
+    body: RigidBodyHandle,
+    before: Pose,
+    after: Pose,
+}
+
+impl BodyMotion {
+    /// How far the point `point`, fixed to the body as it stood before the step, moved with the
+    /// body: its translation and its turn about the body position.
+    pub fn displacement_at(&self, point: Vec3) -> Vec3 {
+        let turn = self.after.rotation * self.before.rotation.inverse();
+        self.after.translation + turn * (point - self.before.translation) - point
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct KinematicBodies {
+    /// The body whose motion across each physics step is recorded: the one the player stands on.
+    watched: Option<RigidBodyHandle>,
+    /// The motion of the watched body across the last physics step, until it is taken.
+    motion: Option<BodyMotion>,
     by_entity: HashMap<EntityId, Vec<PartBody>>,
     /// Entities each cell owns, so `remove_cell` despawns their bodies.
     by_cell: HashMap<CellGrid, Vec<EntityId>>,
@@ -162,6 +190,52 @@ impl KinematicBodies {
         self.last_poses.clear();
     }
 
+    /// Records the motion of `body` across every physics step from now on, and nothing of the
+    /// body watched before; `None` stops watching. Watching the body that is watched already
+    /// changes nothing, so a caller may name its body every tick.
+    pub fn watch(&mut self, body: Option<RigidBodyHandle>) {
+        if self.watched == body {
+            return;
+        }
+        self.watched = body;
+        self.motion = None;
+    }
+
+    /// The pose of the watched body before the physics step about to run.
+    pub fn pose_before_step(&self, world: &PhysicsWorld) -> Option<PoseBeforeStep> {
+        let body = self.watched?;
+        Some(PoseBeforeStep {
+            body,
+            pose: *world.bodies.get(body)?.position(),
+        })
+    }
+
+    /// Records what the physics step that just ran did to the watched body. Replaces a motion
+    /// nobody took: a body that moved over two steps in a row has only the last one to give.
+    pub fn record_motion(&mut self, world: &PhysicsWorld, before: Option<PoseBeforeStep>) {
+        self.motion = before.and_then(|before| {
+            Some(BodyMotion {
+                body: before.body,
+                before: before.pose,
+                after: *world.bodies.get(before.body)?.position(),
+            })
+        });
+    }
+
+    /// The motion recorded for `body` by the last physics step. Only the watched body has one,
+    /// and the recording is empty afterwards: a step that did not run records nothing, so the
+    /// caller never applies a motion twice.
+    pub fn take_motion(&mut self, body: RigidBodyHandle) -> Option<BodyMotion> {
+        let motion = self.motion.take()?;
+        (motion.body == body && self.watched == Some(body)).then_some(motion)
+    }
+
+    fn stop_watching(&mut self, removed: RigidBodyHandle) {
+        if self.watched == Some(removed) {
+            self.watch(None);
+        }
+    }
+
     /// Despawns the cell's bodies (and their colliders); true if any existed.
     pub fn remove_cell(&mut self, world: &mut PhysicsWorld, grid: CellGrid) -> bool {
         let Some(entities) = self.by_cell.remove(&grid) else {
@@ -169,6 +243,7 @@ impl KinematicBodies {
         };
         for entity in entities {
             for part in self.by_entity.remove(&entity).unwrap_or_default() {
+                self.stop_watching(part.handle);
                 world.remove_body(part.handle);
             }
         }
@@ -187,6 +262,7 @@ impl KinematicBodies {
             return false;
         };
         for part in parts {
+            self.stop_watching(part.handle);
             world.remove_body(part.handle);
         }
         if let Some(owned) = self.by_cell.get_mut(&grid) {
@@ -487,6 +563,148 @@ mod tests {
         assert!(
             !bodies.remove_cell(&mut world, CELL),
             "second removal finds nothing"
+        );
+    }
+
+    fn body_of(world: &PhysicsWorld, index: usize) -> RigidBodyHandle {
+        world
+            .bodies
+            .iter()
+            .map(|(handle, _)| handle)
+            .nth(index)
+            .expect("a body")
+    }
+
+    /// One physics step the way `PhysicsContext::step` runs it around the recorder.
+    fn step_recording(world: &mut PhysicsWorld, bodies: &mut KinematicBodies) {
+        let before = bodies.pose_before_step(world);
+        world.step();
+        bodies.record_motion(world, before);
+    }
+
+    /// A world with two doors, joints 1 and 2, and the handles of their bodies.
+    fn world_with_two_doors() -> (
+        PhysicsWorld,
+        KinematicBodies,
+        RigidBodyHandle,
+        RigidBodyHandle,
+    ) {
+        let mut world = PhysicsWorld::new();
+        let mut bodies = KinematicBodies::default();
+        attach(
+            &mut bodies,
+            &mut world,
+            &[door_shape(Some(1)), door_shape(Some(2))],
+            Vec3::ZERO,
+        );
+        let first = body_of(&world, 0);
+        let second = body_of(&world, 1);
+        (world, bodies, first, second)
+    }
+
+    #[test]
+    fn a_watched_body_has_the_motion_of_the_step_that_moved_it_and_it_is_taken_once() {
+        let (mut world, mut bodies, first, _) = world_with_two_doors();
+        bodies.watch(Some(first));
+        bodies.set_poses(
+            &mut world,
+            &[pose_command(DOOR, 1, Vec3::new(0.0, 0.4, 0.0))],
+        );
+        step_recording(&mut world, &mut bodies);
+
+        let motion = bodies.take_motion(first).expect("the step moved the body");
+
+        assert!(
+            motion
+                .displacement_at(Vec3::ZERO)
+                .abs_diff_eq(Vec3::new(0.0, 0.4, 0.0), 1e-5)
+        );
+        assert!(bodies.take_motion(first).is_none(), "taken once");
+    }
+
+    #[test]
+    fn a_motion_recorded_for_one_body_is_not_taken_for_another() {
+        let (mut world, mut bodies, first, second) = world_with_two_doors();
+        bodies.watch(Some(first));
+        bodies.set_poses(&mut world, &[pose_command(DOOR, 1, Vec3::Y)]);
+        step_recording(&mut world, &mut bodies);
+
+        assert!(bodies.take_motion(second).is_none());
+        assert!(
+            bodies.take_motion(first).is_none(),
+            "asking for the wrong body empties the record"
+        );
+    }
+
+    #[test]
+    fn watching_anything_forgets_the_motion_recorded_before() {
+        let (mut world, mut bodies, first, second) = world_with_two_doors();
+        bodies.watch(Some(first));
+        bodies.set_poses(&mut world, &[pose_command(DOOR, 1, Vec3::Y)]);
+        step_recording(&mut world, &mut bodies);
+
+        bodies.watch(Some(second));
+
+        assert!(bodies.take_motion(first).is_none());
+        assert!(bodies.take_motion(second).is_none());
+    }
+
+    #[test]
+    fn a_body_that_is_not_watched_records_nothing() {
+        let (mut world, mut bodies, first, _) = world_with_two_doors();
+        bodies.set_poses(&mut world, &[pose_command(DOOR, 1, Vec3::Y)]);
+        step_recording(&mut world, &mut bodies);
+
+        assert!(bodies.take_motion(first).is_none());
+    }
+
+    #[test]
+    fn watching_the_body_that_is_watched_keeps_its_recorded_motion() {
+        let (mut world, mut bodies, first, _) = world_with_two_doors();
+        bodies.watch(Some(first));
+        bodies.set_poses(&mut world, &[pose_command(DOOR, 1, Vec3::Y)]);
+        step_recording(&mut world, &mut bodies);
+
+        bodies.watch(Some(first));
+
+        assert!(bodies.take_motion(first).is_some());
+    }
+
+    #[test]
+    fn a_removed_body_is_no_longer_watched() {
+        let (mut world, mut bodies, first, _) = world_with_two_doors();
+        bodies.watch(Some(first));
+        bodies.set_poses(&mut world, &[pose_command(DOOR, 1, Vec3::Y)]);
+        step_recording(&mut world, &mut bodies);
+
+        assert!(bodies.remove_entity(&mut world, CELL, DOOR));
+
+        assert!(
+            bodies.take_motion(first).is_none(),
+            "the motion recorded for the removed body is still there to take"
+        );
+    }
+    #[test]
+    fn the_displacement_of_a_point_follows_the_translation_and_the_turn_of_the_body() {
+        let point = Vec3::new(3.0, -2.0, 1.0);
+        let before = Pose::from_parts(Vec3::new(1.0, 5.0, -4.0), Quat::IDENTITY);
+        let turn = Quat::from_rotation_z(8.0_f32.to_radians());
+        let after = Pose::from_parts(Vec3::new(2.0, 5.5, -4.0), turn);
+        let motion = BodyMotion {
+            body: RigidBodyHandle::invalid(),
+            before,
+            after,
+        };
+
+        let at_the_body_position = motion.displacement_at(before.translation);
+        let at_the_point = motion.displacement_at(point);
+
+        assert!(at_the_body_position.abs_diff_eq(after.translation - before.translation, 1e-5));
+        let expected = after.translation + turn * (point - before.translation) - point;
+        assert!(at_the_point.abs_diff_eq(expected, 1e-5));
+        assert!(
+            (at_the_point - at_the_body_position).length() > 0.1,
+            "a point away from the body position also swings with the turn"
         );
     }
 

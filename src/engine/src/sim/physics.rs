@@ -19,7 +19,7 @@ use super::dynamic_body::{
     DYN_ANGULAR_DAMPING, DYN_LINEAR_DAMPING, DYN_SOFT_CCD_PREDICTION, GRAVITY_DYN, body_builder,
     clamp_linvel, density_for_mass, is_at_rest, sanitize_body, state_is_bounded, within_radius,
 };
-use super::kinematic::KinematicBodies;
+use super::kinematic::{BodyMotion, KinematicBodies};
 use super::mirror::{KinematicMirror, scene_query_filter, static_scene_query_filter};
 use super::ragdoll::{RagdollManager, RagdollPlacement, RagdollPoses, RagdollRejection};
 use super::ragdoll_pose::authored_body_poses;
@@ -709,10 +709,12 @@ impl PhysicsContext {
             self.run_contact_pass();
         }
         self.arm_settled_bodies_for_sleep();
+        let watched_before = self.kinematic.pose_before_step(&self.world);
         {
             let _span = tracing::info_span!("sim_world_step").entered();
             self.world.step_with_events(self.ragdolls.hooks(), &());
         }
+        self.kinematic.record_motion(&self.world, watched_before);
         self.wake_bodies_touching_mirror();
         let _sync_span = tracing::info_span!("sim_body_sync").entered();
         for db in self.dyn_bodies.values_mut() {
@@ -1663,6 +1665,37 @@ impl PhysicsContext {
 
     pub fn set_kinematic_poses(&mut self, poses: &[KinematicPose]) {
         self.kinematic.set_poses(&mut self.world, poses);
+    }
+
+    /// Whether `body` is still in the world and kinematic.
+    pub(in crate::sim) fn is_kinematic_body(&self, body: RigidBodyHandle) -> bool {
+        self.world
+            .bodies
+            .get(body)
+            .is_some_and(RigidBody::is_kinematic)
+    }
+
+    /// The kinematic body the collider `collider` belongs to; `None` for static and dynamic
+    /// colliders and for the colliders of NPC bodies, which have no body.
+    pub(in crate::sim) fn kinematic_body_of(
+        &self,
+        collider: ColliderHandle,
+    ) -> Option<RigidBodyHandle> {
+        let body = self.world.colliders.get(collider)?.parent()?;
+        self.is_kinematic_body(body).then_some(body)
+    }
+
+    /// Records the motion of `body` across every physics step from now on, `None` stops it.
+    pub(in crate::sim) fn watch_kinematic_body(&mut self, body: Option<RigidBodyHandle>) {
+        self.kinematic.watch(body);
+    }
+
+    /// The motion the last physics step gave the watched `body`, once.
+    pub(in crate::sim) fn take_kinematic_motion(
+        &mut self,
+        body: RigidBodyHandle,
+    ) -> Option<BodyMotion> {
+        self.kinematic.take_motion(body)
     }
 
     pub fn release_kinematic_poses(&mut self, entities: &[EntityId]) {
