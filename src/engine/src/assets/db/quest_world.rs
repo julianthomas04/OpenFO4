@@ -333,11 +333,9 @@ pub(super) fn load_form_keywords(
     if !present {
         return Ok(None);
     }
-    let rows = collect_rows(
-        conn,
-        scope.query(),
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-    )?;
+    let rows = collect_rows(conn, scope.query(), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
     let mut by_form: HashMap<String, Vec<String>> = HashMap::new();
     for (form_key, keyword) in rows {
         by_form.entry(form_key).or_default().push(keyword);

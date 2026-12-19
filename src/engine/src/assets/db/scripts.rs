@@ -378,7 +378,9 @@ pub(super) fn enable_children(conn: &Connection) -> anyhow::Result<EnableChildre
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::db::test_support::{WITHOUT_SCRIPT_TABLES, database_with, installed_database};
+    use crate::assets::db::test_support::{
+        WITHOUT_SCRIPT_TABLES, database_with, installed_database,
+    };
     use crate::papyrus::PropertyValue;
 
     fn int(name: &str, value: i32) -> PropertyInput {
