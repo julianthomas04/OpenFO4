@@ -392,7 +392,7 @@ namespace AssetConverter.ShaderTranslation.Wgsl
             foreach (var (reg, info) in _uavs.OrderBy(k => k.Key))
             {
                 var b = Binding(_map.UnorderedAccess, "u", reg);
-                if (!b.External && b.UavFormat != null)
+                if (b.DefaultedUavFormat && !b.External)
                     sb.AppendLn($"// Stand-in L1: {b.UavFormat} is a default for {b.Name}; the game's texel format is not in the DXBC.");
                 if (info.Raw || info.Structured)
                     Declare("u", reg, b, IsAtomicBuffer(OperandType.UnorderedAccessView, reg) ? "array<atomic<u32>>" : "array<u32>", "<storage, read_write>");
