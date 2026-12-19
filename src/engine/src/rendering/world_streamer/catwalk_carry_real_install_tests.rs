@@ -245,20 +245,20 @@ fn with_stage2_played_by_name_as_the_graph_stand_in_a_player_in_the_tip_path_end
     let start = catwalk.feet();
     assert!(
         (start.z - ledge_top).abs() <= controller_gap(),
-        "the player rests at {start}, marker box top {ledge_top}, controller gap {}; difference from original {:.2} and {:.2}: {:+.2} and {:+.2} (cause unknown)",
+        "the player rests at {start}, marker box top {ledge_top}, controller gap {}; original feet {:.2} and {:.2} were {:.2} and {:.2} above the box top (cause unknown)",
         controller_gap(),
         ORIGINAL_LEDGE_FEET_Z[0],
         ORIGINAL_LEDGE_FEET_Z[1],
-        start.z - ORIGINAL_LEDGE_FEET_Z[0],
-        start.z - ORIGINAL_LEDGE_FEET_Z[1]
+        ORIGINAL_LEDGE_FEET_Z[0] - ledge_top,
+        ORIGINAL_LEDGE_FEET_Z[1] - ledge_top
     );
     println!(
-        "ledge feet {:.2}, marker top {ledge_top:.2}; difference from original {:.2} and {:.2}: {:+.2} and {:+.2} (cause unknown)",
+        "ledge feet {:.2}, marker top {ledge_top:.2}; original feet {:.2} and {:.2} were {:.2} and {:.2} above the box top (cause unknown)",
         start.z,
         ORIGINAL_LEDGE_FEET_Z[0],
         ORIGINAL_LEDGE_FEET_Z[1],
-        start.z - ORIGINAL_LEDGE_FEET_Z[0],
-        start.z - ORIGINAL_LEDGE_FEET_Z[1]
+        ORIGINAL_LEDGE_FEET_Z[0] - ledge_top,
+        ORIGINAL_LEDGE_FEET_Z[1] - ledge_top
     );
 
     let clip = catwalk
