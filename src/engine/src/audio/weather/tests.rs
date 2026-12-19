@@ -770,6 +770,8 @@ fn frame(phase: Phase, dt: Duration, weather: Option<WeatherAudioInput>) -> Audi
         time: GameTime::at_hour(GAME_HOUR),
         place: None,
         weather,
+        listener: None,
+        menu_open: false,
     }
 }
 

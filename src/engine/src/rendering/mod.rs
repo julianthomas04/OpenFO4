@@ -4568,6 +4568,8 @@ impl State {
             },
             place,
             weather,
+            listener: Some(crate::bethesda_space::position_from_engine(self.camera.eye)),
+            menu_open: phase.shows_menu() || self.pipboy_open(),
         };
         match &mut self.audio {
             Some(audio) => audio.sync(frame),

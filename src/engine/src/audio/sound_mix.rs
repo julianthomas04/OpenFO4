@@ -53,6 +53,11 @@ pub enum SourcePlacement {
     /// The source is located at the listener: no direction and no distance, so a positional
     /// (HRTF) model gives the whole signal to both front speakers.
     AtListener,
+    /// The source stands in the world. The mix is the one of a source at the listener: the model's
+    /// rows give the channel shares, a positional (HRTF) model the whole signal, and there is no
+    /// panning by direction (none was measured in the original). The loss with distance is not part
+    /// of the mix, see `distance_gain`.
+    Positioned,
 }
 
 /// The channel layout of the sound file a mix is for.
@@ -238,7 +243,7 @@ fn channel_gain(
     channels: FileChannels,
     placement: SourcePlacement,
 ) -> Result<f32, MixError> {
-    if placement == SourcePlacement::AtListener && model.output_type == OUTPUT_TYPE_USES_HRTF {
+    if placement != SourcePlacement::Speakers && model.output_type == OUTPUT_TYPE_USES_HRTF {
         return Ok(listener_position_gain());
     }
     let share = |input_channel: u32, speaker: &'static str| {

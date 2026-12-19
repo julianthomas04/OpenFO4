@@ -1,9 +1,13 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use glam::Vec3;
+
 use super::*;
 use crate::assets::db::animation_sounds::AnimationSoundCatalog;
+use crate::assets::db::sound_catalog::{AttenuationData, DistanceAttenuation};
 use crate::assets::db::sound_file_loops::SoundFileLoop;
+use crate::audio::menu_pause::MENU_PAUSE_FADE;
 use crate::audio::test_support::footsteps::{STONE_FILE, all_files, catalog as sound_tables};
 use crate::audio::test_support::{
     HALF_SECOND_SAMPLES, MockAudio, PeakReader, SAMPLE_RATE, SEED, SharedBuffer,
@@ -26,6 +30,10 @@ struct Rig {
 
 impl Rig {
     fn new(looping: bool, loops: Option<SoundFileLoops>) -> Self {
+        Self::from_catalog(catalog(looping), loops)
+    }
+
+    fn from_catalog(catalog: AnimationSoundCatalog, loops: Option<SoundFileLoops>) -> Self {
         let root = tempfile::tempdir().unwrap();
         for file in all_files() {
             write_audio_file(
@@ -47,7 +55,7 @@ impl Rig {
         )
         .unwrap();
         audio.set_sound_resolver(LazySoundResolver::new(
-            catalog(looping),
+            catalog,
             root.path().join("audio"),
             SEED,
         ));
@@ -66,11 +74,24 @@ impl Rig {
     }
 
     fn play(&mut self) -> u64 {
-        self.audio.play_script_sound(SCRIPT, SOUND)
+        self.audio.play_script_sound(SCRIPT, SOUND, None)
+    }
+
+    fn play_at(&mut self, source: Vec3) -> u64 {
+        self.audio.play_script_sound(SCRIPT, SOUND, Some(source))
     }
 
     fn sync(&mut self) {
         self.audio.sync(AudioFrame::from(Phase::InGame)).unwrap();
+    }
+
+    fn sync_with(&mut self, listener: Option<Vec3>, menu_open: bool) {
+        let frame = AudioFrame {
+            listener,
+            menu_open,
+            ..AudioFrame::from(Phase::InGame)
+        };
+        self.audio.sync(frame).unwrap();
     }
 
     /// The loudest sample of the next `duration`.
@@ -310,7 +331,7 @@ mod failing {
         let _guard = log.capture("openfo4=error");
         let ids = plays
             .iter()
-            .map(|(script, sound)| rig.audio.play_script_sound(script, sound))
+            .map(|(script, sound)| rig.audio.play_script_sound(script, sound, None))
             .collect();
         (ids, log.drain())
     }
@@ -394,5 +415,314 @@ mod failing {
         assert_eq!(over, [NO_INSTANCE]);
         assert_ne!(logged, "");
         assert_eq!(rig.live(), capacity);
+    }
+}
+
+/// The `ATTN` record of the vanilla klaxon output model.
+fn klaxon_attenuation() -> AttenuationData {
+    AttenuationData {
+        fade_in_start: 0.0,
+        fade_in_end: 0.0,
+        fade_out_start: 150.0,
+        fade_out_end: 4000.0,
+        fade_in_curve: [100; 4],
+        fade_out_curve: [50, 20, 5, 0],
+    }
+}
+
+fn catalog_with_attenuation(attenuation: DistanceAttenuation) -> AnimationSoundCatalog {
+    let mut catalog = catalog(true);
+    catalog
+        .sounds
+        .output_models
+        .get_mut("model")
+        .unwrap()
+        .distance_attenuation = attenuation;
+    catalog
+}
+
+fn catalog_pausing_with(flags: u32) -> AnimationSoundCatalog {
+    let mut catalog = catalog(true);
+    catalog.sounds.categories.get_mut("footstep").unwrap().flags = flags;
+    catalog
+}
+
+mod positioned {
+    use super::*;
+
+    const LISTENER: Vec3 = Vec3::new(1_000.0, 2_000.0, 3_000.0);
+
+    fn rig() -> Rig {
+        let mut rig = Rig::from_catalog(
+            catalog_with_attenuation(DistanceAttenuation::Data(klaxon_attenuation())),
+            Some(SoundFileLoops::default()),
+        );
+        rig.sync_with(Some(LISTENER), false);
+        rig
+    }
+
+    fn peak_at_distance(distance: f32) -> f32 {
+        let mut rig = rig();
+        rig.play_at(LISTENER + Vec3::new(distance, 0.0, 0.0));
+        rig.peak_over(SHORT);
+        rig.peak_over(SHORT)
+    }
+
+    #[test]
+    fn the_level_falls_with_the_distance_along_the_curve_of_the_model() {
+        let near = peak_at_distance(100.0);
+
+        assert!(near > 0.0);
+        for (distance, amplitude) in [(264.62, 0.9404), (491.29, 0.8228), (909.89, 0.6054)] {
+            let heard = peak_at_distance(distance) / near;
+            assert!(
+                (heard - amplitude).abs() < 0.01,
+                "{distance} units: {heard} against {amplitude}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_sound_is_silent_at_the_end_distance() {
+        assert_eq!(peak_at_distance(4_000.0), 0.0);
+        assert_eq!(peak_at_distance(9_000.0), 0.0);
+    }
+
+    #[test]
+    fn the_distance_is_measured_in_three_dimensions() {
+        let near = peak_at_distance(100.0);
+        let mut rig = rig();
+        rig.play_at(LISTENER + Vec3::new(0.0, 0.0, 909.89));
+        rig.peak_over(SHORT);
+
+        let heard = rig.peak_over(SHORT) / near;
+
+        assert!((heard - 0.6054).abs() < 0.01, "{heard}");
+    }
+
+    #[test]
+    fn a_listener_that_moves_changes_the_level_of_a_sound_that_stays() {
+        let mut rig = rig();
+        rig.play_at(LISTENER + Vec3::new(3_000.0, 0.0, 0.0));
+        rig.peak_over(SHORT);
+        let far = rig.peak_over(SHORT);
+
+        rig.sync_with(Some(LISTENER + Vec3::new(3_000.0, 0.0, 0.0)), false);
+        rig.peak_over(SHORT);
+        let close = rig.peak_over(SHORT);
+
+        assert!(close > far * 4.0, "{far} then {close}");
+    }
+
+    #[test]
+    fn the_volume_of_the_script_goes_on_top_of_the_distance() {
+        let near = peak_at_distance(100.0);
+        let mut rig = rig();
+        let id = rig.play_at(LISTENER + Vec3::new(909.89, 0.0, 0.0));
+        rig.audio.set_script_sound_volume(id, 0.5);
+        rig.peak_over(SHORT);
+
+        let heard = rig.peak_over(SHORT) / near;
+
+        assert!((heard - 0.5 * 0.6054).abs() < 0.01, "{heard}");
+    }
+
+    #[test]
+    fn a_sound_without_a_position_does_not_fade_with_the_listener() {
+        let mut rig = rig();
+        rig.play();
+        rig.peak_over(SHORT);
+        let here = rig.peak_over(SHORT);
+
+        rig.sync_with(Some(LISTENER + Vec3::new(9_000.0, 0.0, 0.0)), false);
+        rig.peak_over(SHORT);
+
+        assert_eq!(rig.peak_over(SHORT), here);
+    }
+
+    #[test]
+    fn a_model_without_an_attn_record_does_not_fade() {
+        let mut rig = Rig::from_catalog(
+            catalog_with_attenuation(DistanceAttenuation::Absent),
+            Some(SoundFileLoops::default()),
+        );
+        rig.sync_with(Some(LISTENER), false);
+        let near = {
+            rig.play_at(LISTENER);
+            rig.peak_over(SHORT);
+            rig.peak_over(SHORT)
+        };
+        let mut far_rig = Rig::from_catalog(
+            catalog_with_attenuation(DistanceAttenuation::Absent),
+            Some(SoundFileLoops::default()),
+        );
+        far_rig.sync_with(Some(LISTENER), false);
+        far_rig.play_at(LISTENER + Vec3::new(50_000.0, 0.0, 0.0));
+        far_rig.peak_over(SHORT);
+
+        assert_eq!(far_rig.peak_over(SHORT), near);
+    }
+
+    #[test]
+    fn a_positioned_sound_without_a_known_listener_fails() {
+        let mut rig = Rig::from_catalog(
+            catalog_with_attenuation(DistanceAttenuation::Data(klaxon_attenuation())),
+            Some(SoundFileLoops::default()),
+        );
+        let log = SharedBuffer::default();
+        let _guard = log.capture("openfo4=error");
+
+        let id = rig.play_at(Vec3::ZERO);
+
+        assert_eq!(id, NO_INSTANCE);
+        assert!(log.drain().contains("listener"));
+    }
+
+    #[test]
+    fn a_database_without_the_attenuation_fails_a_positioned_sound_and_not_one_at_the_listener() {
+        let mut rig = Rig::from_catalog(
+            catalog_with_attenuation(DistanceAttenuation::NotExtracted),
+            Some(SoundFileLoops::default()),
+        );
+        rig.sync_with(Some(LISTENER), false);
+        let log = SharedBuffer::default();
+        let _guard = log.capture("openfo4=error");
+
+        assert_eq!(rig.play_at(LISTENER), NO_INSTANCE);
+        assert_ne!(rig.play(), NO_INSTANCE);
+
+        let logged = log.drain();
+        assert!(logged.contains("run the installer again"), "{logged}");
+    }
+
+    #[test]
+    fn an_attenuation_with_a_fade_in_fails_naming_the_model() {
+        let mut data = klaxon_attenuation();
+        data.fade_in_end = 80.0;
+        let mut rig = Rig::from_catalog(
+            catalog_with_attenuation(DistanceAttenuation::Data(data)),
+            Some(SoundFileLoops::default()),
+        );
+        rig.sync_with(Some(LISTENER), false);
+        let log = SharedBuffer::default();
+        let _guard = log.capture("openfo4=error");
+
+        assert_eq!(rig.play_at(LISTENER), NO_INSTANCE);
+
+        assert!(log.drain().contains("output model model"));
+    }
+}
+
+mod menus {
+    use super::*;
+
+    const PAUSE_AT_ONCE: u32 = 0x08;
+    const PAUSE_WITH_FADE: u32 = 0x10;
+
+    fn rig(flags: u32) -> Rig {
+        let mut rig =
+            Rig::from_catalog(catalog_pausing_with(flags), Some(SoundFileLoops::default()));
+        rig.sync_with(None, false);
+        rig
+    }
+
+    #[test]
+    fn a_menu_pauses_a_sound_of_a_category_that_pauses_and_closing_it_resumes_the_sound() {
+        let mut rig = rig(PAUSE_AT_ONCE);
+        rig.play();
+        assert!(rig.peak_over(SHORT) > 0.0);
+
+        rig.sync_with(None, true);
+        rig.peak_over(SHORT);
+        assert_eq!(rig.peak_over(SHORT), 0.0);
+
+        rig.sync_with(None, false);
+        rig.peak_over(SHORT);
+        assert!(rig.peak_over(SHORT) > 0.0);
+    }
+
+    #[test]
+    fn a_sound_of_a_category_without_a_pause_flag_plays_on_through_a_menu() {
+        let mut rig = rig(0x04);
+        rig.play();
+
+        rig.sync_with(None, true);
+        rig.peak_over(SHORT);
+
+        assert!(rig.peak_over(SHORT) > 0.0);
+    }
+
+    #[test]
+    fn a_fade_pause_takes_the_assumed_fade_to_fall_silent() {
+        let mut rig = rig(PAUSE_WITH_FADE);
+        rig.play();
+        rig.peak_over(SHORT);
+
+        rig.sync_with(None, true);
+        let during = rig.peak_over(MENU_PAUSE_FADE / 5);
+        rig.peak_over(MENU_PAUSE_FADE * 2);
+
+        assert!(during > 0.0);
+        assert_eq!(rig.peak_over(SHORT), 0.0);
+    }
+
+    #[test]
+    fn a_resumed_one_shot_goes_on_from_where_it_was_paused() {
+        let mut rig = rig(PAUSE_AT_ONCE);
+        let mut one_shot = Rig::from_catalog(
+            {
+                let mut catalog = catalog(false);
+                catalog.sounds.categories.get_mut("footstep").unwrap().flags = PAUSE_AT_ONCE;
+                catalog
+            },
+            Some(SoundFileLoops::default()),
+        );
+        one_shot.sync_with(None, false);
+        one_shot.play();
+        render(&mut one_shot.audio, SAMPLE_RATE, FILE_LENGTH * 3 / 5);
+
+        one_shot.sync_with(None, true);
+        render(&mut one_shot.audio, SAMPLE_RATE, FILE_LENGTH * 4);
+        one_shot.sync_with(None, true);
+        assert_eq!(one_shot.live(), 1, "the paused sound ended");
+
+        one_shot.sync_with(None, false);
+        render(&mut one_shot.audio, SAMPLE_RATE, FILE_LENGTH * 3 / 5);
+        one_shot.sync_with(None, false);
+
+        assert_eq!(one_shot.live(), 0, "it started over instead of resuming");
+        rig.sync_with(None, false);
+    }
+
+    #[test]
+    fn a_sound_started_while_a_menu_is_open_is_silent_and_begins_when_it_closes() {
+        let mut rig = rig(PAUSE_AT_ONCE);
+        rig.sync_with(None, true);
+
+        rig.play();
+        rig.peak_over(SHORT);
+        assert_eq!(rig.peak_over(FILE_LENGTH * 2), 0.0);
+        rig.sync_with(None, true);
+        assert_eq!(rig.live(), 1);
+
+        rig.sync_with(None, false);
+        rig.peak_over(SHORT);
+        assert!(rig.peak_over(SHORT) > 0.0);
+    }
+
+    #[test]
+    fn stopping_a_paused_instance_drops_it_and_nothing_is_heard_when_the_menu_closes() {
+        let mut rig = rig(PAUSE_AT_ONCE);
+        let id = rig.play();
+        rig.peak_over(SHORT);
+        rig.sync_with(None, true);
+        rig.peak_over(SHORT);
+
+        rig.audio.stop_script_sound(id);
+        rig.sync_with(None, false);
+        rig.peak_over(SHORT);
+
+        assert_eq!(rig.live(), 0);
+        assert_eq!(rig.peak_over(SHORT), 0.0);
     }
 }

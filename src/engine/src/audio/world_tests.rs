@@ -64,6 +64,8 @@ fn frame(phase: Phase, seconds: f32, hour: f32, worldspace: Option<&str>) -> Aud
         time: GameTime::at_hour(hour),
         place: worldspace.map(exterior_place),
         weather: None,
+        listener: None,
+        menu_open: false,
     }
 }
 

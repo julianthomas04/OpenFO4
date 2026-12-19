@@ -13,11 +13,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::distance_gain::{DistanceGain, DistanceGainError};
 use super::events::DescriptorId;
 pub use super::file_probe::{SoundFileInfo, SoundFileState, SoundFiles};
+use super::menu_pause::{MenuPause, menu_pause_of};
 use super::sound_mix::{FileChannels, LayerMix, MixError, SourcePlacement, is_looping};
 use crate::assets::db::sound_catalog::{
-    COMPOUND_DESCRIPTOR, STANDARD_DESCRIPTOR_TYPE, SoundCatalog, SoundDescriptor, SoundOutputModel,
+    COMPOUND_DESCRIPTOR, DistanceAttenuation, STANDARD_DESCRIPTOR_TYPE, SoundCatalog,
+    SoundDescriptor, SoundOutputModel,
 };
 use crate::assets::layout::{AudioKeyError, audio_key};
 use crate::conditions::{ConditionContext, ConditionError, evaluate};
@@ -53,6 +56,16 @@ pub enum SoundError {
     FilePath {
         descriptor: String,
         source: AudioKeyError,
+    },
+    #[error(
+        "the database predates the extraction of the attenuation of sound output model {0}; run the installer again"
+    )]
+    AttenuationNotExtracted(String),
+    #[error("sound {descriptor}, output model {model}: {source}")]
+    Distance {
+        descriptor: String,
+        model: String,
+        source: DistanceGainError,
     },
     #[error("sound {descriptor}: {source}")]
     Mix {
@@ -252,6 +265,11 @@ pub fn resolve_layers_placed(
 pub struct InstanceLayer {
     pub play: LayerPlay,
     pub looping: bool,
+    /// How the level falls with the distance from the listener; for a positioned source whose
+    /// output model has an attenuation record, else `None`.
+    pub distance_gain: Option<DistanceGain>,
+    /// How a menu pauses the layer; `None` when it plays through menus.
+    pub menu_pause: Option<MenuPause>,
 }
 
 /// The layers of the descriptor `key`, walked as `resolve_layers_placed` walks them, for a sound
@@ -299,6 +317,9 @@ fn instance_layer(
         )
     }
     .map_err(|source| mix_error(descriptor, source))?;
+    let distance_gain = distance_gain_of(descriptor, model, placement)?;
+    let menu_pause = menu_pause_of(category_of(descriptor)?, &sounds.categories)
+        .map_err(|source| mix_error(descriptor, source))?;
     Ok(Some(InstanceLayer {
         play: LayerPlay {
             descriptor: DescriptorId::of(descriptor),
@@ -306,7 +327,45 @@ fn instance_layer(
             mix,
         },
         looping,
+        distance_gain,
+        menu_pause,
     }))
+}
+
+fn category_of(descriptor: &SoundDescriptor) -> Result<&str, SoundError> {
+    descriptor.category.as_deref().ok_or_else(|| {
+        mix_error(
+            descriptor,
+            MixError::NoCategory(descriptor.form_key.clone()),
+        )
+    })
+}
+
+/// The fall of level with distance of a positioned source; none for any other. A model whose
+/// attenuation was never extracted is an error: the sound would play without it unnoticed.
+fn distance_gain_of(
+    descriptor: &SoundDescriptor,
+    model: &SoundOutputModel,
+    placement: SourcePlacement,
+) -> Result<Option<DistanceGain>, SoundError> {
+    if placement != SourcePlacement::Positioned {
+        return Ok(None);
+    }
+    match &model.distance_attenuation {
+        DistanceAttenuation::NotExtracted => {
+            Err(SoundError::AttenuationNotExtracted(model.form_key.clone()))
+        }
+        DistanceAttenuation::Absent => Ok(None),
+        DistanceAttenuation::Data(data) => {
+            DistanceGain::from_attenuation(data)
+                .map(Some)
+                .map_err(|source| SoundError::Distance {
+                    descriptor: descriptor.form_key.clone(),
+                    model: model.form_key.clone(),
+                    source,
+                })
+        }
+    }
 }
 
 /// Calls `visit` for every standard descriptor that plays when `key` is played: its compound

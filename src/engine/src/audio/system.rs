@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use glam::Vec3;
 use kira::sound::PlaybackState;
 use kira::track::MainTrackBuilder;
 use kira::{AudioManager, AudioManagerSettings, DefaultBackend};
@@ -46,6 +47,11 @@ pub struct AudioFrame {
     /// The weather the player is under; `None` where there is none, which leaves the weather
     /// silent.
     pub weather: Option<WeatherAudioInput>,
+    /// Where the listener is, in game units; script sounds with a position fade with the distance
+    /// to it. Its direction is not carried: nothing pans by it yet.
+    pub listener: Option<Vec3>,
+    /// Whether a menu is open, which pauses the sounds of the categories that ask for it.
+    pub menu_open: bool,
 }
 
 /// A frame without a place, time or weather, for tests that only follow the phase.
@@ -58,6 +64,8 @@ impl From<Phase> for AudioFrame {
             time: GameTime::at_hour(0.0),
             place: None,
             weather: None,
+            listener: None,
+            menu_open: false,
         }
     }
 }
@@ -279,19 +287,26 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.script_sounds.set_loops(loops);
     }
 
-    /// Starts the sound of the descriptor with the editor id descriptor for script and returns
+    /// Starts the sound of the descriptor with the editor id `descriptor` for `script` and returns
     /// the id of the instance, or 0 when it cannot start (an error logged once per script and
-    /// descriptor, never fatal).
-    pub fn play_script_sound(&mut self, script: &str, descriptor: &str) -> u64 {
+    /// descriptor, never fatal). With a `source` in game units it stands there, fixed, and fades
+    /// with its distance to the listener; without one it sounds at the listener.
+    pub fn play_script_sound(
+        &mut self,
+        script: &str,
+        descriptor: &str,
+        source: Option<Vec3>,
+    ) -> u64 {
         self.script_sounds.play(
             &mut self.sfx,
             self.sound_resolver.as_mut(),
             script,
             descriptor,
+            source,
         )
     }
 
-    /// Cuts the script sound instance id; an unknown or finished id is ignored.
+    /// Cuts the script sound instance `id`; an unknown or finished id is ignored.
     pub fn stop_script_sound(&mut self, id: u64) {
         self.script_sounds.stop(&self.sfx, id);
     }
@@ -349,6 +364,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.events.advance();
         self.phase = frame.phase;
         self.report_backend_errors();
+        self.script_sounds.update(frame.listener, frame.menu_open);
         self.script_sounds.remove_finished();
         self.check_music_streams()?;
         for command in self.director.update(frame.phase) {
