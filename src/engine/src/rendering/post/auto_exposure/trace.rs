@@ -55,7 +55,9 @@ impl ExposureTrace {
     }
 
     /// The meter pass of the current frame was recorded, with its state copied into `slot` if
-    /// the ring had one. Only now does the written step count as the step of the frame.
+    /// the ring had one. Only now does the written step count as the step of the frame. Without a
+    /// slot the frame's line still shows the previous readout. A redraw is one update and one
+    /// render, so this runs at most once per frame and overwrites nothing.
     pub(super) fn encoded(&mut self, slot: Option<usize>) {
         self.encoded_step = self.written_step.take();
         if let Some(slot) = slot {
@@ -316,7 +318,26 @@ mod tests {
 
         let line = trace.start_frame(start + Duration::from_millis(10));
 
-        assert!(line.unwrap().contains(" dt_ms=20.000 "));
+        let line = line.unwrap();
+        assert!(line.contains(" dt_ms=20.000 "), "{line}");
+        assert!(line.contains(" metered_frame=0 "), "{line}");
+    }
+
+    #[test]
+    fn a_step_written_in_a_frame_without_a_meter_pass_is_not_carried_into_the_next() {
+        let start = Instant::now();
+        let at = |frame: u64| start + Duration::from_millis(10 * frame);
+        let mut trace = ExposureTrace::default();
+        run_frame(&mut trace, at(0), 0, &params(0.01));
+        trace.arrived(0, readout(0.5, 0.25, 2.0));
+        trace.start_frame(at(1));
+        trace.step_written(&params(0.02));
+        trace.start_frame(at(2));
+        trace.encoded(Some(1));
+
+        let line = trace.start_frame(at(3));
+
+        assert_eq!(line, None);
     }
 
     #[test]
