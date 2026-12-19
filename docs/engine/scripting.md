@@ -169,7 +169,9 @@ takes the HUD's opacity down with it, to nothing at full cover, and brings up
 the loading screen's busy glyph; a white cover leaves the HUD as it is
 (`Cover::hud_opacity`). The capture cannot tell whether the original ties the
 HUD to the fade or switches to a loading-style state: both give the same
-pixels. A shot waits until no cover remains (`Blocker::ScreenFade`).
+pixels. A shot waits until no cover remains (`Blocker::ScreenFade`), so a fade
+with `abStayFaded` blocks it until the shot's 300 s timeout (`SHOT_TIMEOUT`). The
+Pip-Boy draws above the fade.
 
 The rules below were measured on the original in the capture
 `20261218-2206-qp_fade` and live in `rendering/screen_fade.rs`:
@@ -206,9 +208,10 @@ not pick from is logged and ignored.
 - The exit of Vault 111 also runs two image-space effects, `VaultExitImod`
   (04290B, 27 s) and `BlackHalfSecond` (054797). `VaultExitImod` is black until
   1.5 s and clear by 6 s, blurs the picture until about 23 s and over-exposes it
-  until about 27 s. They are not applied, because `ImageSpaceModifier.Apply` is not bound, so the engine shows
-  only the fade of `vaultExitCommonWealthSCRIPT`: black for its 2 s delay and
-  clear after a further 0.5 s.
+  until about 27 s. They are not applied, because `ImageSpaceModifier.Apply` is
+  not bound, so the engine shows only the fade of
+  `vaultExitCommonWealthSCRIPT`: black for its 2 s delay and clear after a
+  further 0.5 s.
 
 ## Developer tools
 
