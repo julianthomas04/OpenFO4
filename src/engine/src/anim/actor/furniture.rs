@@ -28,7 +28,7 @@ pub enum FurniturePhase {
     Playing,
     /// The furniture's graph reached its end and holds the last pose until the actor leaves.
     Ended,
-    /// The furniture's graph could not be swapped in; the actor keeps the graph it had.
+    /// The furniture animation or a graph swap failed.
     Failed,
 }
 
@@ -81,7 +81,11 @@ impl FurnitureProgress {
             },
             (Self::Playing, FurnitureEnd::ClipEnd) => match single_play_left {
                 Some(left) if left > 0.0 => Self::Playing,
-                Some(_) | None => Self::Ended,
+                Some(_) => Self::Ended,
+                None => {
+                    tracing::warn!("animation: the furniture single-play clip disappeared before ending");
+                    Self::Failed
+                }
             },
             (other, _) => other,
         }
@@ -125,7 +129,7 @@ mod tests {
         );
         assert_eq!(
             FurnitureProgress::Playing.observe(end, None, 0.1),
-            FurnitureProgress::Ended
+            FurnitureProgress::Failed
         );
     }
 

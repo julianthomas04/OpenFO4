@@ -138,6 +138,7 @@ pub(super) struct Loadout {
     furniture_wanted: Option<Vec<String>>,
     furniture: FurnitureProgress,
     leaving_furniture: bool,
+    furniture_exit_failed: bool,
     slot: Slot,
     /// The slot the Pip-Boy or the furniture replaced.
     before_overlay: Slot,
@@ -158,6 +159,7 @@ impl Loadout {
             furniture_wanted: None,
             furniture: FurnitureProgress::Inactive,
             leaving_furniture: false,
+            furniture_exit_failed: false,
             slot: Slot::Unarmed,
             before_overlay: Slot::Unarmed,
             phase: Phase::Steady,
@@ -229,7 +231,7 @@ impl Loadout {
         out: &mut Vec<ActorEvent>,
     ) -> Option<SlotAction> {
         if self.slot == Slot::Furniture {
-            return (self.furniture_wanted.is_none() && self.furniture != FurnitureProgress::Failed)
+            return (self.furniture_wanted.is_none() && !self.furniture_exit_failed)
                 .then(|| self.leave_furniture());
         }
         if self.furniture_wanted.is_some() && self.can_enter_furniture() {
@@ -382,6 +384,7 @@ impl Loadout {
         self.phase = Phase::Steady;
         if self.leaving_furniture {
             self.leaving_furniture = false;
+            self.furniture_exit_failed = true;
             self.slot = Slot::Furniture;
             self.furniture = FurnitureProgress::Failed;
             tracing::warn!("animation: failed to restore the unarmed graph after furniture; furniture graph remains");
@@ -443,6 +446,7 @@ impl Loadout {
             return;
         }
         self.furniture_wanted = Some(keywords.to_vec());
+        self.furniture_exit_failed = false;
         self.furniture = FurnitureProgress::Inactive;
     }
 
