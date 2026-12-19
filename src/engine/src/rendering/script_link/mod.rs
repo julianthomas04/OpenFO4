@@ -1283,12 +1283,12 @@ impl ScriptLink {
         actions
     }
 
-    /// `Activate` with `abDefaultProcessingOnly`: the default action without telling scripts.
+    /// `Activate` with `abDefaultProcessingOnly`: the default action without telling scripts, a
+    /// blocked reference included. The Creation Kit wiki, `Activate - ObjectReference`: "no
+    /// `OnActivate` event will be sent to any scripts and the object will ignore the blocked flag".
     fn default_only(&self, key: &str) -> Activation {
         if self.is_inert(key) {
             Activation::Inert
-        } else if self.world.blocked(key).is_some() {
-            Activation::Blocked
         } else {
             Activation::Default
         }

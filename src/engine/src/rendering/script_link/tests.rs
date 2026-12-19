@@ -12,7 +12,7 @@ use crate::papyrus::test_pex::{
     FunctionBuilder, ObjectBuilder, boolean, func, id, int, none, script, string,
 };
 use crate::papyrus::test_vm::{FunctionExt, Scripts};
-use crate::papyrus::{Budget, ScriptVm, VmStats};
+use crate::papyrus::{Budget, HostIdentity, ScriptEffect, ScriptVm, VmStats};
 use crate::papyrus::{InstructionBudget, PropertyInput};
 use crate::random::test_support::ScriptedRandom;
 use crate::rendering::animated_objects::DoorState;
@@ -462,6 +462,37 @@ fn a_blocked_reference_skips_the_default_action_but_its_scripts_still_hear_of_it
         "a blocked reference stays aimable"
     );
     assert!(link.shows_prompt(LEVER));
+}
+
+#[test]
+fn a_script_activation_with_default_processing_only_ignores_the_block_and_tells_no_script() {
+    let mut link = link_with(base_types().add(lever()));
+    load(&mut link, &cell(&[LEVER], &[(LEVER, "Lever")]));
+    run(&mut link);
+    let activate = |default_processing_only| ScriptEffect::Activate {
+        target: HostIdentity {
+            host_id: None,
+            key: LEVER.to_owned(),
+        },
+        activator: Some(player_form().identity),
+        default_processing_only,
+    };
+
+    let default_only = link.apply(vec![activate(true)]);
+    let default_only_heard = run(&mut link);
+    let plain = link.apply(vec![activate(false)]);
+    let plain_heard = run(&mut link);
+
+    assert_eq!(
+        default_only,
+        [EngineAction::DefaultActivation {
+            key: LEVER.to_owned(),
+            activator: Some(player_form().identity.key),
+        }]
+    );
+    assert_eq!(default_only_heard, []);
+    assert_eq!(plain, []);
+    assert_eq!(plain_heard, [message("lever pulled")]);
 }
 
 #[test]
