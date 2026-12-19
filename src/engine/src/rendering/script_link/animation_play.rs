@@ -18,9 +18,10 @@ pub(crate) struct AwaitedEvent<'a> {
 ///
 /// A graph that took the event replaces whatever played, so the scripts waiting on the object end
 /// with false; the waiting script then waits until its event comes, also when the graph raised it
-/// while taking the event. A graph that ignored the event, or failed, changed nothing, and the
-/// waiting script ends with false at once. What the request raised reaches the scripts before the
-/// next request is made, so that it ends no wait asked for later.
+/// while taking the event. A graph that ignored the event changed nothing; one that failed it is
+/// given up, and what it raised then counts for no script. Either way the waiting script ends with
+/// false at once. What the request raised reaches the scripts before the next request is made, so
+/// that it ends no wait asked for later.
 pub(crate) fn play_for_script(
     objects: &mut AnimatedObjects,
     scripts: &mut ScriptLink,
@@ -45,7 +46,8 @@ fn request(
     name: &str,
     wait: Option<AwaitedEvent<'_>>,
 ) {
-    let start = match objects.send_event(refr_entity_id(reference), name) {
+    let entity = refr_entity_id(reference);
+    let start = match objects.send_event(entity, name) {
         GraphReply::NoGraph => return play_clip(objects, scripts, reference, name, wait),
         GraphReply::Accepted { time_left } => {
             tracing::info!(
@@ -56,7 +58,10 @@ fn request(
         }
         GraphReply::Ignored(_) => WaitStart::IgnoredByGraph,
         GraphReply::Failed(reason) => {
-            WaitStart::NotPlayed(format!("its behavior graph failed: {reason}"))
+            if wait.is_none() {
+                tracing::error!(target: LOG_TARGET, "PlayAnimation({name:?}) on {reference}: {reason}");
+            }
+            WaitStart::GraphFailed(reason)
         }
     };
     match wait {

@@ -826,14 +826,14 @@ impl ScriptLink {
         let late_changes = self.world.propagate_waiting();
         self.enable_changes(late_changes, &mut actions);
         actions.extend(self.apply(effects));
-        self.forget_ended_waits(vm);
+        self.abandon_waits(vm.take_ended_latents());
         actions
     }
 
     /// Resumes the scripts whose `PlayAnimationAndWait` ended since the last frame. A wait whose
     /// script stack ended is forgotten first, so a completion that finds no stack is a bug.
     fn resume_animation_waits(&mut self, vm: &mut ScriptVm, dt: f32) {
-        self.forget_ended_waits(vm);
+        self.abandon_waits(vm.take_ended_latents());
         self.animation_waits.advance(dt);
         for (token, event_came) in self.animation_waits.take_completed() {
             if let Err(error) = vm.complete_latent(token, Value::Bool(event_came)) {
@@ -842,9 +842,9 @@ impl ScriptLink {
         }
     }
 
-    /// Forgets the animation waits whose script stack the machine ended.
-    fn forget_ended_waits(&mut self, vm: &mut ScriptVm) {
-        for token in vm.take_ended_latents() {
+    /// Forgets the animation waits of the script stacks the machine ended.
+    fn abandon_waits(&mut self, ended: Vec<LatentToken>) {
+        for token in ended {
             self.animation_waits.abandon(token);
         }
     }
@@ -856,10 +856,10 @@ impl ScriptLink {
         self.animation_waits.replaced(key);
     }
 
-    /// The animation of `key` can no longer raise what scripts wait for, for the `reason`: the
-    /// scripts waiting on it end with false, logged as an error.
-    pub(crate) fn animation_lost(&mut self, key: &str, reason: &str) {
-        self.animation_waits.lost(key, reason);
+    /// The animation of an object can no longer raise what scripts wait for: the scripts waiting
+    /// on it end with false.
+    pub(crate) fn animation_lost(&mut self, lost: &AnimationLost) {
+        self.animation_waits.lost(lost);
     }
 
     /// What the animations of references raised since the last call (`markers`), and which can
@@ -873,9 +873,10 @@ impl ScriptLink {
             self.animation_event(&marker.key, marker.name);
         }
         for lost in lost {
-            self.animation_lost(&lost.key, &lost.reason);
+            self.animation_lost(&lost);
         }
     }
+
     /// The engine answered the request of a `PlayAnimationAndWait`; see [`WaitStart`].
     pub(crate) fn animation_wait_started(&mut self, token: LatentToken, start: WaitStart) {
         self.animation_waits.started(token, start);

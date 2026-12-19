@@ -127,8 +127,9 @@ pub enum GraphReply {
     /// The graph took the event and moved on; `time_left` is how long the longest single-play
     /// clip now running still plays, `None` when none runs.
     Accepted { time_left: Option<f32> },
-    /// The graph or the pose it produced is unusable: the event may or may not have been taken.
-    /// Reported at error level; the caller must not wait on the object.
+    /// The graph or the pose it produced is unusable: the event may or may not have been taken,
+    /// and nothing it raised reaches the scripts. The reason names the graph; the caller reports
+    /// it and must not wait on the object.
     Failed(String),
 }
 
@@ -158,6 +159,16 @@ pub struct MarkerReached {
 pub struct AnimationLost {
     pub key: String,
     pub reason: String,
+    pub kind: LostKind,
+}
+
+/// What an [`AnimationLost`] lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LostKind {
+    /// The running state of the object's behavior graph.
+    Graph,
+    /// The clip the object played.
+    Clip,
 }
 
 /// What moves an object.
@@ -289,17 +300,20 @@ impl AnimatedObjectState {
 
     /// The object comes again over its running state, which starts over.
     fn placed_anew(&self) -> AnimationLost {
-        let reason = match &self.animator {
-            Animator::Graph { project, .. } => {
-                format!("it was placed anew, and its behavior graph {project} starts over")
-            }
-            Animator::Clips | Animator::GraphUnavailable { .. } => {
-                "it was placed anew and starts over".to_owned()
-            }
+        let (reason, kind) = match &self.animator {
+            Animator::Graph { project, .. } => (
+                format!("it was placed anew, and its behavior graph {project} starts over"),
+                LostKind::Graph,
+            ),
+            Animator::Clips | Animator::GraphUnavailable { .. } => (
+                "it was placed anew and starts over".to_owned(),
+                LostKind::Clip,
+            ),
         };
         AnimationLost {
             key: self.refr.clone(),
             reason,
+            kind,
         }
     }
 
@@ -313,6 +327,7 @@ impl AnimatedObjectState {
         let lost = AnimationLost {
             key: self.refr.clone(),
             reason: format!("its behavior graph {project} {reason}"),
+            kind: LostKind::Graph,
         };
         self.animator = Animator::GraphUnavailable {
             project,
@@ -370,13 +385,29 @@ impl AnimatedObjectState {
         if let Some((from, to)) = graph.state_move() {
             debug!("anim: graph {} state {from} -> {to}", self.refr);
         }
-        self.forward(&mut graph, markers);
+        self.forward(&mut graph, markers, result.is_ok(), "tick");
         let settled = graph.is_settled();
         self.restore_graph((project, graph));
         result.map(|()| settled)
     }
 
-    fn forward(&self, graph: &mut ObjectGraph, markers: &mut Vec<MarkerReached>) {
+    /// Hands the scripts what the graph raised in a `step` that `succeeded`. What a failed step
+    /// raised goes nowhere: the graph is given up, and the waits on it end through that.
+    fn forward(
+        &self,
+        graph: &mut ObjectGraph,
+        markers: &mut Vec<MarkerReached>,
+        succeeded: bool,
+        step: &str,
+    ) {
+        if !succeeded {
+            let dropped = graph.take_stream();
+            debug!(
+                "anim: {} drops what its failed {step} raised: {dropped:?}",
+                self.refr
+            );
+            return;
+        }
         markers.extend(graph.take_stream().into_iter().map(|name| {
             debug!("anim: graph {} raised '{name}'", self.refr);
             MarkerReached {
@@ -387,7 +418,8 @@ impl AnimatedObjectState {
     }
 
     /// Sends `name` to the object's graph and, when it took it, poses the model in the new
-    /// state's first pose. `None` when the object runs no graph.
+    /// state's first pose. What a request that fails raised never reaches the scripts. `None`
+    /// when the object runs no graph.
     fn send_graph_event(
         &mut self,
         name: &str,
@@ -422,9 +454,15 @@ impl AnimatedObjectState {
             }
             Err(_) => Ok(()),
         };
-        self.forward(&mut graph, markers);
+        let reply = posed.and(reply);
+        self.forward(
+            &mut graph,
+            markers,
+            reply.is_ok(),
+            &format!("event '{name}'"),
+        );
         self.restore_graph((project, graph));
-        Some(posed.and(reply))
+        Some(reply)
     }
 
     /// Starts the looping sequence of a non-activatable object; false when it has none.
@@ -809,6 +847,7 @@ impl AnimatedObjects {
                     self.drop_markers_of(entity);
                     if let Some(state) = self.states.remove(&entity) {
                         self.settled.retain(|settled| settled.key != state.refr);
+                        self.lost.retain(|lost| lost.key != state.refr);
                     }
                     self.active.remove(entity);
                     self.released.push(entity);
@@ -946,18 +985,16 @@ impl AnimatedObjects {
     /// does for an object that runs one. A graph never plays a clip by name instead: an event it
     /// does not take is [`GraphReply::Ignored`], reported with the object, graph, state and event.
     /// [`GraphReply::NoGraph`] for an object without a graph and for one that is not resident;
-    /// [`GraphReply::Failed`] for one whose allow-listed graph is unavailable.
+    /// [`GraphReply::Failed`] for one whose allow-listed graph is unavailable, and for one that
+    /// fails taking the event, which is given up.
     pub fn send_event(&mut self, entity: EntityId, name: &str) -> GraphReply {
         let Some(state) = self.states.get_mut(&entity) else {
             return GraphReply::NoGraph;
         };
         if let Animator::GraphUnavailable { project, reason } = &state.animator {
-            let failure = format!("its behavior graph {project} is unavailable: {reason}");
-            error!(
-                "anim: {} could not take the event '{name}': {failure}",
-                state.refr
-            );
-            return GraphReply::Failed(failure);
+            return GraphReply::Failed(format!(
+                "its behavior graph {project} is unavailable: {reason}"
+            ));
         }
         let Some(reply) = state.send_graph_event(name, &mut self.markers) else {
             return GraphReply::NoGraph;
@@ -969,15 +1006,12 @@ impl AnimatedObjects {
             }
             Ok(EventReply::Ignored(reason)) => GraphReply::Ignored(reason),
             Err(error) => {
-                error!(
-                    "anim: {} could not take the event '{name}': {error}",
-                    state.refr
-                );
-                self.lost.extend(
-                    state.give_up_graph(&format!("could not take the event '{name}': {error}")),
-                );
+                let failure = format!("could not take the event '{name}': {error}");
+                let lost = state.give_up_graph(&failure);
+                let reason = lost.as_ref().map_or(failure, |lost| lost.reason.clone());
+                self.lost.extend(lost);
                 self.active.remove(entity);
-                GraphReply::Failed(error.to_string())
+                GraphReply::Failed(reason)
             }
         }
     }
@@ -2343,6 +2377,12 @@ pub(crate) mod tests {
             (objects, log.drain())
         }
 
+        /// Makes the next pose of the graph of `key` fail: the model loses a joint the graph poses.
+        pub(crate) fn break_the_pose_of(objects: &mut AnimatedObjects, key: &str) {
+            let state = objects.states.get_mut(&refr_entity_id(key)).unwrap();
+            state.local_pose.pop();
+        }
+
         /// [`objects_with_a_failing_graph`] whose object is ticked, so that its next tick fails.
         pub(crate) fn objects_whose_graph_stops(key: &str) -> (tempfile::TempDir, AnimatedObjects) {
             let (root, mut objects) = objects_with_a_failing_graph(key);
@@ -2411,8 +2451,81 @@ pub(crate) mod tests {
                     reason: format!(
                         "it was placed anew, and its behavior graph {POD_PROJECT} starts over"
                     ),
+                    kind: LostKind::Graph,
                 }]
             );
+        }
+
+        #[test]
+        fn an_object_without_a_graph_placed_anew_loses_its_clip() {
+            let (_root, mut objects) = pod_objects(&[]);
+
+            objects.apply_events(vec![placed_pod(POD, None)]);
+
+            assert_eq!(
+                objects.take_lost(),
+                [AnimationLost {
+                    key: POD.to_owned(),
+                    reason: "it was placed anew and starts over".to_owned(),
+                    kind: LostKind::Clip,
+                }]
+            );
+        }
+
+        #[test]
+        fn a_removed_object_takes_the_loss_no_script_has_heard_of_with_it() {
+            let (_root, mut objects) = objects_with_a_failing_graph("narrow");
+            objects.apply_events(vec![placed_pod("other", Some(POD_PROJECT.to_owned()))]);
+            objects.send_event(refr_entity_id("narrow"), "Stage2");
+            objects.apply_events(vec![placed_pod("other", Some(POD_PROJECT.to_owned()))]);
+
+            objects.apply_events(vec![AnimatedObjectEvent::Removed(refr_entity_id("narrow"))]);
+
+            let kept: Vec<String> = objects
+                .take_lost()
+                .into_iter()
+                .map(|lost| lost.key)
+                .collect();
+            assert_eq!(kept, ["other"]);
+        }
+
+        #[test]
+        fn an_event_whose_pose_fails_hands_the_scripts_nothing_it_raised() {
+            let (_root, mut objects) = objects_with_a_failing_graph("narrow");
+
+            let reply = objects.send_event(refr_entity_id("narrow"), "Stage2");
+
+            assert!(
+                matches!(&reply, GraphReply::Failed(reason) if reason.starts_with(&format!(
+                    "its behavior graph {POD_PROJECT} could not take the event 'Stage2': its behavior graph posed "
+                ))),
+                "{reply:?}"
+            );
+            assert_eq!(objects.take_markers(), [], "SoundPlay.Open was raised");
+        }
+
+        #[test]
+        fn a_tick_whose_pose_fails_hands_the_scripts_nothing_it_raised() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+            objects.send_event(refr_entity_id(POD), "Stage2");
+            tick_for(&mut objects, 19);
+            objects.take_markers();
+            break_the_pose_of(&mut objects, POD);
+
+            objects.tick(0.5);
+
+            assert_eq!(objects.take_markers(), [], "TransitionComplete was crossed");
+            assert_eq!(objects.take_lost().len(), 1);
+        }
+
+        #[test]
+        fn an_object_whose_event_failed_is_no_longer_ticked() {
+            let (_root, mut objects) = objects_whose_graph_stops("narrow");
+
+            objects.send_event(refr_entity_id("narrow"), "Stage2");
+            objects.tick(0.1);
+
+            assert!(!objects.updated.contains(&refr_entity_id("narrow")));
         }
 
         #[test]

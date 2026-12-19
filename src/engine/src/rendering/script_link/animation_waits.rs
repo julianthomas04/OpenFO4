@@ -3,10 +3,17 @@
 //! cannot raise the event, is replaced or can no longer raise anything, or its reference leaves
 //! the world or is disabled. A clip that never passes the event also ends its wait; a behavior
 //! graph's wait lasts until the event comes or the graph stops.
+//!
+//! An end the behavior graph causes is logged as an error: it ignored or failed the request, or
+//! stopped, failed or was placed anew while the script waited. Every other end
+//! without the event is a warning, as the game's own scripts meet them: the reference unloads, is
+//! disabled or is cleared with every cell, another animation replaces the one waited on, or a clip
+//! cannot play, lacks the marker, ends without it or is placed anew.
 
 use super::LOG_TARGET;
 use crate::anim::clip_seconds;
 use crate::papyrus::{LatentToken, same_animation_event};
+use crate::rendering::animated_objects::{AnimationLost, LostKind};
 
 /// The seconds a wait outlasts the clip it started: a reversed or replaced clip never passes the
 /// marker, and then nothing else would end the wait.
@@ -25,6 +32,9 @@ pub(crate) enum WaitStart {
     NotPlayed(String),
     /// The reference's behavior graph ignored the request; what played before plays on.
     IgnoredByGraph,
+    /// The reference's behavior graph failed the request, for the reason: it is given up, and
+    /// nothing it raised counts.
+    GraphFailed(String),
 }
 
 impl WaitStart {
@@ -119,6 +129,9 @@ impl AnimationWaits {
             WaitStart::IgnoredByGraph => {
                 self.end(&wait, "its behavior graph ignored it", Severity::Error);
             }
+            WaitStart::GraphFailed(reason) => {
+                self.end(&wait, &reason, Severity::Error);
+            }
         }
     }
 
@@ -152,14 +165,18 @@ impl AnimationWaits {
         self.end_where(|wait| wait.key == key, reason, Severity::Expected);
     }
 
-    /// The animation playing on `key` can no longer raise any event, for the `reason`: whoever
-    /// waits on it resumes with false. A wait whose request is not answered yet gets its answer
-    /// from that request.
-    pub(super) fn lost(&mut self, key: &str, reason: &str) {
+    /// The animation playing on the object of `lost` can no longer raise any event: whoever waits
+    /// on it resumes with false, as an error when a behavior graph's state was lost. A wait whose
+    /// request is not answered yet gets its answer from that request.
+    pub(super) fn lost(&mut self, lost: &AnimationLost) {
+        let severity = match lost.kind {
+            LostKind::Graph => Severity::Error,
+            LostKind::Clip => Severity::Expected,
+        };
         self.end_where(
-            |wait| wait.key == key && wait.is_started(),
-            reason,
-            Severity::Error,
+            |wait| wait.key == lost.key && wait.is_started(),
+            &lost.reason,
+            severity,
         );
     }
 

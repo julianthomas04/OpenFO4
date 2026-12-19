@@ -6392,8 +6392,8 @@ mod animation_wait {
     use crate::rendering::animated_objects::AnimatedObjects;
     use crate::rendering::animated_objects::GraphReply;
     use crate::rendering::animated_objects::tests::graphs::{
-        objects_whose_graph_stops, objects_with_a_failing_graph, placed_pod, pod_objects_for,
-        pods_without_their_unit,
+        break_the_pose_of, objects_whose_graph_stops, objects_with_a_failing_graph, placed_pod,
+        pod_objects_for, pods_without_their_unit,
     };
     use crate::rendering::script_link::animation_play::{AwaitedEvent, hand_over, play_for_script};
     use crate::sim::refr_entity_id;
@@ -6900,28 +6900,27 @@ mod animation_wait {
         let errors = log.lines_at(tracing::Level::ERROR);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(
-            errors[0].contains("W could not take the event 'Stage2'"),
+            errors[0].starts_with(&format!(
+                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") by Waiter.OnActivate on W ends without the event: its behavior graph {POD_PROJECT} could not take the event 'Stage2': its behavior graph posed "
+            )),
             "{errors:?}"
-        );
-        assert!(
-            log.lines_at(tracing::Level::WARN)
-                .iter()
-                .any(|line| line.contains(
-                    "by Waiter.OnActivate on W ends without the event: its behavior graph failed"
-                )),
-            "{:?}",
-            log.lines()
         );
     }
 
-    /// Collects what the link logs at error level while `body` runs.
-    fn errors_while<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
+    /// What `body` gave, and what was logged while it ran.
+    pub(super) fn log_while<T>(body: impl FnOnce() -> T) -> (T, LinkLog) {
         let log = LinkLog::default();
         let subscriber = tracing_subscriber::layer::SubscriberExt::with(
             tracing_subscriber::registry(),
             log.clone(),
         );
         let result = tracing::subscriber::with_default(subscriber, body);
+        (result, log)
+    }
+
+    /// What `body` gave, and what was logged at error level while it ran.
+    fn errors_while<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
+        let (result, log) = log_while(body);
         (result, log.lines_at(tracing::Level::ERROR))
     }
 
@@ -7015,17 +7014,6 @@ mod animation_wait {
         assert_eq!(pump(&mut objects, &mut link, 0.1, 25), [message("True")]);
     }
 
-    /// What the link logs at error level while `body` runs, and what `body` gave.
-    fn with_errors<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
-        let log = LinkLog::default();
-        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
-            tracing_subscriber::registry(),
-            log.clone(),
-        );
-        let result = tracing::subscriber::with_default(subscriber, body);
-        (result, log.lines_at(tracing::Level::ERROR))
-    }
-
     fn detach(link: &mut Linked, key: &str) {
         link.vm
             .as_mut()
@@ -7039,7 +7027,7 @@ mod animation_wait {
         link.animation_wait_started(token, playing(5.3));
 
         detach(&mut link, WAITER);
-        let (resumed, errors) = with_errors(|| {
+        let (resumed, errors) = errors_while(|| {
             let first = run(&mut link);
             link.animation_event(WAITER, "TransitionComplete".to_owned());
             (first, run(&mut link))
@@ -7059,7 +7047,7 @@ mod animation_wait {
         link.animation_wait_started(token, WaitStart::NotPlayed("no clip".to_owned()));
 
         detach(&mut link, WAITER);
-        let (resumed, errors) = with_errors(|| run(&mut link));
+        let (resumed, errors) = errors_while(|| run(&mut link));
 
         assert_eq!(resumed, []);
         assert_eq!(errors, Vec::<String>::new());
@@ -7078,7 +7066,7 @@ mod animation_wait {
         }]);
         link.animation_wait_started(orphan, WaitStart::NotPlayed("no clip".to_owned()));
 
-        let (_, errors) = with_errors(|| run(&mut link));
+        let (_, errors) = errors_while(|| run(&mut link));
 
         assert_eq!(
             errors,
@@ -7178,10 +7166,69 @@ mod animation_wait {
     }
 
     #[test]
-    fn a_graph_wait_on_an_object_whose_graph_is_unavailable_ends_with_false() {
+    fn a_graph_wait_on_an_object_whose_graph_is_unavailable_ends_with_false_and_one_error() {
         let (mut link, _, token) = waiting();
         let (mut objects, _) = pods_without_their_unit(&[WAITER]);
 
+        let ((), errors) = errors_while(|| {
+            play_for_script(
+                &mut objects,
+                &mut link,
+                WAITER,
+                "Stage2",
+                Some(await_marker(token)),
+            );
+        });
+
+        assert_eq!(run(&mut link), [message("False")]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with(&format!(
+                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") by Waiter.OnActivate on W ends without the event: its behavior graph {POD_PROJECT} is unavailable: the graph cannot be loaded: "
+            )),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn an_event_for_an_object_whose_graph_is_unavailable_is_one_error_also_without_a_wait() {
+        let (mut link, _, _) = waiting();
+        let (mut objects, _) = pods_without_their_unit(&[WAITER]);
+
+        let ((), errors) =
+            errors_while(|| play_for_script(&mut objects, &mut link, WAITER, "Stage2", None));
+
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with(&format!(
+                "PlayAnimation(\"Stage2\") on W: its behavior graph {POD_PROJECT} is unavailable: the graph cannot be loaded: "
+            )),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_request_that_fails_ends_an_earlier_wait_for_an_event_it_raised_with_false() {
+        let (mut link, _, token) = waiting_for("Stage2", "SoundPlay.Open");
+        let (_root, mut objects) = objects_with_a_failing_graph(WAITER);
+        link.animation_wait_started(token, WaitStart::Playing { clip_length: None });
+
+        let ((), errors) =
+            errors_while(|| play_for_script(&mut objects, &mut link, WAITER, "Stage2", None));
+
+        assert_eq!(run(&mut link), [message("False")], "the graph raised it");
+        assert!(
+            errors.iter().any(|line| line.starts_with(&format!(
+                "PlayAnimationAndWait(\"Stage2\", \"SoundPlay.Open\") by Waiter.OnActivate on W ends without the event: its behavior graph {POD_PROJECT} could not take the event 'Stage2': "
+            ))),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn an_event_a_graph_raises_in_a_tick_whose_pose_fails_ends_the_wait_with_false_not_true() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
         play_for_script(
             &mut objects,
             &mut link,
@@ -7189,8 +7236,71 @@ mod animation_wait {
             "Stage2",
             Some(await_marker(token)),
         );
+        assert_eq!(pump(&mut objects, &mut link, 0.1, 19), []);
+        break_the_pose_of(&mut objects, WAITER);
 
-        assert_eq!(run(&mut link), [message("False")]);
+        let (resumed, errors) = errors_while(|| pump(&mut objects, &mut link, 0.5, 1));
+
+        assert_eq!(resumed, [message("False")], "the tick crossed the key");
+        assert!(
+            errors.iter().any(|line| line.starts_with(&format!(
+                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") by Waiter.OnActivate on W ends without the event: its behavior graph {POD_PROJECT} stopped: "
+            ))),
+            "{errors:?}"
+        );
+        assert!(matches!(
+            objects.send_event(refr_entity_id(WAITER), "Stage1"),
+            GraphReply::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn a_clip_wait_whose_object_is_placed_anew_ends_with_false_and_a_warning() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[]);
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2Transition",
+            Some(await_marker(token)),
+        );
+
+        let (resumed, log) = log_while(|| {
+            objects.apply_events(vec![placed_pod(WAITER, None)]);
+            pump(&mut objects, &mut link, 0.1, 1)
+        });
+
+        assert_eq!(resumed, [message("False")]);
+        assert_eq!(log.lines_at(tracing::Level::ERROR), Vec::<String>::new());
+        assert!(
+            log.lines_at(tracing::Level::WARN).contains(
+                &"PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") by Waiter.OnActivate on W ends without the event: it was placed anew and starts over".to_owned()
+            ),
+            "{:?}",
+            log.lines()
+        );
+    }
+
+    #[test]
+    fn a_wait_whose_reference_unloads_ends_with_false_and_a_warning() {
+        let (mut link, cell, token) = waiting();
+        link.animation_wait_started(token, playing(5.3));
+
+        let (resumed, log) = log_while(|| {
+            link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
+            run(&mut link)
+        });
+
+        assert_eq!(resumed, [message("False")]);
+        assert_eq!(log.lines_at(tracing::Level::ERROR), Vec::<String>::new());
+        assert!(
+            log.lines_at(tracing::Level::WARN)
+                .iter()
+                .any(|line| line.contains("by Waiter.OnActivate on W ends without the event")),
+            "{:?}",
+            log.lines()
+        );
     }
 
     #[test]
