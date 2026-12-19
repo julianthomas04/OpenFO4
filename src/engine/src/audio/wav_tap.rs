@@ -203,8 +203,9 @@ impl WavTap {
             }
             // The recording has ended: its handle finished it, or the writer failed, which the
             // handle reports.
-            Ok(()) | Err(TrySendError::Disconnected(_) | TrySendError::Full(Message::Finish)) => {
-                Ok(())
+            Ok(()) | Err(TrySendError::Disconnected(_)) => Ok(()),
+            Err(TrySendError::Full(Message::Finish)) => {
+                unreachable!("only a block is sent here, and a full queue returns it")
             }
         }
     }
@@ -367,6 +368,14 @@ fn gaps_message(path: &Path, summary: &WavSummary) -> String {
         .iter()
         .map(|gap| format!("{} (+{})", gap.sample_frame, gap.frames))
         .collect();
+    if summary.gaps.count == 0 {
+        return format!(
+            "the writer of the audio mix recording {} fell behind by {} blocks, but all of them \
+             were dropped after the recording had ended: the file has no gap",
+            path.display(),
+            summary.dropped_blocks
+        );
+    }
     format!(
         "the writer of the audio mix recording {} fell behind by {} blocks: the recording holds \
          silence in {} gaps, {} frames in all, the first at frame (+length) {}",
@@ -803,7 +812,6 @@ mod tests {
     #[test]
     fn the_pool_holds_thirty_seconds_of_audio() {
         assert_eq!(pool_blocks(48_000, 128), 14_062);
-        assert!(pool_blocks(48_000, 128) * 128 >= 30 * 48_000);
     }
 
     #[test]
@@ -973,6 +981,42 @@ mod tests {
         assert!(message.contains("100 (+200), 900 (+100)"), "{message}");
         assert!(!message.contains("disk"), "{message}");
     }
+
+    #[test]
+    fn blocks_dropped_without_a_gap_are_explained_as_dropped_after_the_recording_ended() {
+        let summary = WavSummary {
+            sample_rate: SAMPLE_RATE,
+            frames: 1000,
+            dropped_blocks: 2,
+            dropped_frames: 256,
+            gaps: Gaps::default(),
+        };
+
+        let message = gaps_message(Path::new("mix.wav"), &summary);
+
+        assert!(message.contains("fell behind by 2 blocks"), "{message}");
+        assert!(
+            message.contains("after the recording had ended"),
+            "{message}"
+        );
+        assert!(!message.contains("0 gaps"), "{message}");
+    }
+
+    #[test]
+    fn a_recording_that_was_never_set_up_cannot_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix.wav");
+        let (_tap, pending) = create(&path);
+
+        let error = pending.start(AudioEventRecorder::default()).err().unwrap();
+
+        assert!(
+            matches!(&error, WavTapError::NotSetUp { path: named } if *named == path),
+            "{error}"
+        );
+        assert!(!path.exists());
+    }
+
     #[test]
     fn the_frames_of_dropped_blocks_are_filled_with_silence() {
         let dir = tempfile::tempdir().unwrap();

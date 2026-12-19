@@ -110,6 +110,25 @@ mod tests {
     }
 
     #[test]
+    fn a_gap_is_one_line_with_its_position_and_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let mut sink = JsonlSink::create(&path).unwrap();
+
+        sink.record_gap(&AudioGap {
+            sample_frame: 62880,
+            frames: 1200,
+        })
+        .unwrap();
+
+        let lines = read_lines(&path);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["record"], "audio.gap");
+        assert_eq!(lines[0]["sample_frame"], 62880);
+        assert_eq!(lines[0]["frames"], 1200);
+    }
+
+    #[test]
     fn an_event_survives_the_round_trip_and_unused_fields_are_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.jsonl");
