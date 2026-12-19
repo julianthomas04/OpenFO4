@@ -205,6 +205,31 @@ fn a_furniture_asked_for_while_the_pipboy_is_up_starts_once_the_pipboy_is_down()
 }
 
 #[test]
+fn furniture_waits_for_the_pipboy_lowering_clip_after_the_slot_is_replaced() {
+    let mut actor = furniture_actor();
+    actor.idle(1.5, &[ActorCommand::PipboyOpen]);
+    actor.idle(DT, &[ActorCommand::PipboyClose, enter()]);
+    let mut saw_replaced_slot = false;
+    let mut lowered = false;
+    for _ in 0..300 {
+        let events = actor.idle(DT, &[]);
+        if !actor.animator.pipboy_holds_slot() && !lowered {
+            saw_replaced_slot = true;
+            assert_eq!(phase(&actor), FurniturePhase::Starting);
+        }
+        if events.contains(&ActorEvent::PipboyLowered) {
+            lowered = true;
+        }
+        if phase(&actor) == FurniturePhase::Playing {
+            assert!(lowered);
+            break;
+        }
+    }
+    assert!(saw_replaced_slot && lowered);
+    assert_eq!(phase(&actor), FurniturePhase::Playing);
+}
+
+#[test]
 fn a_furniture_without_a_subgraph_fails_and_the_actor_keeps_its_graphs() {
     let mut actor = actor_with(&[Role::Mt, Role::Weapon], WeaponDraws::Gun).unwrap();
     actor.idle(3.0, &[equip()]);

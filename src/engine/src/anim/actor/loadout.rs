@@ -445,6 +445,7 @@ impl Loadout {
     fn can_enter_furniture(&self) -> bool {
         self.phase == Phase::Steady
             && self.slot != Slot::Pipboy
+            && self.lowering_left.is_none()
             && !(self.pipboy_wanted && self.pipboy_available)
     }
 
