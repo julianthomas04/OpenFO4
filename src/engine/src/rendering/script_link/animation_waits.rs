@@ -1,7 +1,8 @@
 //! The scripts that wait in `PlayAnimationAndWait` for an event of the animation they asked for,
 //! and how each wait ends: with the event (true), or with false when the animation cannot play,
-//! cannot raise the event, is replaced, or its reference leaves the world. A clip that never
-//! passes the event also ends its wait; a behavior graph's wait lasts until the event comes.
+//! cannot raise the event, is replaced or can no longer raise anything, or its reference leaves
+//! the world or is disabled. A clip that never passes the event also ends its wait; a behavior
+//! graph's wait lasts until the event comes or the graph stops.
 
 use super::LOG_TARGET;
 use crate::anim::clip_seconds;
@@ -18,8 +19,6 @@ pub(crate) enum WaitStart {
     /// once its `clip_length` (and a slack) has passed; a behavior graph's wait (`None`) waits
     /// until the event comes.
     Playing { clip_length: Option<f32> },
-    /// The animation plays and replaced what played; its event came as it started.
-    EventCame,
     /// The animation plays and replaced what played, but cannot raise the event, for the reason.
     PlayingWithoutEvent(String),
     /// Nothing played, for the reason; what played before plays on.
@@ -29,12 +28,19 @@ pub(crate) enum WaitStart {
 }
 
 impl WaitStart {
-    fn replaces(&self) -> bool {
-        matches!(
-            self,
-            Self::Playing { .. } | Self::EventCame | Self::PlayingWithoutEvent(_)
-        )
+    /// Whether the animation asked for replaced what played on the reference.
+    pub(super) fn replaces(&self) -> bool {
+        matches!(self, Self::Playing { .. } | Self::PlayingWithoutEvent(_))
     }
+}
+
+/// How loudly an ending without the event is logged.
+#[derive(Clone, Copy)]
+enum Severity {
+    /// The animation went as the engine plays it, without the event.
+    Expected,
+    /// The script asked for what the object cannot do, or the object broke.
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,21 +113,11 @@ impl AnimationWaits {
                 };
                 self.waiting.push(wait);
             }
-            WaitStart::EventCame => self.resume_with_the_event(&wait),
             WaitStart::PlayingWithoutEvent(reason) | WaitStart::NotPlayed(reason) => {
-                self.end(&wait, &reason);
+                self.end(&wait, &reason, Severity::Expected);
             }
             WaitStart::IgnoredByGraph => {
-                tracing::error!(
-                    target: LOG_TARGET,
-                    "PlayAnimationAndWait({:?}, {:?}) by {} on {}: its behavior graph ignored the event {:?}, the script resumes with false",
-                    wait.clip,
-                    wait.event,
-                    wait.caller,
-                    wait.key,
-                    wait.clip
-                );
-                self.completed.push((wait.token, false));
+                self.end(&wait, "its behavior graph ignored it", Severity::Error);
             }
         }
     }
@@ -133,6 +129,7 @@ impl AnimationWaits {
         self.end_where(
             |wait| wait.key == key && wait.is_started(),
             "another animation replaced it",
+            Severity::Expected,
         );
     }
 
@@ -152,7 +149,18 @@ impl AnimationWaits {
 
     /// `key` left the world, or was disabled: whoever waits on it resumes with false.
     pub(super) fn release(&mut self, key: &str, reason: &str) {
-        self.end_where(|wait| wait.key == key, reason);
+        self.end_where(|wait| wait.key == key, reason, Severity::Expected);
+    }
+
+    /// The animation playing on `key` can no longer raise any event, for the `reason`: whoever
+    /// waits on it resumes with false. A wait whose request is not answered yet gets its answer
+    /// from that request.
+    pub(super) fn lost(&mut self, key: &str, reason: &str) {
+        self.end_where(
+            |wait| wait.key == key && wait.is_started(),
+            reason,
+            Severity::Error,
+        );
     }
 
     /// A frame of `dt` seconds passes: a clip's wait whose clip should have passed the marker long
@@ -177,6 +185,7 @@ impl AnimationWaits {
                 matches!(wait.progress, Progress::Started { remaining: Some(remaining) } if remaining <= 0.0)
             },
             "the clip ended without passing the marker",
+            Severity::Expected,
         );
     }
 
@@ -184,13 +193,13 @@ impl AnimationWaits {
         std::mem::take(&mut self.completed)
     }
 
-    fn end_where(&mut self, ends: impl Fn(&Wait) -> bool, reason: &str) {
+    fn end_where(&mut self, ends: impl Fn(&Wait) -> bool, reason: &str, severity: Severity) {
         let (ended, waiting): (Vec<Wait>, Vec<Wait>) = std::mem::take(&mut self.waiting)
             .into_iter()
             .partition(ends);
         self.waiting = waiting;
         for wait in ended {
-            self.end(&wait, reason);
+            self.end(&wait, reason, severity);
         }
     }
 
@@ -206,15 +215,15 @@ impl AnimationWaits {
         self.completed.push((wait.token, true));
     }
 
-    fn end(&mut self, wait: &Wait, reason: &str) {
-        tracing::warn!(
-            target: LOG_TARGET,
+    fn end(&mut self, wait: &Wait, reason: &str, severity: Severity) {
+        let line = format!(
             "PlayAnimationAndWait({:?}, {:?}) by {} on {} ends without the event: {reason}",
-            wait.clip,
-            wait.event,
-            wait.caller,
-            wait.key
+            wait.clip, wait.event, wait.caller, wait.key
         );
+        match severity {
+            Severity::Expected => tracing::warn!(target: LOG_TARGET, "{line}"),
+            Severity::Error => tracing::error!(target: LOG_TARGET, "{line}"),
+        }
         self.completed.push((wait.token, false));
     }
 }

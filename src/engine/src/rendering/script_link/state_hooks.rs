@@ -52,8 +52,9 @@ impl State {
             self.scripts
                 .door_settled(&settled.key, settled.state, settled.cause);
         }
-        self.scripts
-            .follow_frame(&mut self.sim, self.animated_objects.take_markers());
+        let markers = self.animated_objects.take_markers();
+        let lost = self.animated_objects.take_lost();
+        self.scripts.follow_frame(&mut self.sim, markers, lost);
         let actions = self.scripts.tick(vm, world_dt, started, &mut self.sim);
         for action in actions {
             self.apply_engine_action(action);

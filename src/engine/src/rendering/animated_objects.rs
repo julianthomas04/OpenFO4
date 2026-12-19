@@ -152,12 +152,23 @@ pub struct MarkerReached {
     pub name: String,
 }
 
+/// An object whose animation can no longer raise what scripts wait for on it: its graph stopped
+/// or failed, or it was placed anew over its running state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnimationLost {
+    pub key: String,
+    pub reason: String,
+}
+
 /// What moves an object.
 enum Animator {
     /// Its clips: by activation, by name, or its looping sequence.
     Clips,
-    /// The behavior graph of an object on the allow-list.
-    Graph(Box<ObjectGraph>),
+    /// The behavior graph `project` of an object on the allow-list.
+    Graph {
+        project: String,
+        graph: Box<ObjectGraph>,
+    },
     /// The allow-listed graph `project`, which cannot run for the `reason`: nothing moves the
     /// object.
     GraphUnavailable { project: String, reason: String },
@@ -240,7 +251,10 @@ impl AnimatedObjectState {
                     graph.state_path(),
                     dropped.len()
                 );
-                self.animator = Animator::Graph(Box::new(graph));
+                self.animator = Animator::Graph {
+                    project: project.to_owned(),
+                    graph: Box::new(graph),
+                };
                 true
             }
             Err(reason) => {
@@ -257,11 +271,11 @@ impl AnimatedObjectState {
         }
     }
 
-    /// The running graph, taken out so that the state can be changed beside it; hand it back with
-    /// [`Self::restore_graph`].
-    fn take_graph(&mut self) -> Option<Box<ObjectGraph>> {
+    /// The running graph and its project, taken out so that the state can be changed beside it;
+    /// hand them back with [`Self::restore_graph`].
+    fn take_graph(&mut self) -> Option<(String, Box<ObjectGraph>)> {
         match std::mem::replace(&mut self.animator, Animator::Clips) {
-            Animator::Graph(graph) => Some(graph),
+            Animator::Graph { project, graph } => Some((project, graph)),
             other => {
                 self.animator = other;
                 None
@@ -269,15 +283,49 @@ impl AnimatedObjectState {
         }
     }
 
-    fn restore_graph(&mut self, graph: Box<ObjectGraph>) {
-        self.animator = Animator::Graph(graph);
+    fn restore_graph(&mut self, (project, graph): (String, Box<ObjectGraph>)) {
+        self.animator = Animator::Graph { project, graph };
+    }
+
+    /// The object comes again over its running state, which starts over.
+    fn placed_anew(&self) -> AnimationLost {
+        let reason = match &self.animator {
+            Animator::Graph { project, .. } => {
+                format!("it was placed anew, and its behavior graph {project} starts over")
+            }
+            Animator::Clips | Animator::GraphUnavailable { .. } => {
+                "it was placed anew and starts over".to_owned()
+            }
+        };
+        AnimationLost {
+            key: self.refr.clone(),
+            reason,
+        }
+    }
+
+    /// The running graph cannot go on for the `reason`: the object becomes one whose graph is
+    /// unavailable, and the scripts waiting on it are owed an end. `None` when it runs no graph.
+    fn give_up_graph(&mut self, reason: &str) -> Option<AnimationLost> {
+        let Animator::Graph { project, .. } = &self.animator else {
+            return None;
+        };
+        let project = project.clone();
+        let lost = AnimationLost {
+            key: self.refr.clone(),
+            reason: format!("its behavior graph {project} {reason}"),
+        };
+        self.animator = Animator::GraphUnavailable {
+            project,
+            reason: reason.to_owned(),
+        };
+        Some(lost)
     }
 
     /// Refuses a clip on an object whose graph owns its animation, or whose graph cannot run.
     fn refuse_unless_clips(&self) -> Result<(), ActivationError> {
         match &self.animator {
             Animator::Clips => Ok(()),
-            Animator::Graph(_) => Err(ActivationError::OwnedByGraph(self.refr.clone())),
+            Animator::Graph { .. } => Err(ActivationError::OwnedByGraph(self.refr.clone())),
             Animator::GraphUnavailable { project, reason } => {
                 Err(ActivationError::GraphUnavailable {
                     reference: self.refr.clone(),
@@ -312,7 +360,7 @@ impl AnimatedObjectState {
         dt: f32,
         markers: &mut Vec<MarkerReached>,
     ) -> Result<bool, TickError> {
-        let Some(mut graph) = self.take_graph() else {
+        let Some((project, mut graph)) = self.take_graph() else {
             return Ok(true);
         };
         let result = graph
@@ -324,7 +372,7 @@ impl AnimatedObjectState {
         }
         self.forward(&mut graph, markers);
         let settled = graph.is_settled();
-        self.restore_graph(graph);
+        self.restore_graph((project, graph));
         result.map(|()| settled)
     }
 
@@ -345,7 +393,7 @@ impl AnimatedObjectState {
         name: &str,
         markers: &mut Vec<MarkerReached>,
     ) -> Option<Result<EventReply, TickError>> {
-        let mut graph = self.take_graph()?;
+        let (project, mut graph) = self.take_graph()?;
         let reply = graph.send_event(name).map_err(TickError::from);
         let posed = match reply {
             Ok(EventReply::Accepted { time_left }) => {
@@ -375,7 +423,7 @@ impl AnimatedObjectState {
             Err(_) => Ok(()),
         };
         self.forward(&mut graph, markers);
-        self.restore_graph(graph);
+        self.restore_graph((project, graph));
         Some(posed.and(reply))
     }
 
@@ -537,7 +585,7 @@ impl AnimatedObjectState {
     ) -> Result<bool, TickError> {
         match self.animator {
             Animator::Clips => {}
-            Animator::Graph(_) => return self.advance_graph(dt, reached_markers),
+            Animator::Graph { .. } => return self.advance_graph(dt, reached_markers),
             Animator::GraphUnavailable { .. } => return Ok(true),
         }
         let (Some(player), Some(cursors)) = (&mut self.player, &mut self.cursors) else {
@@ -677,6 +725,9 @@ pub struct AnimatedObjects {
     /// Markers the playing clips passed and the graph events and text keys the objects' graphs
     /// produced since the last `take_markers`, in the order they fired.
     markers: Vec<MarkerReached>,
+    /// Objects whose animation can no longer raise what scripts wait for, since the last
+    /// `take_lost`.
+    lost: Vec<AnimationLost>,
     /// Entities whose remembered kinematic poses the sim must forget.
     released: Vec<EntityId>,
     released_all: bool,
@@ -706,6 +757,7 @@ impl AnimatedObjects {
             finished: Vec::new(),
             settled: Vec::new(),
             markers: Vec::new(),
+            lost: Vec::new(),
             released: Vec::new(),
             released_all: false,
             graphs,
@@ -721,6 +773,11 @@ impl AnimatedObjects {
                     self.active.remove(entity);
                     self.released.push(entity);
                     self.drop_markers_of(entity);
+                    self.lost.extend(
+                        self.states
+                            .get(&entity)
+                            .map(AnimatedObjectState::placed_anew),
+                    );
                     let graph = refr.graph_project.clone().map(|project| {
                         let graph = self.graphs.engage(
                             &project,
@@ -760,6 +817,7 @@ impl AnimatedObjects {
                     self.states.clear();
                     self.settled.clear();
                     self.markers.clear();
+                    self.lost.clear();
                     self.active = ActiveSet::new();
                     self.released.clear();
                     self.released_all = true;
@@ -915,6 +973,10 @@ impl AnimatedObjects {
                     "anim: {} could not take the event '{name}': {error}",
                     state.refr
                 );
+                self.lost.extend(
+                    state.give_up_graph(&format!("could not take the event '{name}': {error}")),
+                );
+                self.active.remove(entity);
                 GraphReply::Failed(error.to_string())
             }
         }
@@ -956,6 +1018,8 @@ impl AnimatedObjects {
                 }
                 Err(error) => {
                     error!("anim: {} stopped: {error}", state.refr);
+                    self.lost
+                        .extend(state.give_up_graph(&format!("stopped: {error}")));
                     state.player = None;
                     state.cursors = None;
                     state.door_state = state.target;
@@ -982,15 +1046,10 @@ impl AnimatedObjects {
         std::mem::take(&mut self.markers)
     }
 
-    /// How many markers wait for [`Self::take_markers`]; with [`Self::markers_after`], what a
-    /// call in between raised.
-    pub fn pending_markers(&self) -> usize {
-        self.markers.len()
-    }
-
-    /// The markers raised since [`Self::pending_markers`] answered `count`, not yet taken.
-    pub fn markers_after(&self, count: usize) -> &[MarkerReached] {
-        self.markers.get(count..).unwrap_or_default()
+    /// The objects whose animation can no longer raise what scripts wait for, since the last
+    /// call.
+    pub fn take_lost(&mut self) -> Vec<AnimationLost> {
+        std::mem::take(&mut self.lost)
     }
 
     /// This frame's world poses for the kinematic bodies; valid until the next tick.
@@ -2260,7 +2319,10 @@ pub(crate) mod tests {
                 .engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), key)
                 .unwrap();
             graph.tick(0.0).unwrap();
-            objects.states.get_mut(&entity).unwrap().animator = Animator::Graph(Box::new(graph));
+            objects.states.get_mut(&entity).unwrap().animator = Animator::Graph {
+                project: POD_PROJECT.to_owned(),
+                graph: Box::new(graph),
+            };
             (root, objects)
         }
 
@@ -2279,6 +2341,100 @@ pub(crate) mod tests {
             );
             drop(guard);
             (objects, log.drain())
+        }
+
+        /// [`objects_with_a_failing_graph`] whose object is ticked, so that its next tick fails.
+        pub(crate) fn objects_whose_graph_stops(key: &str) -> (tempfile::TempDir, AnimatedObjects) {
+            let (root, mut objects) = objects_with_a_failing_graph(key);
+            objects.active.insert(refr_entity_id(key));
+            (root, objects)
+        }
+
+        #[test]
+        fn a_graph_whose_tick_fails_is_lost_unavailable_and_no_longer_ticked() {
+            let (_root, mut objects) = objects_whose_graph_stops("narrow");
+            let entity = refr_entity_id("narrow");
+
+            objects.tick(0.1);
+
+            let lost = objects.take_lost();
+            assert_eq!(lost.len(), 1, "{lost:?}");
+            assert_eq!(lost[0].key, "narrow");
+            assert!(
+                lost[0]
+                    .reason
+                    .starts_with(&format!("its behavior graph {POD_PROJECT} stopped: ")),
+                "{lost:?}"
+            );
+            assert!(matches!(
+                objects.play_named(entity, "Open"),
+                Err(ActivationError::GraphUnavailable { .. })
+            ));
+            objects.tick(0.1);
+            assert!(!objects.has_updates());
+            assert_eq!(objects.take_lost(), []);
+        }
+
+        #[test]
+        fn a_graph_that_fails_to_take_an_event_is_lost_and_unavailable() {
+            let (_root, mut objects) = objects_with_a_failing_graph("narrow");
+            let entity = refr_entity_id("narrow");
+
+            objects.send_event(entity, "Stage2");
+
+            let lost = objects.take_lost();
+            assert_eq!(lost.len(), 1, "{lost:?}");
+            assert!(
+                lost[0].reason.starts_with(&format!(
+                    "its behavior graph {POD_PROJECT} could not take the event 'Stage2': "
+                )),
+                "{lost:?}"
+            );
+            assert!(matches!(
+                objects.send_event(entity, "Stage2"),
+                GraphReply::Failed(reason) if reason.contains("is unavailable")
+            ));
+            assert_eq!(objects.take_lost(), [], "lost once");
+        }
+
+        #[test]
+        fn an_object_placed_anew_over_its_state_is_lost_and_a_first_placement_is_not() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+            assert_eq!(objects.take_lost(), [], "the first placement");
+
+            objects.apply_events(vec![placed_pod(POD, Some(POD_PROJECT.to_owned()))]);
+
+            assert_eq!(
+                objects.take_lost(),
+                [AnimationLost {
+                    key: POD.to_owned(),
+                    reason: format!(
+                        "it was placed anew, and its behavior graph {POD_PROJECT} starts over"
+                    ),
+                }]
+            );
+        }
+
+        #[test]
+        fn a_cleared_world_forgets_the_objects_lost_before() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+            objects.apply_events(vec![placed_pod(POD, Some(POD_PROJECT.to_owned()))]);
+
+            objects.apply_events(vec![AnimatedObjectEvent::Cleared]);
+
+            assert_eq!(objects.take_lost(), []);
+        }
+
+        #[test]
+        fn a_clip_name_the_model_lacks_is_refused_as_owned_by_the_graph() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+
+            let refusal = objects.play_named(refr_entity_id(POD), "NoSuchClip");
+
+            assert!(
+                matches!(refusal, Err(ActivationError::OwnedByGraph(_))),
+                "{refusal:?}"
+            );
         }
 
         #[test]

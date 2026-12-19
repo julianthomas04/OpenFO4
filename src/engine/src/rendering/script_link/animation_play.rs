@@ -3,7 +3,7 @@
 //! that name. Each way tells the waiting script how it went.
 
 use super::{LOG_TARGET, ScriptLink, WaitStart};
-use crate::papyrus::{LatentToken, same_animation_event};
+use crate::papyrus::LatentToken;
 use crate::rendering::animated_objects::{AnimatedObjects, GraphReply, PlayedClip};
 use crate::sim::refr_entity_id;
 
@@ -19,7 +19,8 @@ pub(crate) struct AwaitedEvent<'a> {
 /// A graph that took the event replaces whatever played, so the scripts waiting on the object end
 /// with false; the waiting script then waits until its event comes, also when the graph raised it
 /// while taking the event. A graph that ignored the event, or failed, changed nothing, and the
-/// waiting script ends with false at once.
+/// waiting script ends with false at once. What the request raised reaches the scripts before the
+/// next request is made, so that it ends no wait asked for later.
 pub(crate) fn play_for_script(
     objects: &mut AnimatedObjects,
     scripts: &mut ScriptLink,
@@ -27,7 +28,23 @@ pub(crate) fn play_for_script(
     name: &str,
     wait: Option<AwaitedEvent<'_>>,
 ) {
-    let raised_before = objects.pending_markers();
+    request(objects, scripts, reference, name, wait);
+    hand_over(objects, scripts);
+}
+
+/// Hands the scripts the markers the objects raised and the objects whose animation can no
+/// longer raise what a script waits for, since the last call.
+pub(crate) fn hand_over(objects: &mut AnimatedObjects, scripts: &mut ScriptLink) {
+    scripts.hear_object_animation(objects.take_markers(), objects.take_lost());
+}
+
+fn request(
+    objects: &mut AnimatedObjects,
+    scripts: &mut ScriptLink,
+    reference: &str,
+    name: &str,
+    wait: Option<AwaitedEvent<'_>>,
+) {
     let start = match objects.send_event(refr_entity_id(reference), name) {
         GraphReply::NoGraph => return play_clip(objects, scripts, reference, name, wait),
         GraphReply::Accepted { time_left } => {
@@ -35,26 +52,17 @@ pub(crate) fn play_for_script(
                 target: LOG_TARGET,
                 "PlayAnimation({name:?}) on {reference}: its behavior graph took the event, {time_left:?} s of clip left"
             );
-            let Some(awaited) = &wait else {
-                scripts.animation_replaced(reference);
-                return;
-            };
-            let came = objects.markers_after(raised_before).iter().any(|marker| {
-                marker.key == reference && same_animation_event(&marker.name, awaited.event)
-            });
-            if came {
-                WaitStart::EventCame
-            } else {
-                WaitStart::Playing { clip_length: None }
-            }
+            WaitStart::Playing { clip_length: None }
         }
         GraphReply::Ignored(_) => WaitStart::IgnoredByGraph,
         GraphReply::Failed(reason) => {
             WaitStart::NotPlayed(format!("its behavior graph failed: {reason}"))
         }
     };
-    if let Some(awaited) = wait {
-        scripts.animation_wait_started(awaited.token, start);
+    match wait {
+        Some(awaited) => scripts.animation_wait_started(awaited.token, start),
+        None if start.replaces() => scripts.animation_replaced(reference),
+        None => {}
     }
 }
 

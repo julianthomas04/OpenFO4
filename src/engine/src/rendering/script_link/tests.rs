@@ -5648,6 +5648,7 @@ mod alias_activation {
         link.link.follow_frame(
             &mut link.sim,
             vec![marker("0A0000:Fallout4.esm"), marker(POD)],
+            Vec::new(),
         );
 
         assert_eq!(run(&mut link), [message("alias heard marker")]);
@@ -5712,14 +5713,16 @@ mod alias_activation {
             [],
             "nothing is delivered before the frame's drain"
         );
-        link.link.follow_frame(&mut link.sim, Vec::new());
+        link.link
+            .follow_frame(&mut link.sim, Vec::new(), Vec::new());
 
         assert_eq!(
             run(&mut link),
             vec![message("heard the player step"); steps],
             "FootRight and the sound are not registered for"
         );
-        link.link.follow_frame(&mut link.sim, Vec::new());
+        link.link
+            .follow_frame(&mut link.sim, Vec::new(), Vec::new());
         assert_eq!(run(&mut link), [], "a name is delivered once");
     }
 
@@ -6336,10 +6339,13 @@ mod animation_wait {
     use crate::anim::object_graph::test_support::POD_PROJECT;
     use crate::papyrus::LatentToken;
     use crate::rendering::animated_objects::AnimatedObjects;
+    use crate::rendering::animated_objects::GraphReply;
     use crate::rendering::animated_objects::tests::graphs::{
-        objects_with_a_failing_graph, pod_objects_for, pods_without_their_unit,
+        objects_whose_graph_stops, objects_with_a_failing_graph, placed_pod, pod_objects_for,
+        pods_without_their_unit,
     };
-    use crate::rendering::script_link::animation_play::{AwaitedEvent, play_for_script};
+    use crate::rendering::script_link::animation_play::{AwaitedEvent, hand_over, play_for_script};
+    use crate::sim::refr_entity_id;
 
     const WAITER: &str = "W";
 
@@ -6517,9 +6523,7 @@ mod animation_wait {
         (0..count)
             .flat_map(|_| {
                 objects.tick(dt);
-                for marker in objects.take_markers() {
-                    link.animation_event(&marker.key, marker.name);
-                }
+                hand_over(objects, link);
                 link.tick_with_budget(dt, &mut InstructionBudget::new(100_000))
             })
             .collect()
@@ -6720,7 +6724,7 @@ mod animation_wait {
         assert_eq!(
             errors,
             [
-                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") by SecondWaiter.OnActivate on W: its behavior graph ignored the event \"Stage2\", the script resumes with false"
+                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") by SecondWaiter.OnActivate on W ends without the event: its behavior graph ignored it"
             ],
         );
     }
@@ -6856,6 +6860,198 @@ mod animation_wait {
                 )),
             "{:?}",
             log.lines()
+        );
+    }
+
+    /// Collects what the link logs at error level while `body` runs.
+    fn errors_while<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+        let result = tracing::subscriber::with_default(subscriber, body);
+        (result, log.lines_at(tracing::Level::ERROR))
+    }
+
+    #[test]
+    fn a_graph_that_stops_while_the_script_waits_ends_the_wait_with_false_and_an_error() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = objects_whose_graph_stops(WAITER);
+        link.animation_wait_started(token, WaitStart::Playing { clip_length: None });
+
+        let (resumed, errors) = errors_while(|| pump(&mut objects, &mut link, 0.1, 1));
+
+        assert_eq!(resumed, [message("False")]);
+        assert!(
+            errors.iter().any(|line| line.starts_with(
+                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") by Waiter.OnActivate on W ends without the event: its behavior graph genericbehaviors/stagescycle/stagescycle.hkx stopped: "
+            )),
+            "{errors:?}"
+        );
+        assert!(
+            matches!(objects.send_event(refr_entity_id(WAITER), "Stage2"), GraphReply::Failed(reason) if reason.contains("is unavailable")),
+            "the graph is unavailable from then on"
+        );
+    }
+
+    #[test]
+    fn a_reference_placed_anew_over_its_running_graph_ends_the_wait_with_false_and_an_error() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2",
+            Some(await_marker(token)),
+        );
+
+        let (resumed, errors) = errors_while(|| {
+            objects.apply_events(vec![placed_pod(WAITER, Some(POD_PROJECT.to_owned()))]);
+            pump(&mut objects, &mut link, 0.1, 30)
+        });
+
+        assert_eq!(
+            resumed,
+            [message("False")],
+            "the new graph starts in stage1State"
+        );
+        assert_eq!(
+            errors,
+            [
+                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") by Waiter.OnActivate on W ends without the event: it was placed anew, and its behavior graph genericbehaviors/stagescycle/stagescycle.hkx starts over"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_graph_that_took_an_event_but_cannot_pose_it_ends_the_earlier_wait_with_false_and_an_error()
+    {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = objects_with_a_failing_graph(WAITER);
+        link.animation_wait_started(token, WaitStart::Playing { clip_length: None });
+
+        let ((), errors) =
+            errors_while(|| play_for_script(&mut objects, &mut link, WAITER, "Stage2", None));
+
+        assert_eq!(run(&mut link), [message("False")]);
+        assert!(
+            errors.iter().any(|line| line.starts_with(
+                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") by Waiter.OnActivate on W ends without the event: its behavior graph genericbehaviors/stagescycle/stagescycle.hkx could not take the event 'Stage2': "
+            )),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_wait_whose_request_is_unanswered_when_its_object_is_placed_anew_is_decided_by_its_request()
+    {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        objects.apply_events(vec![placed_pod(WAITER, Some(POD_PROJECT.to_owned()))]);
+        hand_over(&mut objects, &mut link);
+        assert_eq!(run(&mut link), [], "nothing played for it yet");
+
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2",
+            Some(await_marker(token)),
+        );
+
+        assert_eq!(pump(&mut objects, &mut link, 0.1, 25), [message("True")]);
+    }
+
+    #[test]
+    fn the_script_resumes_with_false_when_every_cell_is_cleared_while_it_waits() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, playing(5.3));
+
+        link.apply_cell_events(vec![ScriptCellEvent::Cleared]);
+
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn a_clip_without_the_awaited_marker_ends_an_earlier_wait_on_the_same_object() {
+        let (mut link, _, first) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[]);
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2Transition",
+            Some(await_marker(first)),
+        );
+        link.activate(WAITER, Some(&player_form().identity));
+        let second = token_of(run(&mut link));
+
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2",
+            Some(await_marker(second)),
+        );
+
+        assert_eq!(run(&mut link), [message("False"), message("False")]);
+        assert_eq!(pump(&mut objects, &mut link, 0.1, 30), []);
+    }
+
+    #[test]
+    fn an_event_another_object_raises_does_not_end_the_wait() {
+        const OTHER: &str = "OTHER";
+        let (mut link, _, token) = waiting_for("Stage1", "Entered");
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        objects.apply_events(vec![placed_pod(OTHER, Some(POD_PROJECT.to_owned()))]);
+        play_for_script(&mut objects, &mut link, WAITER, "Stage2", None);
+        assert_eq!(pump(&mut objects, &mut link, 0.1, 25), []);
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage1",
+            Some(AwaitedEvent {
+                token,
+                event: "Entered",
+            }),
+        );
+
+        play_for_script(&mut objects, &mut link, OTHER, "Stage2", None);
+
+        assert_eq!(
+            pump(&mut objects, &mut link, 0.1, 25),
+            [],
+            "the other pod raised Entered"
+        );
+    }
+
+    /// `Stage2` raises `SoundPlay.Open` as the graph takes it; `TransitionComplete` then moves on
+    /// at once and raises `Entered`. The earlier request's event is not the waiting one's.
+    #[test]
+    fn an_event_an_earlier_request_of_the_frame_raised_does_not_end_a_later_wait() {
+        let (mut link, _, token) = waiting_for("TransitionComplete", "SoundPlay.Open");
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+
+        play_for_script(&mut objects, &mut link, WAITER, "Stage2", None);
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "TransitionComplete",
+            Some(AwaitedEvent {
+                token,
+                event: "SoundPlay.Open",
+            }),
+        );
+
+        assert_eq!(pump(&mut objects, &mut link, 0.1, 1), []);
+        assert_eq!(
+            pump(&mut objects, &mut link, 0.1, 30),
+            [],
+            "the wait stays open"
         );
     }
 
@@ -7087,7 +7283,8 @@ fn the_frame_replaces_the_furniture_the_scripts_know_with_the_one_the_sim_report
     let mut link = link_with(base_types());
     link.set_player_furniture(Some(furniture(SEAT, FurniturePhase::Seated)));
 
-    link.link.follow_frame(&mut link.sim, Vec::new());
+    link.link
+        .follow_frame(&mut link.sim, Vec::new(), Vec::new());
 
     assert_eq!(
         link.world.sit_state(&player_form().identity),

@@ -45,7 +45,7 @@ use crate::papyrus::{
     ScriptEffect, ScriptSource, ScriptVm, TimeBudget, Value, VmStats,
 };
 use crate::random::RandomSource;
-use crate::rendering::animated_objects::{DoorState, MarkerReached};
+use crate::rendering::animated_objects::{AnimationLost, DoorState, MarkerReached};
 use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerOccupancy};
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead, ScriptCellEvent,
@@ -719,15 +719,19 @@ impl ScriptLink {
         });
     }
 
-    /// What the frame's simulation and clips tell the scripts before they run: the furniture the
-    /// player is in, the markers the clips of references passed, and the names the player's own
-    /// animation raised since the last frame, which reach the scripts registered for them on the
-    /// player through the same path as any other marker.
-    pub(crate) fn follow_frame(&mut self, sim: &mut SimWorld, markers: Vec<MarkerReached>) {
+    /// What the frame's simulation and animated objects tell the scripts before they run: the
+    /// furniture the player is in, what the animations of references raised or can no longer
+    /// raise ([`Self::hear_object_animation`]), and the names the player's own animation raised
+    /// since the last frame, which reach the scripts registered for them on the player through
+    /// the same path as any other marker.
+    pub(crate) fn follow_frame(
+        &mut self,
+        sim: &mut SimWorld,
+        markers: Vec<MarkerReached>,
+        lost: Vec<AnimationLost>,
+    ) {
         self.set_player_furniture(sim.player_furniture());
-        for marker in markers {
-            self.animation_event(&marker.key, marker.name);
-        }
+        self.hear_object_animation(markers, lost);
         for name in sim.drain_player_raised_names() {
             self.animation_event(PLAYER_REF, name);
         }
@@ -842,6 +846,26 @@ impl ScriptLink {
         self.animation_waits.replaced(key);
     }
 
+    /// The animation of `key` can no longer raise what scripts wait for, for the `reason`: the
+    /// scripts waiting on it end with false, logged as an error.
+    pub(crate) fn animation_lost(&mut self, key: &str, reason: &str) {
+        self.animation_waits.lost(key, reason);
+    }
+
+    /// What the animations of references raised since the last call (`markers`), and which can
+    /// no longer raise what scripts wait for (`lost`).
+    pub(crate) fn hear_object_animation(
+        &mut self,
+        markers: Vec<MarkerReached>,
+        lost: Vec<AnimationLost>,
+    ) {
+        for marker in markers {
+            self.animation_event(&marker.key, marker.name);
+        }
+        for lost in lost {
+            self.animation_lost(&lost.key, &lost.reason);
+        }
+    }
     /// The engine answered the request of a `PlayAnimationAndWait`; see [`WaitStart`].
     pub(crate) fn animation_wait_started(&mut self, token: LatentToken, start: WaitStart) {
         self.animation_waits.started(token, start);
