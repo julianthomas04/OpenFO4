@@ -7985,8 +7985,10 @@ mod sound_wait {
 
     use super::*;
 
+    use crate::rendering::script_link::SoundSeam;
+    use crate::rendering::script_link::sound_fixture::{self, SOUND};
+
     const WAITER: &str = "W";
-    const SOUND: &str = "snd";
     const STOPPER: &str = "S";
 
     /// Its activation stops the first instance the user starts.
@@ -8158,5 +8160,61 @@ mod sound_wait {
         link.sounds_cut();
 
         assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    /// A frame of `dt` game seconds with the sounds going to `sounds`.
+    fn tick_with(
+        link: &mut Linked,
+        sounds: &mut dyn crate::papyrus::SoundHost,
+        dt: f32,
+    ) -> Vec<EngineAction> {
+        link.link.tick_with_budget(
+            link.vm.as_mut(),
+            dt,
+            &mut InstructionBudget::new(100_000),
+            &mut link.sim,
+            sounds,
+        )
+    }
+
+    #[test]
+    fn a_stop_of_a_sound_timed_without_an_audio_device_ends_the_wait_with_false() {
+        let mut link = user("PlayAndWait", Host::Loops);
+        let (_root, mut timing) = sound_fixture::timing(true);
+        let lookup = |_: &str| None;
+        let mut seam = SoundSeam::<kira::backend::mock::MockBackend>::new(
+            None,
+            Some(&mut timing),
+            &lookup,
+            "player",
+            glam::Vec3::ZERO,
+        );
+        link.activate(WAITER, Some(&player_form().identity));
+        assert_eq!(tick_with(&mut link, &mut seam, 0.0), []);
+        assert_eq!(tick_with(&mut link, &mut seam, 1.0), []);
+
+        link.activate(STOPPER, Some(&player_form().identity));
+
+        assert_eq!(tick_with(&mut link, &mut seam, 0.0), []);
+        assert_eq!(tick_with(&mut link, &mut seam, 0.0), [message("False")]);
+    }
+
+    #[test]
+    fn a_sound_timed_without_an_audio_device_ends_the_wait_with_true_after_its_length() {
+        let mut link = user("PlayAndWait", Host::PlaysForASecond);
+        let (_root, mut timing) = sound_fixture::timing(false);
+        let lookup = |_: &str| None;
+        let mut seam = SoundSeam::<kira::backend::mock::MockBackend>::new(
+            None,
+            Some(&mut timing),
+            &lookup,
+            "player",
+            glam::Vec3::ZERO,
+        );
+        link.activate(WAITER, Some(&player_form().identity));
+
+        assert_eq!(tick_with(&mut link, &mut seam, 0.0), []);
+        assert_eq!(tick_with(&mut link, &mut seam, 0.25), []);
+        assert_eq!(tick_with(&mut link, &mut seam, 0.25), [message("True")]);
     }
 }

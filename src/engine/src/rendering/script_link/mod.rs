@@ -1510,4 +1510,6 @@ pub(crate) fn player_form() -> HostForm {
 }
 
 #[cfg(test)]
+mod sound_fixture;
+#[cfg(test)]
 mod tests;

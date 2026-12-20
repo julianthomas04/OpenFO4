@@ -169,9 +169,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::assets::db::animation_sounds::AnimationSoundCatalog;
     use crate::assets::db::sound_file_loops::SoundFileLoops;
-    use crate::audio::test_support::footsteps::{STONE_FILE, all_files, catalog as sound_tables};
+    use crate::audio::test_support::footsteps::{STONE_FILE, all_files};
     use crate::audio::test_support::{
         HALF_SECOND_SAMPLES, MockAudio, SAMPLE_RATE, SEED, SharedBuffer, mock_manager_settings,
         sine_flac, write_audio_file,
@@ -179,8 +178,8 @@ mod tests {
     use crate::audio::{AudioFrame, MenuMusicSettings};
     use crate::game_flow::Phase;
     use crate::papyrus::HostIdentity;
+    use crate::rendering::script_link::sound_fixture::{SOUND, catalog};
 
-    const SOUND: &str = "stone_sound";
     const PLAYER: &str = "player";
     const LOUD_LEVER: &str = "lever";
     const LISTENER: Vec3 = Vec3::new(100.0, 200.0, 300.0);
@@ -189,19 +188,6 @@ mod tests {
         HostIdentity {
             host_id: None,
             key: key.to_owned(),
-        }
-    }
-
-    fn catalog(looping: bool) -> AnimationSoundCatalog {
-        let mut sounds = sound_tables().sounds;
-        let descriptor = sounds.descriptors.get_mut(SOUND).unwrap();
-        descriptor.editor_id = Some("StoneStep".to_owned());
-        if looping {
-            descriptor.looping_flags = 0x0800;
-        }
-        AnimationSoundCatalog {
-            by_editor_id: [("stonestep".to_owned(), SOUND.to_owned())].into(),
-            sounds,
         }
     }
 
