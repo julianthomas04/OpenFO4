@@ -305,6 +305,35 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_layer_decides_which_marker_boxes_of_a_cell_become_colliders() {
+        const NAV_CUT: i64 = 49;
+        const SOLID: i64 = 1;
+        let db = database_with(&format!(
+            "INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale) VALUES
+              ('CUT', 'C', '000021:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1),
+              ('WALL', 'C', '000021:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1),
+              ('BARE', 'C', '000021:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1);
+            INSERT INTO placed_primitives VALUES
+              ('CUT', 1, 20, 40, 60, 0, 0, 0, 0, {NAV_CUT}),
+              ('WALL', 1, 20, 40, 60, 0, 0, 0, 0, {SOLID}),
+              ('BARE', 1, 20, 40, 60, 0, 0, 0, 0, NULL);"
+        ));
+        let placed = db.get_placed_objects("C").unwrap();
+        let primitives = read_marker_primitives(&db, placed.iter());
+
+        let colliders = MarkerColliders {
+            primitives: &primitives,
+            layers: &dropping_layer(NAV_CUT),
+        }
+        .colliders(placed.iter(), &HashMap::new());
+
+        let mut built: Vec<&str> = colliders.iter().map(|c| c.ref_key.as_str()).collect();
+        built.sort_unstable();
+        assert_eq!(built, ["BARE", "WALL"]);
+    }
+
+    #[test]
     fn a_cell_without_collision_markers_reads_nothing() {
         let db = database_with(&format!("{READ_MARKERS}DROP TABLE placed_primitives;"));
         let placed: Vec<_> = db
