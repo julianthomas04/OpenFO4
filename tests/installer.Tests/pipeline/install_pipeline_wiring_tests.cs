@@ -100,7 +100,7 @@ namespace InstallerTests.Pipeline
             When(AssetGroup.Video, nameof(IPipelineStages.ConvertVideo));
             When(AssetGroup.Meshes, nameof(IPipelineStages.ConvertMeshes));
             When(AssetGroup.Collision, nameof(IPipelineStages.QueueUnobservedCollisionCandidates), nameof(IPipelineStages.ExtractCollision));
-            When(AssetGroup.Animations, nameof(IPipelineStages.ConvertAnimations));
+            When(AssetGroup.Animations, nameof(IPipelineStages.ConvertAnimations), nameof(IPipelineStages.IndexBehaviorGraphModels));
             When(AssetGroup.TexturesDatabase, nameof(IPipelineStages.OpenAndIndexTextureArchives), nameof(IPipelineStages.CopyGameData), nameof(IPipelineStages.ExtractTextures),
                 nameof(IPipelineStages.ExtractColourLuts), nameof(IPipelineStages.BakePalettes), nameof(IPipelineStages.LoadDatabase), nameof(IPipelineStages.ScanLodWater),
                 nameof(IPipelineStages.FinalizeDatabase));
@@ -217,6 +217,54 @@ namespace InstallerTests.Pipeline
             await Finishes(Pipeline(plan, stages));
 
             Assert.True(scriptsDoneAtTheBake);
+        }
+
+        [Fact]
+        public async Task TheModelIndexWaitsForTheMeshExtractionToEndWhileTheAnimationUnitsDoNot()
+        {
+            var plan = InstalledExcept("animations");
+            var stages = new RecordingStages(Locations);
+            bool extractionEnded = false, indexedAfterExtraction = false;
+            stages.MeshExtractionTail = () =>
+            {
+                Assert.True(SpinWait.SpinUntil(() => stages.Calls.Contains(nameof(IPipelineStages.ConvertAnimations)), TimeSpan.FromSeconds(30)));
+                SpinWait.SpinUntil(() => stages.Calls.Contains(nameof(IPipelineStages.IndexBehaviorGraphModels)), TimeSpan.FromMilliseconds(300));
+                Volatile.Write(ref extractionEnded, true);
+            };
+            stages.OnCall(nameof(IPipelineStages.IndexBehaviorGraphModels), () => indexedAfterExtraction = Volatile.Read(ref extractionEnded));
+
+            await Finishes(Pipeline(plan, stages));
+
+            Assert.True(indexedAfterExtraction);
+        }
+
+        [Fact]
+        public async Task TheAnimationsGroupIsRecordedOnlyOnceTheModelIndexIsWritten()
+        {
+            var plan = InstalledExcept("animations");
+            var stages = new RecordingStages(Locations);
+            bool recordedWhileIndexing = true;
+            stages.OnCall(nameof(IPipelineStages.IndexBehaviorGraphModels), () => recordedWhileIndexing = Recorded().Contains(AssetGroup.Animations));
+
+            await Finishes(Pipeline(plan, stages));
+
+            Assert.False(recordedWhileIndexing);
+            Assert.Contains(AssetGroup.Animations, Recorded());
+        }
+
+        [Fact]
+        public async Task AFailedModelIndexFailsTheRunAndLeavesTheAnimationsGroupOutOfTheMarker()
+        {
+            var plan = InstalledExcept("animations");
+            var stages = new RecordingStages(Locations);
+            var failure = new DirectoryNotFoundException("the staged meshes are gone");
+            stages.OnCall(nameof(IPipelineStages.IndexBehaviorGraphModels), () => throw failure);
+
+            var thrown = await Assert.ThrowsAsync<DirectoryNotFoundException>(() => Finishes(Pipeline(plan, stages)));
+
+            Assert.Same(failure, thrown);
+            Assert.DoesNotContain(AssetGroup.Animations, Recorded());
+            Assert.Contains(AssetGroup.Shaders, Recorded());
         }
 
         [Fact]

@@ -1,22 +1,86 @@
-//! The scripts that wait in `PlayAnimationAndWait` for a marker of the clip they started, and
-//! how each wait ends: with the marker (true), or with false when the clip cannot play, lacks
-//! the marker, never passes it, or its reference leaves the world.
+//! The scripts that wait in `PlayAnimationAndWait` for an event of the animation they asked for,
+//! and how each wait ends: with the event (true), or with false when the animation cannot play,
+//! cannot raise the event, is replaced or can no longer raise anything, or its reference leaves
+//! the world or is disabled. A clip that never passes the event also ends its wait; a behavior
+//! graph's wait lasts until the event comes or the graph stops.
+//!
+//! An end the behavior graph causes is logged as an error: it ignored or failed the request, cannot
+//! raise the event, or stopped, failed or was placed anew while the script waited. Every other end
+//! without the event is a warning, as the game's own scripts meet them: the reference unloads, is
+//! disabled or is cleared with every cell, another animation replaces the one waited on, or a clip
+//! cannot play, lacks the marker, ends without it or is placed anew.
 
 use super::LOG_TARGET;
 use crate::anim::clip_seconds;
 use crate::papyrus::{LatentToken, same_animation_event};
+use crate::rendering::animated_objects::{AnimationLost, LostKind};
 
 /// The seconds a wait outlasts the clip it started: a reversed or replaced clip never passes the
 /// marker, and then nothing else would end the wait.
 const SLACK_SECONDS: f32 = 1.0;
+
+/// How the engine answered the request of a wait.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum WaitStart {
+    /// The animation plays and replaced what played on the reference. A clip's wait gives up
+    /// once its `clip_length` (and a slack) has passed; a behavior graph's wait (`None`) waits
+    /// until the event comes.
+    Playing { clip_length: Option<f32> },
+    /// The animation plays and replaced what played, but cannot raise the event, for the reason.
+    PlayingWithoutEvent(String),
+    /// Nothing played, for the reason; what played before plays on.
+    NotPlayed(String),
+    /// The reference's behavior graph ignored the request; what played before plays on.
+    IgnoredByGraph,
+    /// The reference's behavior graph failed the request, for the reason: it is given up, and
+    /// nothing it raised counts.
+    GraphFailed(String),
+    /// The reference's behavior graph took the request but can never raise the event, for the
+    /// reason.
+    GraphCannotRaise(String),
+}
+
+impl WaitStart {
+    /// Whether the animation asked for replaced what played on the reference.
+    pub(super) fn replaces(&self) -> bool {
+        matches!(
+            self,
+            Self::Playing { .. } | Self::PlayingWithoutEvent(_) | Self::GraphCannotRaise(_)
+        )
+    }
+}
+
+/// How loudly an ending without the event is logged.
+#[derive(Clone, Copy)]
+enum Severity {
+    /// The animation went as the engine plays it, without the event.
+    Expected,
+    /// The script asked for what the object cannot do, or the object broke.
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Progress {
+    /// The engine has not answered the request yet.
+    Requested,
+    /// The animation plays; game seconds left until the wait gives up, `None` for never.
+    Started { remaining: Option<f32> },
+}
 
 struct Wait {
     token: LatentToken,
     key: String,
     clip: String,
     event: String,
-    /// Game seconds left until the wait gives up; `None` until the engine started the clip.
-    remaining: Option<f32>,
+    /// The waiting script function, `Script.Function`.
+    caller: String,
+    progress: Progress,
+}
+
+impl Wait {
+    fn is_started(&self) -> bool {
+        matches!(self.progress, Progress::Started { .. })
+    }
 }
 
 #[derive(Default)]
@@ -26,75 +90,105 @@ pub(super) struct AnimationWaits {
 }
 
 impl AnimationWaits {
-    /// A script asks for `clip` on the reference `key` and waits for its `event`. The clip replaces
-    /// whatever played on the reference, so the scripts that waited on that end with false.
-    pub(super) fn begin(&mut self, token: LatentToken, key: &str, clip: &str, event: &str) {
-        self.replaced(key);
+    /// The script function `caller` asks for `clip` (a clip name, or the event of the object's
+    /// behavior graph) on the reference `key` and waits for its `event`. Nothing ends the wait
+    /// but an unload or a disable until the engine answers the request ([`Self::started`]).
+    pub(super) fn begin(
+        &mut self,
+        token: LatentToken,
+        key: &str,
+        clip: &str,
+        event: &str,
+        caller: &str,
+    ) {
         self.waiting.push(Wait {
             token,
             key: key.to_owned(),
             clip: clip.to_owned(),
             event: event.to_owned(),
-            remaining: None,
+            caller: caller.to_owned(),
+            progress: Progress::Requested,
         });
     }
 
-    /// The engine tried to start the clip of the wait `token`: it plays for `Ok` seconds, or
-    /// could not play for the reason in `Err`.
-    pub(super) fn started(&mut self, token: LatentToken, outcome: Result<f32, String>) {
+    /// The engine answered the request of the wait `token`. An animation that plays replaces
+    /// what played on the reference: the waits started on it before end with false.
+    pub(super) fn started(&mut self, token: LatentToken, start: WaitStart) {
         let Some(index) = self.waiting.iter().position(|wait| wait.token == token) else {
             tracing::warn!(target: LOG_TARGET, "no script waits for the animation wait {token:?}");
             return;
         };
-        match outcome {
-            Ok(seconds) => self.waiting[index].remaining = Some(seconds + SLACK_SECONDS),
-            Err(reason) => self.end(index, &reason),
+        let mut wait = self.waiting.remove(index);
+        if start.replaces() {
+            self.replaced(&wait.key);
+        }
+        match start {
+            WaitStart::Playing { clip_length } => {
+                wait.progress = Progress::Started {
+                    remaining: clip_length.map(|seconds| seconds + SLACK_SECONDS),
+                };
+                self.waiting.push(wait);
+            }
+            WaitStart::PlayingWithoutEvent(reason) | WaitStart::NotPlayed(reason) => {
+                self.end(&wait, &reason, Severity::Expected);
+            }
+            WaitStart::IgnoredByGraph => {
+                self.end(&wait, "its behavior graph ignored it", Severity::Error);
+            }
+            WaitStart::GraphFailed(reason) | WaitStart::GraphCannotRaise(reason) => {
+                self.end(&wait, &reason, Severity::Error);
+            }
         }
     }
 
-    /// Another clip took the place of the one playing on `key`: whoever waited on that one resumes
-    /// with false.
+    /// Another animation took the place of the one playing on `key`: whoever waited on that one
+    /// resumes with false. A wait whose request the engine has not answered yet is not waiting on
+    /// anything that plays, and goes on.
     pub(super) fn replaced(&mut self, key: &str) {
-        while let Some(index) = self.waiting.iter().position(|wait| wait.key == key) {
-            self.end(index, "another clip replaced it");
-        }
+        self.end_where(
+            |wait| wait.key == key && wait.is_started(),
+            "another animation replaced it",
+            Severity::Expected,
+        );
     }
 
-    /// An engine action replaced the current clip, not a queued action later in this frame.
-    pub(super) fn replaced_started(&mut self, key: &str) {
-        while let Some(index) = self
-            .waiting
-            .iter()
-            .position(|wait| wait.key == key && wait.remaining.is_some())
-        {
-            self.end(index, "another clip replaced it");
-        }
-    }
-
-    /// The clip of `key` passed the marker `name`: the scripts waiting for it resume with true.
+    /// The animation of `key` passed the marker or raised the event `name`: the scripts waiting
+    /// for it resume with true.
     pub(super) fn marker(&mut self, key: &str, name: &str) {
         let (reached, waiting): (Vec<Wait>, Vec<Wait>) = std::mem::take(&mut self.waiting)
             .into_iter()
             .partition(|wait| {
-                wait.remaining.is_some()
-                    && wait.key == key
-                    && same_animation_event(&wait.event, name)
+                wait.is_started() && wait.key == key && same_animation_event(&wait.event, name)
             });
         self.waiting = waiting;
-        self.completed
-            .extend(reached.into_iter().map(|wait| (wait.token, true)));
+        for wait in reached {
+            self.resume_with_the_event(&wait);
+        }
     }
 
     /// `key` left the world, or was disabled: whoever waits on it resumes with false.
     pub(super) fn release(&mut self, key: &str, reason: &str) {
-        while let Some(index) = self.waiting.iter().position(|wait| wait.key == key) {
-            self.end(index, reason);
-        }
+        self.end_where(|wait| wait.key == key, reason, Severity::Expected);
     }
 
-    /// A frame of `dt` seconds passes: a wait whose clip should have passed the marker long ago
-    /// resumes with false. The wait counts what the clip moves in that frame, which is not more
-    /// than the clip player moves it in one.
+    /// The animation playing on the object of `lost` can no longer raise any event: whoever waits
+    /// on it resumes with false, as an error when a behavior graph's state was lost. A wait whose
+    /// request is not answered yet gets its answer from that request.
+    pub(super) fn lost(&mut self, lost: &AnimationLost) {
+        let severity = match lost.kind {
+            LostKind::Graph => Severity::Error,
+            LostKind::Clip => Severity::Expected,
+        };
+        self.end_where(
+            |wait| wait.key == lost.key && wait.is_started(),
+            &lost.reason,
+            severity,
+        );
+    }
+
+    /// A frame of `dt` seconds passes: a clip's wait whose clip should have passed the marker long
+    /// ago resumes with false. The wait counts what the clip moves in that frame, which is not
+    /// more than the clip player moves it in one.
     pub(super) fn advance(&mut self, dt: f32) {
         let seconds = if dt.is_finite() {
             clip_seconds(dt)
@@ -102,32 +196,79 @@ impl AnimationWaits {
             0.0
         };
         for wait in &mut self.waiting {
-            if let Some(remaining) = &mut wait.remaining {
+            if let Progress::Started {
+                remaining: Some(remaining),
+            } = &mut wait.progress
+            {
                 *remaining -= seconds;
             }
         }
-        while let Some(index) = self
-            .waiting
-            .iter()
-            .position(|wait| wait.remaining.is_some_and(|remaining| remaining <= 0.0))
-        {
-            self.end(index, "the clip ended without passing the marker");
+        self.end_where(
+            |wait| {
+                matches!(wait.progress, Progress::Started { remaining: Some(remaining) } if remaining <= 0.0)
+            },
+            "the clip ended without passing the marker",
+            Severity::Expected,
+        );
+    }
+
+    /// The script stack waiting on `token` ended without its answer: the wait goes, also when it
+    /// has ended and only its resumption is pending, so that nothing completes a stack that is gone.
+    pub(super) fn abandon(&mut self, token: LatentToken) {
+        if let Some(index) = self.waiting.iter().position(|wait| wait.token == token) {
+            let wait = self.waiting.remove(index);
+            tracing::info!(
+                target: LOG_TARGET,
+                "PlayAnimationAndWait({:?}, {:?}) by {} on {}: the waiting script stack ended, the wait goes",
+                wait.clip,
+                wait.event,
+                wait.caller,
+                wait.key
+            );
         }
+        self.completed.retain(|(completed, _)| *completed != token);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_waiting(&self, token: LatentToken) -> bool {
+        self.waiting.iter().any(|wait| wait.token == token)
     }
 
     pub(super) fn take_completed(&mut self) -> Vec<(LatentToken, bool)> {
         std::mem::take(&mut self.completed)
     }
 
-    fn end(&mut self, index: usize, reason: &str) {
-        let wait = self.waiting.remove(index);
-        tracing::warn!(
+    fn end_where(&mut self, ends: impl Fn(&Wait) -> bool, reason: &str, severity: Severity) {
+        let (ended, waiting): (Vec<Wait>, Vec<Wait>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(ends);
+        self.waiting = waiting;
+        for wait in ended {
+            self.end(&wait, reason, severity);
+        }
+    }
+
+    fn resume_with_the_event(&mut self, wait: &Wait) {
+        tracing::info!(
             target: LOG_TARGET,
-            "PlayAnimationAndWait({:?}, {:?}) on {} ends without the event: {reason}",
+            "PlayAnimationAndWait({:?}, {:?}) by {} on {}: the event came, the script resumes with true",
             wait.clip,
             wait.event,
+            wait.caller,
             wait.key
         );
+        self.completed.push((wait.token, true));
+    }
+
+    fn end(&mut self, wait: &Wait, reason: &str, severity: Severity) {
+        let line = format!(
+            "PlayAnimationAndWait({:?}, {:?}) by {} on {} ends without the event: {reason}",
+            wait.clip, wait.event, wait.caller, wait.key
+        );
+        match severity {
+            Severity::Expected => tracing::warn!(target: LOG_TARGET, "{line}"),
+            Severity::Error => tracing::error!(target: LOG_TARGET, "{line}"),
+        }
         self.completed.push((wait.token, false));
     }
 }

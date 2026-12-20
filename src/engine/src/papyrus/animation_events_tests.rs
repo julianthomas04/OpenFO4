@@ -308,11 +308,15 @@ fn waiting_effect(harness: &mut Harness) -> LatentToken {
         .into_iter()
         .find_map(|effect| match effect {
             ScriptEffect::PlayAnimationAndWait {
-                name, event, token, ..
+                name,
+                event,
+                token,
+                caller,
+                ..
             } => {
                 assert_eq!(
-                    (name.as_str(), event.as_str()),
-                    ("Stage2", "TransitionComplete")
+                    (name.as_str(), event.as_str(), caller.as_str()),
+                    ("Stage2", "TransitionComplete", "Waiter.OnInit")
                 );
                 Some(token)
             }

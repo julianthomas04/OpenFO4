@@ -769,3 +769,104 @@ fn a_draw_that_rounding_leaves_past_every_weight_starts_the_last_weighted_state(
     );
     assert_eq!(tick(&mut instance, 0.0).path(), ["Active", "C"]);
 }
+
+fn left_on(instance: &BehaviorInstance, name: &str) -> bool {
+    instance.in_state_left_on(event(instance, name))
+}
+
+#[test]
+fn a_state_is_left_on_an_event_its_own_transition_or_a_wildcard_takes() {
+    let mut states = TwoStates::new();
+    let own = states.graph.event("Own");
+    let wildcard = states.graph.event("Wildcard");
+    states.graph.event("Unlisted");
+    let file = states.file(
+        vec![transition(own, 1)],
+        vec![],
+        vec![transition(wildcard, 1)],
+    );
+    let mut instance = instance(&file, &mut clips());
+    tick(&mut instance, 0.1);
+
+    assert!(left_on(&instance, "Own"));
+    assert!(left_on(&instance, "Wildcard"));
+    assert!(!left_on(&instance, "Unlisted"));
+}
+
+#[test]
+fn a_wildcard_into_the_state_already_current_does_not_count_as_leaving_it() {
+    let mut states = TwoStates::new();
+    let to_idle = states.graph.event("ToIdle");
+    let to_walk = states.graph.event("ToWalk");
+    let file = states.file(
+        vec![],
+        vec![],
+        vec![transition(to_idle, 0), transition(to_walk, 1)],
+    );
+    let mut instance = instance(&file, &mut clips());
+    tick(&mut instance, 0.1);
+
+    assert!(!left_on(&instance, "ToIdle"), "Idle is the current state");
+    assert!(left_on(&instance, "ToWalk"));
+}
+
+#[test]
+fn a_wildcard_into_itself_counts_when_it_allows_a_self_transition() {
+    let mut states = TwoStates::new();
+    let again = states.graph.event("Again");
+    let allowing = transition_with(
+        again,
+        0,
+        None,
+        None,
+        &["allowSelfTransitionByTransitionFromAnyState"],
+    );
+    let file = states.file(vec![], vec![], vec![allowing]);
+    let mut instance = instance(&file, &mut clips());
+    tick(&mut instance, 0.1);
+
+    assert!(left_on(&instance, "Again"));
+}
+
+#[test]
+fn a_wildcard_into_a_disabled_state_does_not_count() {
+    let TwoStates {
+        mut graph,
+        idle_clip,
+        walk_clip,
+    } = TwoStates::new();
+    let to_walk = graph.event("ToWalk");
+    let idle = graph.state("Idle", 0, idle_clip, vec![]);
+    let walk = graph.state("Walk", 1, walk_clip, vec![]);
+    graph.disable_state(walk);
+    let machine = graph.machine("Locomotion", &[idle, walk], 0, vec![transition(to_walk, 1)]);
+    let mut instance = instance(&graph.file(machine), &mut clips());
+    tick(&mut instance, 0.1);
+
+    assert!(!left_on(&instance, "ToWalk"));
+}
+
+#[test]
+fn an_own_transition_into_a_disabled_or_missing_state_does_not_count() {
+    let TwoStates {
+        mut graph,
+        idle_clip,
+        walk_clip,
+    } = TwoStates::new();
+    let to_walk = graph.event("ToWalk");
+    let to_nowhere = graph.event("ToNowhere");
+    let idle = graph.state(
+        "Idle",
+        0,
+        idle_clip,
+        vec![transition(to_walk, 1), transition(to_nowhere, 7)],
+    );
+    let walk = graph.state("Walk", 1, walk_clip, vec![]);
+    graph.disable_state(walk);
+    let machine = graph.machine("Locomotion", &[idle, walk], 0, vec![]);
+    let mut instance = instance(&graph.file(machine), &mut clips());
+    tick(&mut instance, 0.1);
+
+    assert!(!left_on(&instance, "ToWalk"));
+    assert!(!left_on(&instance, "ToNowhere"));
+}

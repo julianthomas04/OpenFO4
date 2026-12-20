@@ -111,20 +111,26 @@ if (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal))
                 InstallOperations.UseEffectShaderCatalog(fo4Location);
                 NifConverter.ConvertToGltfBatched(Path.Combine(stagingRoot, "Meshes"), meshesOut, bgsmScanRoot: stagingRoot, memory: devMemory.Value);
                 ExtractCollisionFromStaging(stagingRoot, meshesOut, devMemory.Value);
-                HavokAnimationStage.ExtractActorHkx(devLocations, memory: devMemory.Value);
+                HavokAnimationStage.ExtractHkx(devLocations, memory: devMemory.Value);
                 HavokAnimationStage.Convert(stagingRoot, meshesOut, memory: devMemory.Value);
+                HavokAnimationStage.IndexBehaviorGraphModels(stagingRoot, meshesOut);
                 Console.WriteLine($"Meshes reconverted in {ProgressFormatter.Invariant.Duration(tMeshOnly.Elapsed)}");
                 return;
             }
         case "animations-only":
             {
-                // Dev-only re-run of the Havok animation stage: extracts the actor
-                // .hkx files from Animations.ba2 (skipped when already staged) and
-                // rewrites the skeleton / clip-pack GLBs under assets\meshes\Actors.
+                // Dev-only re-run of the Havok animation stage: extracts the .hkx files
+                // from Animations.ba2 (skipped when already staged), rewrites the
+                // skeleton / clip-pack GLBs under assets\meshes\Actors and the behavior
+                // graph JSON, and rebuilds the model-to-graph index, which reads every
+                // staged NIF: the mesh archives are staged first, as the full install does
+                // (skipped when already staged).
                 var tAnimOnly = Stopwatch.StartNew();
                 Directory.CreateDirectory(stagingRoot);
-                HavokAnimationStage.ExtractActorHkx(devLocations, memory: devMemory.Value);
+                HavokAnimationStage.ExtractHkx(devLocations, memory: devMemory.Value);
+                new PipelineStages(devLocations, devMemory.Value, CancellationToken.None).EnsureStagedMeshArchives();
                 HavokAnimationStage.Convert(stagingRoot, meshesOut, memory: devMemory.Value);
+                HavokAnimationStage.IndexBehaviorGraphModels(stagingRoot, meshesOut);
                 Console.WriteLine($"Animations converted in {ProgressFormatter.Invariant.Duration(tAnimOnly.Elapsed)}");
                 return;
             }

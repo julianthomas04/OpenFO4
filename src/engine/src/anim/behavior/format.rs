@@ -232,6 +232,17 @@ pub struct ClipGeneratorFields {
     pub flags: Vec<String>,
 }
 
+/// `BGSGamebryoSequenceGenerator`: plays the sequence of the model's own animation set that
+/// `sequence_name` names. Its playback mode comes from that sequence, not from the graph.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamebryoSequenceGeneratorFields {
+    pub sequence_name: Option<String>,
+    pub blend_mode_function: i32,
+    pub f_percent: f32,
+    pub f_time_percent: bool,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlenderGeneratorFields {

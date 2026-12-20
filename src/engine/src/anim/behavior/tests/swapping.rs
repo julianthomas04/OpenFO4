@@ -264,6 +264,73 @@ fn halfway_from_gun_to_melee() -> BehaviorInstance {
     instance
 }
 
+#[test]
+fn a_blended_swap_holds_a_channel_only_the_old_graph_animates() {
+    const ARMED: &str = "Behaviors\\ArmedBehavior.hkx";
+    let mut armed = Graph::new("Behaviors/Armed.hkx");
+    let entered = armed.clip("EnteredClip", "Entered.hkx", "looping");
+    let mut behaviors = TestBehaviors::default()
+        .with(ARMED, armed.file(entered))
+        .with(MELEE, weapon_graph("Behaviors/Melee.hkx"));
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance.set_unanimated_channels(crate::anim::behavior::UnanimatedChannels::HoldLast);
+    instance
+        .swap_graph(ARMED, &mut behaviors, &mut clips())
+        .unwrap();
+    assert_close(arm_x(&tick(&mut instance, 0.1)), 8.0);
+
+    instance
+        .swap_graph_blending(MELEE, &mut behaviors, &mut clips(), SwapBlend::Linear(0.4))
+        .unwrap();
+    for _ in 0..4 {
+        let output = tick(&mut instance, 0.1);
+        assert_close(root_x(&output), 3.0);
+        assert_close(arm_x(&output), 8.0);
+    }
+}
+
+/// A clip that only turns `Root`.
+fn turn_clip(name: &str) -> Clip {
+    let turn = glam::Quat::from_rotation_z(0.5);
+    let track = NodeTrack {
+        node_name: "Root".to_owned(),
+        translation: None,
+        rotation: Some(Keys::new(vec![0.0, 1.0], vec![turn, turn], Interpolation::Linear).unwrap()),
+        scale: None,
+    };
+    Clip::new(name.to_owned(), 1.0, Cycle::Loop, vec![track], vec![]).unwrap()
+}
+
+#[test]
+fn a_swapped_in_graph_holds_what_its_blended_clip_does_not_key() {
+    const ARMED: &str = "Behaviors\\ArmedBehavior.hkx";
+    const TURNING: &str = "Behaviors\\TurningBehavior.hkx";
+    let mut armed = Graph::new("Behaviors/Armed.hkx");
+    let entered = armed.clip("EnteredClip", "Entered.hkx", "looping");
+    let mut turning = Graph::new("Behaviors/Turning.hkx");
+    let turn = turning.clip("TurnClip", "Turn.hkx", "looping");
+    let turn_child = turning.blender_child(turn, 1.0, None);
+    let blender = turning.blender("TurnBlender", &[turn_child], &[]);
+    let mut behaviors = TestBehaviors::default()
+        .with(ARMED, armed.file(entered))
+        .with(TURNING, turning.file(blender));
+    let with_turn = || clips().with("Turn.hkx", turn_clip("Turn"));
+    let mut instance = instance(&swap_root(), &mut with_turn());
+    instance.set_unanimated_channels(crate::anim::behavior::UnanimatedChannels::HoldLast);
+    instance
+        .swap_graph(ARMED, &mut behaviors, &mut with_turn())
+        .unwrap();
+    assert_close(root_x(&tick(&mut instance, 0.1)), 3.0);
+
+    instance
+        .swap_graph(TURNING, &mut behaviors, &mut with_turn())
+        .unwrap();
+    let output = tick(&mut instance, 0.1);
+
+    assert_close(root_x(&output), 3.0);
+    assert_close(arm_x(&output), 8.0);
+}
+
 /// A root machine whose state `Slot` holds the swap node and whose state `Other` plays a clip
 /// (x = 7). `Leave` and `Return` switch between the two at once; `Again` enters `Slot` again from
 /// itself with a blend over 0.4 s.

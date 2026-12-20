@@ -13,7 +13,7 @@ use super::natives::NativeTable;
 use super::object::{FormHandle, Instance, InstanceId, World};
 use super::properties::{self, PropertyInput};
 use super::registrations::Registry;
-use super::scheduler::{Stack, StackId};
+use super::scheduler::{LatentToken, Stack, StackId};
 use super::value::{DescribeObject, ObjectModel, ObjectValue, Value};
 
 const ON_INIT: &str = "OnInit";
@@ -26,6 +26,12 @@ pub(crate) struct Machine {
     pub ready: VecDeque<StackId>,
     pub next_stack: u64,
     pub next_latent: u64,
+    /// The host latent calls whose waiting stack ended before the host completed them, since the
+    /// last `ScriptVm::take_ended_latents`.
+    pub ended_latents: Vec<LatentToken>,
+    /// Whether every native call is logged (`OPENFO4_PAPYRUS_TRACE_CALLS`, read when the machine
+    /// is built); see `Machine::trace_native_call`.
+    pub trace_calls: bool,
     pub random: Box<dyn RandomSource>,
     pub diagnostics: Diagnostics,
 }
@@ -242,6 +248,8 @@ impl Machine {
             ready: VecDeque::new(),
             next_stack: 0,
             next_latent: 0,
+            ended_latents: Vec::new(),
+            trace_calls: crate::utils::env_flag("OPENFO4_PAPYRUS_TRACE_CALLS", false),
             random,
             diagnostics: Diagnostics::default(),
         }

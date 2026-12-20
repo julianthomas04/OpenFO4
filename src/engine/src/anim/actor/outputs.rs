@@ -107,6 +107,7 @@ mod tests {
         Annotation {
             text: text.to_owned(),
             clip: clip.to_owned(),
+            event: None,
         }
     }
 

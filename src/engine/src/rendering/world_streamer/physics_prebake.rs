@@ -16,6 +16,7 @@ use super::{
     WorkerShared, expand_weapon_refr, joint_fingerprint, load_collision_shapes,
     ragdoll_sidecar_path, refr_world, try_worldspace_persistents,
 };
+use crate::anim::object_graph::model_index::GraphModels;
 use crate::assets::db::DbClient;
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::types::grass_placement::GrassSettings;
@@ -64,6 +65,7 @@ pub(super) fn headless_workers(
         grass,
         Arc::default(),
         Arc::default(),
+        GraphModels::NoObjectGraphs,
     )
     .context("the cell lookups could not be loaded")?;
     fallbacks.into_result()?;
@@ -355,14 +357,18 @@ pub(crate) mod test_install;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use glam::Vec3;
 
     use super::test_install::{PLAYER_LAYERS, TestInstall};
     use super::*;
-    use crate::assets::layout::collision_manifest_path;
+    use crate::assets::layout::{behavior_graph_index_path, collision_manifest_path};
+    use crate::assets::types::glb_key::glb_key;
     use crate::rendering::world_streamer::{
         CellRequest, DroppedItemSpec, RuntimeObjectRequest, process_request, runtime_object_payload,
     };
+    use crate::sim::bake::physics_cache_dir;
 
     const WORLDSPACE: &str = "000001:T.esm";
     const CELL: &str = "000010:T.esm";
@@ -516,6 +522,69 @@ mod tests {
             let stats = shared.bake_cache.stats();
             assert_eq!((stats.built, stats.reused), (0, 1), "{item}");
         }
+    }
+
+    /// Every file of the install's physics cache, by name.
+    fn cache_files(install: &TestInstall) -> BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(physics_cache_dir(install.asset_root()))
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    std::fs::read(&path).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// The bake of `install` by workers that were given `graph_models`: the seam the bake itself
+    /// never offers, so a test can hand it the index the game would load.
+    fn baked_with_graph_models(
+        install: &TestInstall,
+        graph_models: GraphModels,
+    ) -> anyhow::Result<BlobStats> {
+        let db = DbClient::new(&install.db_path())?;
+        let (mut shared, fallbacks) = WorkerShared::load(
+            &db,
+            install.asset_root(),
+            Arc::default(),
+            ResidencyPolicy {
+                global_skip: 0,
+                max_anisotropy: 1,
+            },
+            install.settings().grass_placement,
+            Arc::default(),
+            Arc::default(),
+            graph_models,
+        )?;
+        fallbacks.into_result()?;
+        shared.bake_cache.trust_existing_blobs();
+        prebake(&shared, &db, |_| Ok(()))
+    }
+
+    #[test]
+    fn the_cache_is_the_same_whether_the_workers_hold_an_index_naming_a_baked_model_or_none() {
+        let install = install();
+        std::fs::write(
+            behavior_graph_index_path(install.asset_root()),
+            r#"{"version":1,"models":{"rock.nif":["genericbehaviors/stagescycle/stagescycle.hkx"]}}"#,
+        )
+        .unwrap();
+        let index = GraphModels::of_install(install.asset_root());
+        assert_eq!(
+            index.engaged_project(&glb_key("rock.nif")),
+            Some("genericbehaviors/stagescycle/stagescycle.hkx"),
+            "the index names the rock the cell places"
+        );
+
+        baked_with_graph_models(&install, GraphModels::NoObjectGraphs).unwrap();
+        let without_graphs = cache_files(&install);
+        assert!(!without_graphs.is_empty());
+        std::fs::remove_dir_all(physics_cache_dir(install.asset_root())).unwrap();
+        baked_with_graph_models(&install, index).unwrap();
+
+        assert_eq!(without_graphs, cache_files(&install));
     }
 
     #[test]

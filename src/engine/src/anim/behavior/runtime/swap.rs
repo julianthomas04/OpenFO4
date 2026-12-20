@@ -128,6 +128,7 @@ fn with_graph<R>(
         delivery: ctx.delivery,
         run_modifiers: ctx.run_modifiers,
         copy_inputs: ctx.copy_inputs,
+        held: ctx.held,
     };
     Some(f(&mut sub_ctx, behavior.root))
 }
@@ -351,13 +352,12 @@ pub(super) fn generate_swapped(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf)
         return;
     }
     let weights = layer_weights(&swap_state(ctx, id).outgoing);
-    let behavior = ctx.behavior;
-    let rest = &behavior.rest_pose;
-    out.reset(rest);
-    let mut animating = AnimatingWeights::new(rest.len());
+    let base = ctx.base();
+    out.reset(base);
+    let mut animating = AnimatingWeights::new(base.len());
     let mut blended = Ok(());
     for (index, &weight) in weights.iter().enumerate() {
-        let mut layer = ctx.scratch.pool.take(rest);
+        let mut layer = ctx.scratch.pool.take(base);
         if index + 1 == weights.len() {
             with_swapped(ctx, id, |sub, root| {
                 generate_absolute(sub, root, &mut layer);
@@ -371,7 +371,7 @@ pub(super) fn generate_swapped(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf)
         blended = blended.and_then(|()| out.accumulate(&layer, weight, None));
         ctx.scratch.pool.give(layer);
     }
-    if let Err(error) = blended.and_then(|()| out.fill_unanimated_share(&animating, rest)) {
+    if let Err(error) = blended.and_then(|()| out.fill_unanimated_share(&animating, base)) {
         ctx.warn_node(id, "swap-blend", || {
             format!("cannot blend the swap: {error}")
         });

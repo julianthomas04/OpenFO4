@@ -8,6 +8,7 @@ pub mod clip_library;
 pub mod clip_roles;
 pub mod first_person_eye;
 pub mod gltf_import;
+pub mod object_graph;
 pub mod player;
 pub mod pose;
 pub mod pose_ops;
@@ -25,6 +26,8 @@ mod real_install_footsteps;
 mod real_install_furniture_activate;
 #[cfg(test)]
 mod real_install_movement_type;
+#[cfg(test)]
+mod real_install_object_graph;
 #[cfg(test)]
 mod real_install_self_animation;
 pub mod rig;

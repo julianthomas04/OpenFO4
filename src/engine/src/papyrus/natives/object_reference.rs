@@ -123,11 +123,13 @@ fn play_animation_and_wait(call: &mut NativeCall<'_>) -> Result<NativeOutcome, N
     let name = call.string(0)?;
     let event = call.string(1)?;
     let token = call.latent_token;
+    let caller = call.caller_name();
     call.emit(ScriptEffect::PlayAnimationAndWait {
         target,
         name,
         event,
         token,
+        caller,
     });
     Ok(NativeOutcome::Host(token))
 }

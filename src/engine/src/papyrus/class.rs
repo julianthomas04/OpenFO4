@@ -72,6 +72,13 @@ pub(crate) struct FunctionDef {
     pub parent: Option<Rc<ScriptClass>>,
 }
 
+impl FunctionDef {
+    /// The function as scripts and logs name it, `Script.Function`.
+    pub(crate) fn qualified_name(&self) -> String {
+        format!("{}.{}", self.script, self.name)
+    }
+}
+
 impl ScriptClass {
     /// The function `name` as seen in `state`: the state's own or inherited version first, then
     /// the default state's.

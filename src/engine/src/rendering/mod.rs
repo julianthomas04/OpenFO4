@@ -145,6 +145,7 @@ use winit::{keyboard::KeyCode, window::Window};
 use crate::anim::character_assets::FIRST_PERSON_ASSETS_DIR;
 use crate::anim::clip_library::ClipLibrary;
 use crate::anim::first_person_eye::read_first_person_camera;
+use crate::anim::object_graph::ObjectGraphs;
 use crate::assets::AssetServer;
 use crate::assets::layout;
 use crate::assets::pipboy_art::ArtLibrary;
@@ -2685,7 +2686,9 @@ impl State {
             ),
             walk_in_fired: None,
             walk_in_trace: WalkInTrace::from_env(),
-            animated_objects: AnimatedObjects::default(),
+            animated_objects: AnimatedObjects::with_graphs(ObjectGraphs::new(
+                asset_server.asset_location(),
+            )),
             ragdoll_objects: RagdollObjects::default(),
             auto_anim: AutoAnim::from_env(),
             scripts,
@@ -4242,6 +4245,17 @@ impl State {
         asset_server: &mut AssetServer,
         f: impl FnOnce(&mut WorldStreamer, &mut StreamTargets) -> R,
     ) -> R {
+        self.with_stream_targets_and_objects(asset_server, |streamer, targets, _| {
+            f(streamer, targets)
+        })
+    }
+
+    /// [`Self::with_stream_targets`], with the animated objects lent beside the bundle.
+    fn with_stream_targets_and_objects<R>(
+        &mut self,
+        asset_server: &mut AssetServer,
+        f: impl FnOnce(&mut WorldStreamer, &mut StreamTargets, &AnimatedObjects) -> R,
+    ) -> R {
         let limit = self.streamer.upload_budget_limit();
         let mut targets = StreamTargets {
             object_instances: &mut self.object_instances,
@@ -4260,7 +4274,7 @@ impl State {
             queue: &self.queue,
             upload_budget: UploadBudget::new(limit),
         };
-        f(&mut self.streamer, &mut targets)
+        f(&mut self.streamer, &mut targets, &self.animated_objects)
     }
 
     /// Feeds the reveal texture check this frame's draws, now that the material bind group is
@@ -4442,11 +4456,9 @@ impl State {
         if !self.animated_objects.has_updates() {
             return;
         }
-        let objects = std::mem::take(&mut self.animated_objects);
-        self.with_stream_targets(asset_server, |streamer, targets| {
+        self.with_stream_targets_and_objects(asset_server, |streamer, targets, objects| {
             streamer.apply_animated_poses(&objects.poses(), targets);
         });
-        self.animated_objects = objects;
     }
 
     fn play_footsteps(&mut self) -> Result<(), AudioError> {

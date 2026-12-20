@@ -18,13 +18,16 @@ use std::collections::HashSet;
 
 use super::names::{EventId, MaskId, PointerTarget, StoreRefused, Value, ValueSlot, VariableStore};
 use crate::anim::pose_ops::BoneWeights;
+use crate::anim::skeleton::Trs;
 use crate::random::RandomSource;
 use crate::utils::{debug_once, warn_once};
-pub(super) use clip::ClipState;
 use clip::Crossed;
+pub(super) use clip::{ClipState, marker_events};
 pub(super) use pose_buf::{PoseBuf, PosePool};
 pub use query::ActiveClip;
-pub(super) use query::{View, active_clips, active_state_path, active_state_tag, in_state_left_on};
+pub(super) use query::{
+    View, active_clips, active_state_path, active_state_tag, in_state_left_on, is_blending,
+};
 pub(super) use swap::{Handover, PendingSwap, SubGraph, SwapState};
 
 /// A clip marker crossed this tick.
@@ -33,6 +36,9 @@ pub struct Annotation {
     pub text: String,
     /// Name of the clip the marker belongs to.
     pub clip: String,
+    /// The graph event the marker raised: only the markers of a sequence generator's clip raise
+    /// one, when the text equals an event name exactly.
+    pub event: Option<EventId>,
 }
 
 #[derive(Clone, Debug)]
@@ -70,7 +76,7 @@ pub(super) struct NodeState {
 impl NodeState {
     pub fn new(kind: &NodeKind, params: &[f32]) -> Self {
         let data = match kind {
-            NodeKind::Clip(_) => NodeData::Clip(ClipState::default()),
+            NodeKind::Clip(_) | NodeKind::Sequence(_) => NodeData::Clip(ClipState::default()),
             NodeKind::StateMachine(_) => {
                 NodeData::StateMachine(state_machine::MachineState::default())
             }
@@ -103,7 +109,7 @@ impl NodeState {
         let mut fresh = Self::new(kind, params);
         match (&self.data, &mut fresh.data) {
             (NodeData::Swap(_), _) => return None,
-            (NodeData::Clip(running), NodeData::Clip(clip)) => clip.bind(running.bound.clone()),
+            (NodeData::Clip(running), NodeData::Clip(clip)) => clip.bind_like(running),
             _ => {}
         }
         Some(fresh)
@@ -161,9 +167,17 @@ pub(super) struct Ctx<'a> {
     /// to a variable a modifier writes later in the tick keeps last tick's value whether or not the
     /// graph raised an event, as vanilla's look sway shows (no frozen frame at a graph event).
     pub copy_inputs: bool,
+    /// The pose the instance last showed, when channels no generator animates hold it; `None`
+    /// when they return to the reference pose.
+    pub held: Option<&'a [Trs]>,
 }
 
 impl<'a> Ctx<'a> {
+    /// What a channel no generator animates shows: the held pose, or else the reference pose.
+    pub fn base(&self) -> &'a [Trs] {
+        self.held.unwrap_or(&self.behavior.rest_pose)
+    }
+
     fn kind(&self, id: NodeId) -> &'a NodeKind {
         &self.behavior.node(id).kind
     }
@@ -335,7 +349,7 @@ fn ensure_active(ctx: &mut Ctx<'_>, id: NodeId) {
 fn activate(ctx: &mut Ctx<'_>, id: NodeId) {
     let behavior = ctx.behavior;
     match &behavior.node(id).kind {
-        NodeKind::Clip(_) => {
+        NodeKind::Clip(_) | NodeKind::Sequence(_) => {
             let state = ctx.state(id);
             if let NodeData::Clip(clip) = &mut state.data {
                 clip.activate(&state.params);
@@ -425,14 +439,17 @@ pub(super) fn deactivate_unreached(ctx: &mut Ctx<'_>) {
 fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
     let behavior = ctx.behavior;
     match &behavior.node(id).kind {
-        NodeKind::Clip(node) => {
+        kind @ (NodeKind::Clip(_) | NodeKind::Sequence(_)) => {
             let state = &mut ctx.states[id.index()];
             let NodeData::Clip(clip) = &mut state.data else {
                 return;
             };
+            let Some(playback) = clip.playback(kind) else {
+                return;
+            };
             let scratch = &mut *ctx.scratch;
             scratch.crossed_markers.clear();
-            clip.advance(node, &state.params, dt, &mut |crossed| match crossed {
+            clip.advance(playback, &state.params, dt, &mut |crossed| match crossed {
                 Crossed::Event(event) => {
                     scratch.raised.push(event);
                     scratch.all_raised.push(event);
@@ -441,9 +458,15 @@ fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
             });
             if let Some(bound) = &clip.bound {
                 for &marker in &scratch.crossed_markers {
+                    let event = clip.marker_event(marker);
+                    if let Some(event) = event {
+                        scratch.raised.push(event);
+                        scratch.all_raised.push(event);
+                    }
                     scratch.annotations.push(Annotation {
                         text: bound.clip.markers()[marker].text.clone(),
                         clip: bound.clip.name().to_owned(),
+                        event,
                     });
                 }
             }
@@ -552,7 +575,7 @@ pub(super) fn handle_event(ctx: &mut Ctx<'_>, id: NodeId, event: EventId) {
 fn set_phase(ctx: &mut Ctx<'_>, id: NodeId, phase: f32) {
     let behavior = ctx.behavior;
     match &behavior.node(id).kind {
-        NodeKind::Clip(_) => {
+        NodeKind::Clip(_) | NodeKind::Sequence(_) => {
             let state = &mut ctx.states[id.index()];
             if let NodeData::Clip(clip) = &mut state.data {
                 clip.set_phase(&state.params, phase);
@@ -593,12 +616,13 @@ fn set_phase(ctx: &mut Ctx<'_>, id: NodeId, phase: f32) {
     }
 }
 
-/// Writes the pose of generator `id` into `out` (reset to the reference pose, covering nothing).
+/// Writes the pose of generator `id` into `out` (reset to [`Ctx::base`], covering nothing).
 pub(super) fn generate(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;
+    let base = ctx.base();
     match &behavior.node(id).kind {
-        NodeKind::Clip(_) => generate_clip(ctx, id, out),
+        NodeKind::Clip(_) | NodeKind::Sequence(_) => generate_clip(ctx, id, out),
         NodeKind::StateMachine(machine) => state_machine::generate_machine(ctx, id, machine, out),
         NodeKind::Selector(selector) => state_machine::generate_selector(ctx, id, selector, out),
         NodeKind::Blender(node) => blender::generate_blend(ctx, id, node, out),
@@ -613,7 +637,7 @@ pub(super) fn generate(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
                 let Some(generator) = data.generator else {
                     continue;
                 };
-                let mut child_pose = ctx.scratch.pool.take(rest);
+                let mut child_pose = ctx.scratch.pool.take(base);
                 generate_absolute(ctx, generator, &mut child_pose);
                 if let Some(mask) = ctx.mask(data.mask, data.mask_binding) {
                     report_pose_error(ctx, id, out.overlay(&child_pose, mask));
@@ -651,7 +675,7 @@ fn generate_absolute(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
 }
 
 fn generate_clip(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
-    let behavior = ctx.behavior;
+    let base = ctx.base();
     let NodeData::Clip(clip) = &mut ctx.states[id.index()].data else {
         return;
     };
@@ -678,7 +702,7 @@ fn generate_clip(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
             }
         }
         Err(error) => {
-            out.reset(&behavior.rest_pose);
+            out.reset(base);
             ctx.warn_node(id, "sample", || format!("cannot sample its clip: {error}"));
         }
     }

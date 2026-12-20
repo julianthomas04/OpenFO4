@@ -202,3 +202,40 @@ fn the_raised_names_list_the_graph_events_before_the_annotations() {
         .collect();
     assert_eq!(names, ["Alarm", "Mark"]);
 }
+
+/// A one-track clip carrying the binding of a two-track clip: it binds, but cannot be sampled.
+fn unsampleable(name: &str) -> BoundClip {
+    let two_tracks = clip_on(name, 1.0, &[("Root", 9.0), ("Arm", 9.0)], vec![]);
+    BoundClip {
+        binding: Arc::new(ClipBinding::resolve(&two_tracks, &skeleton()).unwrap()),
+        clip: Arc::new(constant_clip(name, 1.0, 9.0)),
+        additive: None,
+    }
+}
+
+#[test]
+fn a_clip_that_cannot_be_sampled_holds_the_shown_pose_when_unanimated_channels_hold() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let go = graph.event("Go");
+    let held_clip = graph.clip("HeldClip", "Held.hkx", "looping");
+    let broken_clip = graph.clip("BrokenClip", "Broken.hkx", "looping");
+    let held = graph.state("Held", 0, held_clip, vec![transition(go, 1)]);
+    let broken = graph.state("Broken", 1, broken_clip, vec![]);
+    let machine = graph.machine("M", &[held, broken], 0, vec![]);
+    let mut clips = TestClips::default().with("Held.hkx", constant_clip("Held", 1.0, 1.0));
+    clips
+        .0
+        .insert("Broken.hkx".to_owned(), unsampleable("Broken"));
+    let mut instance = instance(&graph.file(machine), &mut clips);
+    instance.set_unanimated_channels(crate::anim::behavior::UnanimatedChannels::HoldLast);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 1.0);
+
+    tick_event(&mut instance, 0.0, "Go");
+    let output = tick(&mut instance, 0.1);
+
+    assert_eq!(
+        output.active_state_path.last().map(|s| &**s),
+        Some("Broken")
+    );
+    assert_close(root_x(&output), 1.0);
+}

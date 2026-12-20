@@ -2,39 +2,22 @@ using System.Text.Json;
 using AssetConverter;
 using AssetConverter.Havok;
 using AssetConverter.Pipeline;
+using AssetConverter.Progress;
 using Xunit;
 
 namespace InstallerTests.Havok
 {
     // The stage hook: behavior, character and project files live outside the unit's Animations folder.
+    [Collection("Console redirection")]
     public class HavokCreatureBehaviorTests
     {
         private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-        private static byte[] BehaviorFile()
-        {
-            var builder = new HkbBuilder();
-            int graph = builder.Graph(["E0"], []);
-            builder.SetRoot(graph, builder.Node("BSBehaviorGraphSwapGenerator", 0xA0, "Swap"));
-            return builder.Build();
-        }
+        private static byte[] BehaviorFile() => HkbSampleFiles.Behavior();
 
-        private static byte[] CharacterFile() =>
-            CharacterBuilder().Build();
+        private static byte[] CharacterFile() => HkbSampleFiles.Character();
 
-        private static HkbBuilder CharacterBuilder()
-        {
-            var builder = new HkbBuilder();
-            builder.Character("Dog", "Behaviors\\Root.hkx", [], [], []);
-            return builder;
-        }
-
-        private static byte[] ProjectFile()
-        {
-            var builder = new HkbBuilder();
-            builder.Project(["Characters\\Dog.hkx"], []);
-            return builder.Build();
-        }
+        private static byte[] ProjectFile() => HkbSampleFiles.Project();
 
         private static CreatureFixture FixtureWithBehaviorFiles() =>
             new CreatureFixture().WithSkeleton().WithRenderSkeleton().WithClip("Idle.hkx")
@@ -79,7 +62,16 @@ namespace InstallerTests.Havok
             using var fx = new CreatureFixture(stageLayout: true).WithSkeleton(ragdollFirst: false).WithRenderSkeleton()
                 .WithSourceFile("Behaviors/Root.hkx", BehaviorFile()).WithSourceFile("Other.hkx", NonBehaviorFile());
 
-            var summary = HavokAnimationStage.Convert(fx.StagingRoot, fx.MeshesOut, MemoryBudget.Unlimited(), Ct);
+            InstallProgress.Start([new StepDefinition(InstallSteps.ConvertAnimations)]);
+            HavokAnimationStage.Summary summary;
+            try
+            {
+                summary = HavokAnimationStage.Convert(fx.StagingRoot, fx.MeshesOut, MemoryBudget.Unlimited(), Ct);
+            }
+            finally
+            {
+                InstallProgress.Stop();
+            }
 
             Assert.Equal((1, 0, 1), (summary.BehaviorsConverted, summary.BehaviorsFailed, summary.NonBehaviorFiles));
         }

@@ -19,6 +19,7 @@
 //! `OnTriggerLeave` with the player as the action reference; only the player can set off a
 //! trigger today (see [`crate::rendering::trigger_volumes`]).
 
+mod animation_play;
 mod animation_waits;
 mod budget;
 mod host;
@@ -44,7 +45,7 @@ use crate::papyrus::{
     ScriptEffect, ScriptSource, ScriptVm, TimeBudget, Value, VmStats,
 };
 use crate::random::RandomSource;
-use crate::rendering::animated_objects::{DoorState, MarkerReached};
+use crate::rendering::animated_objects::{AnimationLost, DoorState, MarkerReached};
 use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerOccupancy};
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead, ScriptCellEvent,
@@ -57,6 +58,7 @@ const ON_ACTIVATE: &str = "OnActivate";
 const ON_OPEN: &str = "OnOpen";
 const ON_CLOSE: &str = "OnClose";
 use animation_waits::AnimationWaits;
+pub(crate) use animation_waits::WaitStart;
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
 use quest_events::{Holder, MIN_TRANSLATED_PER_FRAME, QuestEvents, StageFragments};
@@ -717,15 +719,19 @@ impl ScriptLink {
         });
     }
 
-    /// What the frame's simulation and clips tell the scripts before they run: the furniture the
-    /// player is in, the markers the clips of references passed, and the names the player's own
-    /// animation raised since the last frame, which reach the scripts registered for them on the
-    /// player through the same path as any other marker.
-    pub(crate) fn follow_frame(&mut self, sim: &mut SimWorld, markers: Vec<MarkerReached>) {
+    /// What the frame's simulation and animated objects tell the scripts before they run: the
+    /// furniture the player is in, what the animations of references can no longer raise and
+    /// what they raised ([`Self::hear_object_animation`]), and the names the player's own animation raised
+    /// since the last frame, which reach the scripts registered for them on the player through
+    /// the same path as any other marker.
+    pub(crate) fn follow_frame(
+        &mut self,
+        sim: &mut SimWorld,
+        lost: Vec<AnimationLost>,
+        markers: Vec<MarkerReached>,
+    ) {
         self.set_player_furniture(sim.player_furniture());
-        for marker in markers {
-            self.animation_event(&marker.key, marker.name);
-        }
+        self.hear_object_animation(lost, markers);
         for name in sim.drain_player_raised_names() {
             self.animation_event(PLAYER_REF, name);
         }
@@ -819,33 +825,64 @@ impl ScriptLink {
         let mut actions = Vec::new();
         let late_changes = self.world.propagate_waiting();
         self.enable_changes(late_changes, &mut actions);
-        actions.extend(self.apply(effects));
+        let ended = vm.take_ended_latents();
+        actions.extend(self.apply(without_waits_of_ended_stacks(effects, &ended)));
+        self.abandon_waits(ended);
         actions
     }
 
-    /// Resumes the scripts whose `PlayAnimationAndWait` ended since the last frame.
+    /// Resumes the scripts whose `PlayAnimationAndWait` ended since the last frame. A wait whose
+    /// script stack ended is forgotten first, so a completion that finds no stack is a bug.
     fn resume_animation_waits(&mut self, vm: &mut ScriptVm, dt: f32) {
+        self.abandon_waits(vm.take_ended_latents());
         self.animation_waits.advance(dt);
         for (token, event_came) in self.animation_waits.take_completed() {
             if let Err(error) = vm.complete_latent(token, Value::Bool(event_came)) {
-                tracing::warn!(target: LOG_TARGET, "{error}");
+                tracing::error!(target: LOG_TARGET, "{error}");
             }
         }
     }
 
-    /// The engine's own motion (an activation) took the place of the clip playing on `key`.
+    /// Forgets the animation waits of the script stacks the machine ended.
+    fn abandon_waits(&mut self, ended: Vec<LatentToken>) {
+        for token in ended {
+            self.animation_waits.abandon(token);
+        }
+    }
+
+    /// The engine's own motion (an activation), a clip a script played, or an event a behavior
+    /// graph took for a script that does not wait, replaced what played on `key`: the scripts
+    /// waiting on that end with false.
     pub(crate) fn animation_replaced(&mut self, key: &str) {
         self.animation_waits.replaced(key);
     }
 
-    /// The engine tried to start the clip of a `PlayAnimationAndWait`: it plays for `Ok` seconds,
-    /// or cannot play for the reason in `Err`, and the script resumes with false.
-    pub(crate) fn animation_wait_started(
+    /// The animation of an object can no longer raise what scripts wait for: the scripts waiting
+    /// on it end with false.
+    pub(crate) fn animation_lost(&mut self, lost: &AnimationLost) {
+        self.animation_waits.lost(lost);
+    }
+
+    /// Which animations of references can no longer raise what scripts wait for (`lost`), then
+    /// what they raised (`markers`), since the last call. The losses go first: an object placed
+    /// anew loses its old state before the new one can raise anything in that frame, so a marker
+    /// of the new state never ends a wait on the old one.
+    pub(crate) fn hear_object_animation(
         &mut self,
-        token: LatentToken,
-        outcome: Result<f32, String>,
+        lost: Vec<AnimationLost>,
+        markers: Vec<MarkerReached>,
     ) {
-        self.animation_waits.started(token, outcome);
+        for lost in lost {
+            self.animation_lost(&lost);
+        }
+        for marker in markers {
+            self.animation_event(&marker.key, marker.name);
+        }
+    }
+
+    /// The engine answered the request of a `PlayAnimationAndWait`; see [`WaitStart`].
+    pub(crate) fn animation_wait_started(&mut self, token: LatentToken, start: WaitStart) {
+        self.animation_waits.started(token, start);
     }
 
     /// Queues the quest system's events the budget lets the frame translate behind the work
@@ -1232,7 +1269,6 @@ impl ScriptLink {
                 }
                 ScriptEffect::Trace { text, severity } => trace(&text, severity),
                 ScriptEffect::PlayAnimation { target, name } => {
-                    self.animation_waits.replaced(&target.key);
                     actions.push(EngineAction::PlayAnimation {
                         reference: target.key,
                         clip: name,
@@ -1243,9 +1279,10 @@ impl ScriptLink {
                     name,
                     event,
                     token,
+                    caller,
                 } => {
                     self.animation_waits
-                        .begin(token, &target.key, &name, &event);
+                        .begin(token, &target.key, &name, &event, &caller);
                     actions.push(EngineAction::PlayAnimationAndWait {
                         reference: target.key,
                         clip: name,
@@ -1371,6 +1408,34 @@ fn trace(text: &str, severity: i32) {
         1 => tracing::warn!(target: LOG_TARGET, "trace: {text}"),
         _ => tracing::info!(target: LOG_TARGET, "trace: {text}"),
     }
+}
+
+/// Turns the animation requests of the script stacks that ended in the frame they asked in into
+/// plain ones: the native call was made, so the animation plays, but nothing waits for it.
+fn without_waits_of_ended_stacks(
+    effects: Vec<ScriptEffect>,
+    ended: &[LatentToken],
+) -> Vec<ScriptEffect> {
+    effects
+        .into_iter()
+        .map(|effect| match effect {
+            ScriptEffect::PlayAnimationAndWait {
+                target,
+                name,
+                token,
+                caller,
+                ..
+            } if ended.contains(&token) => {
+                tracing::info!(
+                    target: LOG_TARGET,
+                    "PlayAnimationAndWait({name:?}) by {caller} on {}: the script stack ended in the frame it asked, the animation plays without a wait",
+                    target.key
+                );
+                ScriptEffect::PlayAnimation { target, name }
+            }
+            other => other,
+        })
+        .collect()
 }
 
 fn identity(key: &str) -> HostIdentity {

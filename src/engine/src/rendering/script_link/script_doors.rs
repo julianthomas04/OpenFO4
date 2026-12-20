@@ -41,7 +41,7 @@ fn set_door_target(
     }
     let moved = objects.move_to(entity, open)?;
     if moved {
-        waits.replaced_started(reference);
+        waits.replaced(reference);
     }
     Ok(moved)
 }
@@ -53,6 +53,7 @@ mod tests {
     use crate::papyrus::{HostIdentity, LatentToken, ScriptEffect};
     use crate::rendering::animated_objects::tests::{placed, rig};
     use crate::rendering::animated_objects::{ActivatorKind, AnimatedObjectEvent, DoorState};
+    use crate::rendering::script_link::animation_waits::WaitStart;
     use crate::rendering::script_link::{EngineAction, ScriptLink};
     use crate::rendering::world_streamer::EnableOverlay;
 
@@ -140,15 +141,57 @@ mod tests {
         let mut objects = objects();
         let mut waits = AnimationWaits::default();
         let queued = LatentToken(1);
-        waits.begin(queued, DOOR, "Open", "Done");
+        waits.begin(queued, DOOR, "Open", "Done", "Door.OnActivate");
         assert!(set_door_target(&mut objects, &mut waits, DOOR, true).unwrap());
         assert_eq!(waits.take_completed(), Vec::new());
 
-        waits.started(queued, Ok(1.0));
+        waits.started(
+            queued,
+            WaitStart::Playing {
+                clip_length: Some(1.0),
+            },
+        );
         assert!(!set_door_target(&mut objects, &mut waits, DOOR, true).unwrap());
         assert_eq!(waits.take_completed(), Vec::new());
 
         assert!(set_door_target(&mut objects, &mut waits, DOOR, false).unwrap());
         assert_eq!(waits.take_completed(), [(queued, false)]);
+    }
+
+    #[test]
+    fn changing_target_cancels_started_wait_but_preserves_simultaneously_queued_wait() {
+        let mut objects = objects();
+        let mut waits = AnimationWaits::default();
+        let started = LatentToken(1);
+        let queued = LatentToken(2);
+        let other = LatentToken(3);
+        waits.begin(started, DOOR, "Open", "Done", "Door.OnActivate");
+        waits.started(
+            started,
+            WaitStart::Playing {
+                clip_length: Some(1.0),
+            },
+        );
+        waits.begin(queued, DOOR, "Open", "Done", "Door.OnActivate");
+        waits.begin(other, "switch", "Open", "Done", "Switch.OnActivate");
+        waits.started(
+            other,
+            WaitStart::Playing {
+                clip_length: Some(1.0),
+            },
+        );
+
+        assert!(set_door_target(&mut objects, &mut waits, DOOR, true).unwrap());
+        assert_eq!(waits.take_completed(), [(started, false)]);
+        assert!(waits.is_waiting(queued));
+        assert!(waits.is_waiting(other));
+        waits.started(
+            queued,
+            WaitStart::Playing {
+                clip_length: Some(1.0),
+            },
+        );
+        waits.marker(DOOR, "Done");
+        assert_eq!(waits.take_completed(), [(queued, true)]);
     }
 }

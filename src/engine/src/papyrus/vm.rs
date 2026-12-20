@@ -287,6 +287,12 @@ impl ScriptVm {
         Ok(())
     }
 
+    /// The host latent calls whose waiting stack ended (its object's scripts were removed) since
+    /// the last call: the host must not complete them, and forgets what it keeps for them.
+    pub fn take_ended_latents(&mut self) -> Vec<LatentToken> {
+        std::mem::take(&mut self.machine.ended_latents)
+    }
+
     /// Resumes the stack waiting on a host-completed latent call with the call's result.
     pub fn complete_latent(
         &mut self,
@@ -369,6 +375,11 @@ impl ScriptVm {
     #[cfg(test)]
     pub(crate) fn machine(&self) -> &Machine {
         &self.machine
+    }
+
+    #[cfg(test)]
+    pub(crate) fn machine_mut(&mut self) -> &mut Machine {
+        &mut self.machine
     }
 }
 

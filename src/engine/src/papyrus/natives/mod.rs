@@ -36,6 +36,7 @@ use std::collections::HashMap;
 
 use crate::random::RandomSource;
 
+use super::class::FunctionDef;
 use super::effects::{
     HostForm, HostIdentity, HostView, QuestHost, QuestHostError, QuestResult, ScriptEffect,
     VariableReader,
@@ -106,6 +107,8 @@ pub(crate) struct NativeCall<'a> {
     pub self_value: Value,
     pub caller: &'a Name,
     pub args: &'a [Value],
+    /// The script function making the call; `None` for a call from no frame.
+    pub calling_function: Option<&'a FunctionDef>,
     pub world: &'a mut World,
     pub host: &'a dyn HostView,
     pub quests: &'a mut dyn QuestHost,
@@ -178,6 +181,12 @@ impl NativeTable {
 }
 
 impl NativeCall<'_> {
+    /// The calling script function as `Script.Function`, or `?` for a call from no frame.
+    pub fn caller_name(&self) -> String {
+        self.calling_function
+            .map_or_else(|| String::from("?"), FunctionDef::qualified_name)
+    }
+
     fn arg(&self, index: usize) -> Result<&Value, NativeError> {
         self.args
             .get(index)

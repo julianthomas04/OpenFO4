@@ -15,11 +15,15 @@ namespace InstallerTests
             Assert.Equal(expected, ArchivePath.Matches(path, @"Meshes\Actors\", ".hkx"));
         }
 
-        [Fact]
-        public void TheActorHkxRuleAcceptsForwardSlashes()
+        [Theory]
+        [InlineData("Meshes/Actors/Dog/Animations/walk.hkx", true)]
+        [InlineData("Meshes/Furniture/CryoPod/CryoPod01.hkx", true)]
+        [InlineData("meshes\\genericbehaviors\\stagescycle\\behaviors\\behavior.HKX", true)]
+        [InlineData("Meshes/AnimTextData/AnimationOffsets/walk.txt", false)]
+        [InlineData("Meshes/Actors/Dog/Animations/walk.hkx.txt", false)]
+        public void TheHkxRuleTakesEveryHkxFileAndNothingElse(string path, bool expected)
         {
-            Assert.True(HavokAnimationStage.IsActorHkx("Meshes/Actors/Dog/Animations/walk.hkx"));
-            Assert.False(HavokAnimationStage.IsActorHkx("Meshes/Other/walk.hkx"));
+            Assert.Equal(expected, HavokAnimationStage.IsHkx(path));
         }
 
         [Fact]

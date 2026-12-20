@@ -11,6 +11,8 @@ mod animation_events_tests;
 mod attack_events_tests;
 #[cfg(test)]
 mod attack_tests;
+#[cfg(test)]
+mod call_trace_tests;
 mod class;
 mod code;
 pub mod controls;

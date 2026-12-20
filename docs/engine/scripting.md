@@ -109,10 +109,24 @@ trigger volume; the volumes of model shapes are unaffected.
 - `Enable` and `Disable` hide and show a reference of a drawn cell with its
   bodies and colliders, children of its enable parent included. The state
   lasts the session and is applied again when the reference's cell loads.
-- `PlayAnimation` plays the clip of that name on the reference and holds its
-  last pose. `PlayAnimationAndWait` waits for the reference's text key of the
-  given name; it ends with false when the clip or the key is missing, when the
-  reference leaves the world, or after the clip's length plus one second.
+- `PlayAnimation` sends the name as an event to the reference's behavior graph
+  when a graph owns its animation, matching the graph's event names in any
+  ASCII case. Nothing moves an allow-listed reference whose graph is
+  unavailable, and it refuses its clips; any other reference plays the clip of
+  that name and holds its last pose. `PlayAnimationAndWait` waits for the event or
+  text key of the given name, raised after its own request, in any ASCII case
+  and without the blanks around it. It ends with false when the reference
+  leaves the world (its cell unloads, or every cell is cleared), when it is
+  disabled, when another animation replaces the one it waits on, and when its
+  animation can no longer raise the event: its graph stopped or failed, or the
+  reference was placed anew. On a graph it waits until the event comes, with
+  no time limit, and ends with false at once when the graph ignores the name,
+  fails to take it (the graph then stops, which ends the other waits on it
+  too), or has no event or text key of the awaited name. On a clip it ends
+  with false when the clip or the key is missing, or after the clip's length
+  plus one second. The ends a graph causes are logged as errors (it ignores,
+  fails or lacks the name, it stops or fails, or it is placed anew), the
+  others as warnings.
 - `Activate` runs the engine's default activation of the target, as the player
   would.
 - `SetOpen` sends a drawn animated door to the open or closed state it

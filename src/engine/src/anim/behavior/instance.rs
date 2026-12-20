@@ -11,7 +11,8 @@ use super::names::{EventId, NameTable, Value, VariableError, VariableId, Variabl
 use super::report::{GraphReport, Issue};
 use super::runtime::{
     ActiveClip, Annotation, Ctx, Handover, NodeData, NodeState, PendingSwap, SubGraph, TickScratch,
-    active_state_path, active_state_tag, deactivate_unreached, generate, handle_event, visit,
+    active_state_path, active_state_tag, deactivate_unreached, generate, handle_event,
+    marker_events, visit,
 };
 use crate::anim::skeleton::Trs;
 use crate::random::{RandomSource, SplitMix64};
@@ -91,8 +92,32 @@ pub enum SwapBlend<'e> {
     EntryTransition(&'e str),
 }
 
+/// What a channel shows that no generator animates in a tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnanimatedChannels {
+    /// The reference pose.
+    #[default]
+    Rest,
+    /// The value the instance showed last; the reference pose before the first tick.
+    HoldLast,
+}
+
+impl UnanimatedChannels {
+    /// The pose such channels keep: `last` when they hold, none when they return to rest.
+    fn held(self, last: &[Trs]) -> Option<&[Trs]> {
+        match self {
+            Self::Rest => None,
+            Self::HoldLast => Some(last),
+        }
+    }
+}
+
 pub struct BehaviorInstance {
     behavior: Arc<CompiledBehavior>,
+    unanimated: UnanimatedChannels,
+    /// The last tick's pose, which the channels no generator animates keep in
+    /// [`UnanimatedChannels::HoldLast`].
+    held_pose: Vec<Trs>,
     states: Vec<NodeState>,
     variables: VariableStore,
     /// Each variable's initial value, as the first graph that declares it gives it.
@@ -123,8 +148,11 @@ impl BehaviorInstance {
         let variables = behavior.initial_values.clone();
         let initial_values = all_values(&variables);
         let names = behavior.names.clone();
+        let held_pose = behavior.rest_pose.clone();
         let mut instance = Self {
             behavior,
+            unanimated: UnanimatedChannels::Rest,
+            held_pose,
             states,
             variables,
             initial_values,
@@ -140,6 +168,13 @@ impl BehaviorInstance {
         };
         instance.bind_clips(clips);
         instance
+    }
+
+    /// Sets what the channels no generator animates show from the next tick on; held channels
+    /// start from the reference pose.
+    pub fn set_unanimated_channels(&mut self, unanimated: UnanimatedChannels) {
+        self.unanimated = unanimated;
+        self.held_pose.clone_from(&self.behavior.rest_pose);
     }
 
     /// Scripts the graph's random choices; the seed given to [`Self::new`] no longer matters.
@@ -332,8 +367,8 @@ impl BehaviorInstance {
     }
 
     /// Whether the running graphs are in a state they leave on `event`: the current state of an
-    /// active state machine, across swapped-in graphs, has a transition on it. Wildcards and
-    /// transition conditions are not considered.
+    /// active state machine, across swapped-in graphs, has a transition on it, its own or a
+    /// wildcard of the machine. Transition conditions are not considered.
     pub fn in_state_left_on(&self, event: EventId) -> bool {
         super::runtime::in_state_left_on(
             super::runtime::View {
@@ -342,6 +377,15 @@ impl BehaviorInstance {
             },
             event,
         )
+    }
+
+    /// Whether a state machine or selector, across swapped-in graphs, is still cross-fading
+    /// between two children: the pose is changing even when every clip holds its end.
+    pub fn is_blending(&self) -> bool {
+        super::runtime::is_blending(super::runtime::View {
+            behavior: &self.behavior,
+            states: &self.states,
+        })
     }
 
     pub fn variables(&self) -> &VariableStore {
@@ -420,6 +464,7 @@ impl BehaviorInstance {
             delivery: self.delivery,
             run_modifiers: false,
             copy_inputs: false,
+            held: self.unanimated.held(&self.held_pose),
         };
         if !ctx.states[root.index()].active {
             run_pass(&mut ctx, root, 0.0);
@@ -449,7 +494,8 @@ impl BehaviorInstance {
             );
         }
 
-        let mut pose = ctx.scratch.pool.take(&behavior.rest_pose);
+        let base = ctx.base();
+        let mut pose = ctx.scratch.pool.take(base);
         generate(&mut ctx, root, &mut pose);
         if let Err(error) = pose.resolve_additive(&behavior.rest_pose) {
             warn_once(
@@ -474,6 +520,9 @@ impl BehaviorInstance {
         std::mem::swap(&mut out.annotations, &mut self.scratch.annotations);
         out.graph_events.clear();
         std::mem::swap(&mut out.graph_events, &mut self.scratch.all_raised);
+        if self.unanimated == UnanimatedChannels::HoldLast {
+            self.held_pose.copy_from_slice(&out.local_pose);
+        }
         Ok(())
     }
 }
@@ -501,15 +550,17 @@ fn bind_clip_states(
     let mut report = GraphReport::default();
     let joint_count = behavior.joint_count();
     for (index, node) in behavior.nodes.iter().enumerate() {
-        let NodeKind::Clip(clip) = &node.kind else {
-            continue;
+        let requested = match &node.kind {
+            NodeKind::Clip(clip) => clip.animation.as_deref(),
+            NodeKind::Sequence(sequence) => sequence.sequence.as_deref(),
+            _ => continue,
         };
         let NodeData::Clip(state) = &mut states[index].data else {
             continue;
         };
         let file = behavior.file_of(NodeId(index as u32));
-        let animation = clip.animation.as_deref().unwrap_or_default();
-        let resolved = clip.animation.as_deref().and_then(|name| clips.clip(name));
+        let animation = requested.unwrap_or_default();
+        let resolved = requested.and_then(|name| clips.clip(name));
         let issue = match &resolved {
             None => Some(Issue::UnresolvedClip {
                 animation: animation.to_owned(),
@@ -529,8 +580,13 @@ fn bind_clip_states(
         } else {
             resolved
         };
+        let raises_events = matches!(node.kind, NodeKind::Sequence(_));
+        let marker_events = match &bound {
+            Some(bound) if raises_events => marker_events(&bound.clip, &behavior.names),
+            _ => Vec::new(),
+        };
         let time = state.time;
-        state.bind(bound);
+        state.bind(bound, marker_events);
         state.time = time;
     }
     report

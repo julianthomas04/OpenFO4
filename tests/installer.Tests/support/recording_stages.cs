@@ -22,6 +22,9 @@ namespace InstallerTests
         /// <summary>What <see cref="ExtractTextures"/> reports: whether every texture archive extracted.</summary>
         public bool TexturesExtractCleanly { get; set; } = true;
 
+        /// <summary>Runs inside <see cref="ExtractMeshArchives"/> after the inputs gate was opened, which is the part of a real extraction that is still going on while the lanes reading the inputs run.</summary>
+        public Action? MeshExtractionTail { get; set; }
+
         public void OnCall(string name, Action hook) => _hooks[name] = hook;
 
         private void Record(string name)
@@ -43,6 +46,7 @@ namespace InstallerTests
         {
             Record(nameof(ExtractMeshArchives));
             onInputsReady();
+            MeshExtractionTail?.Invoke();
             meshes.Complete();
             return MeshArchivesExtractCleanly;
         }
@@ -90,6 +94,8 @@ namespace InstallerTests
         public void ExtractCollision() => Record(nameof(ExtractCollision));
 
         public void ConvertAnimations() => Record(nameof(ConvertAnimations));
+
+        public void IndexBehaviorGraphModels() => Record(nameof(IndexBehaviorGraphModels));
 
         public void BakePalettes() => Record(nameof(BakePalettes));
 
