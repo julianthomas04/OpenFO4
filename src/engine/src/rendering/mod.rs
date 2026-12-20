@@ -4526,12 +4526,15 @@ impl State {
     /// notice (the HUD feedback holds its lines while the world is hidden). Called every frame,
     /// also with no notices. `world_shown` is whether the player can see the world this frame.
     fn dispatch_quest_notices(&mut self, notices: &[QuestNotice], world_shown: bool) {
-        let lines = self.quest_feedback.lines(notices.to_vec(), &self.sim);
-        for line in self.quest_feedback.release(lines, world_shown) {
+        let produced = self.quest_feedback.produce(notices.to_vec(), &self.sim);
+        for line in self.quest_feedback.release(produced.lines, world_shown) {
             self.hud.show_message(line);
         }
+        let released = self
+            .quest_feedback
+            .release_sounds(produced.sounds, world_shown);
         if let Some(audio) = &mut self.audio {
-            for event in quest_sounds::sounds_of(notices) {
+            for event in released {
                 audio.play_hud_event(event);
             }
         }
