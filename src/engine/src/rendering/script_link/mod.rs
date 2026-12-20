@@ -877,14 +877,16 @@ impl ScriptLink {
         }
     }
 
-    /// Forgets the animation waits of the script stacks the machine ended.
+    /// Forgets the animation and sound waits of the script stacks the machine ended.
     fn abandon_waits(&mut self, ended: Vec<LatentToken>) {
         for token in ended {
             self.animation_waits.abandon(token);
+            self.sound_waits.abandon(token);
         }
     }
 
-    /// Resumes the scripts whose `PlayAndWait` ended since the last frame.
+    /// Resumes the scripts whose `PlayAndWait` ended since the last frame. A wait whose script
+    /// stack ended was forgotten before, see `abandon_waits`.
     fn resume_sound_waits(&mut self, vm: &mut ScriptVm, dt: f32) {
         self.sound_waits.advance(dt);
         for (token, played_to_the_end) in self.sound_waits.take_completed() {

@@ -7985,6 +7985,7 @@ mod sound_wait {
 
     use super::*;
 
+    use super::animation_wait::log_while;
     use crate::rendering::script_link::SoundSeam;
     use crate::rendering::script_link::sound_fixture::{self, SOUND};
 
@@ -8216,5 +8217,28 @@ mod sound_wait {
         assert_eq!(tick_with(&mut link, &mut seam, 0.0), []);
         assert_eq!(tick_with(&mut link, &mut seam, 0.25), []);
         assert_eq!(tick_with(&mut link, &mut seam, 0.25), [message("True")]);
+    }
+
+    #[test]
+    fn a_wait_whose_script_was_detached_while_it_waits_goes_with_its_stack() {
+        let mut link = user("PlayAndWait", Host::Loops);
+        activate(&mut link);
+        link.vm
+            .as_mut()
+            .unwrap()
+            .detach(&crate::rendering::script_link::identity(WAITER));
+
+        let (resumed, log) = log_while(|| {
+            let first = run(&mut link);
+            link.sounds_cut();
+            (first, run(&mut link))
+        });
+
+        assert_eq!(resumed, (vec![], vec![]));
+        assert_eq!(
+            log.lines_at(tracing::Level::WARN),
+            Vec::<String>::new(),
+            "nothing completes the gone stack"
+        );
     }
 }

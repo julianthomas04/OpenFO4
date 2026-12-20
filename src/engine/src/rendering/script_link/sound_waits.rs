@@ -62,6 +62,13 @@ impl SoundWaits {
         self.waiting = still_playing;
     }
 
+    /// The script stack of `token` ended while it waited: the wait goes with it, and so does an end
+    /// it had already come to, as nothing is left to resume.
+    pub(super) fn abandon(&mut self, token: LatentToken) {
+        self.waiting.retain(|wait| wait.token != token);
+        self.completed.retain(|(completed, _)| *completed != token);
+    }
+
     /// The sounds were cut (the player left the world): whoever waits resumes with false.
     pub(super) fn cut(&mut self) {
         let completed = &mut self.completed;
@@ -129,6 +136,20 @@ mod tests {
         assert_eq!(waits.take_completed(), [(TOKEN, false)]);
         waits.cut();
         assert_eq!(waits.take_completed(), [(LatentToken(8), false)]);
+    }
+
+    #[test]
+    fn abandoning_a_wait_forgets_it_and_an_end_it_had_come_to_and_no_other() {
+        let mut waits = waiting(None);
+        waits.begin(LatentToken(8), ID + 1, Some(0.5));
+        waits.stopped(ID);
+        waits.advance(1.0);
+
+        waits.abandon(TOKEN);
+        waits.abandon(LatentToken(8));
+        waits.cut();
+
+        assert_eq!(waits.take_completed(), []);
     }
 
     #[test]
