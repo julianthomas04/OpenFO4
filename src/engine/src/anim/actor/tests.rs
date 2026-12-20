@@ -15,6 +15,8 @@ use crate::anim::behavior::{BoundClip, ClipSource};
 use crate::anim::clip::{Clip, Cycle, Interpolation, Keys, NodeTrack};
 use crate::anim::subgraphs::{PathClipSource, Perspective, Role, Subgraph, SubgraphSelector};
 
+mod furniture;
+
 const DT: f32 = 1.0 / 60.0;
 /// The longest a test waits for the graph to reach a state; every clip of the fixtures ends well
 /// within it, so reaching it means the state is never reached.
@@ -22,6 +24,7 @@ const MAX_WAIT_SECONDS: f32 = 30.0;
 const UNARMED: &str = r"Behaviors\Unarmed.hkx";
 const GUN: &str = r"Behaviors\Gun.hkx";
 const PIPBOY: &str = r"Behaviors\Pipboy.hkx";
+const FURNITURE: &str = r"Behaviors\Furniture.hkx";
 
 /// `Arm` x of each state's clip, so the pose tells which state plays.
 const UNARMED_IDLE: f32 = 1.0;
@@ -33,6 +36,13 @@ const PIPBOY_IDLE: f32 = 6.0;
 const PIPBOY_UP: f32 = 7.0;
 const PIPBOY_DOWN: f32 = 8.0;
 const GUN_EQUIP_FAST: f32 = 9.0;
+const FURNITURE_POSE: f32 = 10.0;
+
+/// The length of the furniture clip, and the seconds the furniture graph blends in over.
+const FURNITURE_SECONDS: f32 = 1.0;
+const FURNITURE_ENTRY_SECONDS: f32 = 0.5;
+/// When the furniture clip raises its mid-clip graph event and annotation, in the same frame.
+const FURNITURE_MIDPOINT: f32 = 0.5;
 
 struct Clips(TestClips);
 
@@ -70,6 +80,20 @@ fn unarmed_idle_clip() -> Clip {
     Clip::new("UnarmedIdle".to_owned(), 1.0, Cycle::Loop, tracks, vec![]).unwrap()
 }
 
+/// The furniture clip, annotated at its very start as the real ones are.
+fn furniture_clip() -> Clip {
+    arm_clip(
+        "Furniture",
+        FURNITURE_SECONDS,
+        FURNITURE_POSE,
+        &[
+            (0.00001, "CullBone.PipboyBone"),
+            (FURNITURE_MIDPOINT, "pipboyIdleRoot"),
+            (0.9, "ReevaluateGraphState"),
+        ],
+    )
+}
+
 fn clips() -> Clips {
     Clips(
         TestClips::default()
@@ -87,7 +111,10 @@ fn clips() -> Clips {
                     ],
                 ),
             )
-            .with("GunEquip.hkt", arm_clip("GunEquip", 0.5, GUN_EQUIP, &[]))
+            .with(
+                "GunEquip.hkt",
+                arm_clip("GunEquip", 0.5, GUN_EQUIP, &[(0.00001, "EquipStart")]),
+            )
             .with(
                 "GunEquipFast.hkt",
                 arm_clip("GunEquipFast", 0.4, GUN_EQUIP_FAST, &[]),
@@ -97,6 +124,7 @@ fn clips() -> Clips {
                 "GunUnequip.hkt",
                 arm_clip("GunUnequip", 0.5, GUN_UNEQUIP, &[]),
             )
+            .with("Furniture.hkt", furniture_clip())
             .with("PipIdle.hkt", arm_clip("PipIdle", 1.0, PIPBOY_IDLE, &[]))
             .with("PipUp.hkt", arm_clip("PipUp", 0.3, PIPBOY_UP, &[]))
             .with(
@@ -295,6 +323,26 @@ fn pipboy_graph() -> crate::anim::behavior::format::BehaviorFile {
     graph.file(machine)
 }
 
+/// As the real furniture graph: one state playing its clip once, which the start event enters
+/// again from itself with a smooth blend. `mode` is the clip's playback mode.
+fn furniture_graph(mode: &str) -> crate::anim::behavior::format::BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Furniture.hkx");
+    let start = graph.event("activateStartFromStand");
+    let no_perspective_switch = graph.event("idleChairSittingNoPerspectiveSwitch");
+    let get_up = graph.event("idleChairGetUp");
+    let clip = graph.clip_with_triggers(
+        "Furniture",
+        "Furniture.hkt",
+        mode,
+        vec![
+            trigger(FURNITURE_MIDPOINT, no_perspective_switch, false),
+            trigger(0.95, get_up, false),
+        ],
+    );
+    let root = entered_root(&mut graph, clip, start, Some(FURNITURE_ENTRY_SECONDS));
+    graph.file(root)
+}
+
 fn subgraph(ordinal: u32, role: Role, graph: &str) -> Subgraph {
     Subgraph {
         ordinal,
@@ -307,6 +355,24 @@ fn subgraph(ordinal: u32, role: Role, graph: &str) -> Subgraph {
     }
 }
 
+/// A selector that finds the test graph of each of `roles`, and nothing else.
+fn selector_of(roles: &[Role]) -> SubgraphSelector {
+    let subgraphs = roles
+        .iter()
+        .enumerate()
+        .map(|(ordinal, &role)| {
+            let graph = match role {
+                Role::Weapon => GUN,
+                Role::Pipboy => PIPBOY,
+                Role::Furniture => FURNITURE,
+                _ => UNARMED,
+            };
+            subgraph(ordinal as u32, role, graph)
+        })
+        .collect();
+    SubgraphSelector::new(subgraphs)
+}
+
 struct Actor {
     animator: ActorAnimator,
     events: Vec<ActorEvent>,
@@ -316,7 +382,8 @@ fn actor_with(roles: &[Role], draws: WeaponDraws) -> Result<Actor, AnimatorError
     let behaviors = TestBehaviors::default()
         .with(UNARMED, unarmed_graph(None))
         .with(GUN, gun_graph(draws, None))
-        .with(PIPBOY, pipboy_graph());
+        .with(PIPBOY, pipboy_graph())
+        .with(FURNITURE, furniture_graph("singlePlay"));
     actor_of(roles, behaviors)
 }
 
@@ -338,23 +405,11 @@ fn actor_seeded(
     behaviors: TestBehaviors,
     seed: u64,
 ) -> Result<Actor, AnimatorError> {
-    let subgraphs = roles
-        .iter()
-        .enumerate()
-        .map(|(ordinal, &role)| {
-            let graph = match role {
-                Role::Weapon => GUN,
-                Role::Pipboy => PIPBOY,
-                _ => UNARMED,
-            };
-            subgraph(ordinal as u32, role, graph)
-        })
-        .collect();
     let animator = ActorAnimator::new(
         compiled(&root_graph(), &mut TestBehaviors::default()),
         AnimatorAssets {
             seed,
-            selector: SubgraphSelector::new(subgraphs),
+            selector: selector_of(roles),
             perspective: Perspective::First,
             actor_keywords: Vec::new(),
             behaviors: Box::new(behaviors),
@@ -369,7 +424,11 @@ fn actor_seeded(
 }
 
 fn actor() -> Actor {
-    actor_with(&[Role::Mt, Role::Weapon, Role::Pipboy], WeaponDraws::Gun).unwrap()
+    actor_with(
+        &[Role::Mt, Role::Weapon, Role::Pipboy, Role::Furniture],
+        WeaponDraws::Gun,
+    )
+    .unwrap()
 }
 
 /// An animator of these test graphs (unarmed, weapon and Pip-Boy subgraphs), for tests of its

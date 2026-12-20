@@ -1,14 +1,18 @@
-//! Which graph fills the actor's swap slot (unarmed, a weapon's, the Pip-Boy's) and the graph-driven
-//! transitions between them: a weapon is drawn and sheathed by its graph, the Pip-Boy is raised
-//! and lowered by its graph, and only then does the slot change.
+//! Which graph fills the actor's swap slot (unarmed, a weapon's, the Pip-Boy's, a furniture's) and
+//! the graph-driven transitions between them: a weapon is drawn and sheathed by its graph, the
+//! Pip-Boy is raised and lowered by its graph, and only then does the slot change. A furniture's
+//! graph takes the slot when asked and gives it back when the actor leaves.
 
 use super::bindings::GraphBindings;
+use super::furniture::{FurnitureEnd, FurniturePhase, FurnitureProgress, START_EVENT};
 use super::inputs::ActorCommand;
 use super::outputs::{ActorEvent, WeaponStance};
+use super::swap::StartOrder;
 use crate::anim::behavior::Annotation;
 
 /// Longest a graph-driven transition may take; past it the transition completes without the
-/// graph's event, so a graph that never raises it cannot hold the slot forever.
+/// graph's event, so a graph that never raises it cannot hold the slot forever. This limit is ours,
+/// not derived from graph data.
 pub(crate) const TRANSITION_TIMEOUT_SECONDS: f32 = 5.0;
 
 /// What the animator does to the graph slot this tick.
@@ -27,6 +31,8 @@ pub(super) struct SwapRequest {
     /// Sent in the tick the swap takes effect, once the swapped-in graph runs and before the
     /// tick's pose is built.
     pub then_send: Option<&'static str>,
+    /// Where in that tick `then_send` reaches the new graph.
+    pub start_order: StartOrder,
     pub fade: SwapFade,
 }
 
@@ -56,8 +62,14 @@ pub(super) enum DrawSync {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum SwapTarget {
     Unarmed,
-    Weapon { keywords: Vec<String> },
+    Weapon {
+        keywords: Vec<String>,
+    },
     Pipboy,
+    /// A furniture with the keywords of its record (form keys).
+    Furniture {
+        keywords: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +78,7 @@ enum Slot {
     /// The weapon of this equip serial.
     Weapon(u64),
     Pipboy,
+    Furniture,
 }
 
 /// What the loadout reads from the graphs after a tick.
@@ -121,9 +134,14 @@ pub(super) struct Loadout {
     lowering_left: Option<f32>,
     /// False once the Pip-Boy graph failed to swap in; the Pip-Boy then raises and lowers at once.
     pipboy_available: bool,
+    /// The keywords of the furniture the actor was asked to use, until it is asked to leave.
+    furniture_wanted: Option<Vec<String>>,
+    furniture: FurnitureProgress,
+    leaving_furniture: bool,
+    furniture_exit_failed: bool,
     slot: Slot,
-    /// The slot the Pip-Boy replaced.
-    before_pipboy: Slot,
+    /// The slot the Pip-Boy or the furniture replaced.
+    before_overlay: Slot,
     phase: Phase,
     weapon_visible: bool,
     next_serial: u64,
@@ -138,8 +156,12 @@ impl Loadout {
             pipboy_wanted: false,
             lowering_left: None,
             pipboy_available: true,
+            furniture_wanted: None,
+            furniture: FurnitureProgress::Inactive,
+            leaving_furniture: false,
+            furniture_exit_failed: false,
             slot: Slot::Unarmed,
-            before_pipboy: Slot::Unarmed,
+            before_overlay: Slot::Unarmed,
             phase: Phase::Steady,
             weapon_visible: false,
             next_serial: 0,
@@ -161,6 +183,14 @@ impl Loadout {
                 self.drawn = true;
             }
             ActorCommand::Unequip => self.weapon = None,
+            ActorCommand::EnterFurniture { keywords } => self.want_furniture(keywords),
+            ActorCommand::LeaveFurniture => self.release_furniture(),
+            ActorCommand::PipboyOpen | ActorCommand::PipboyClose
+                if self.slot == Slot::Furniture =>
+            {
+                tracing::debug!("animation: {command:?} ignored while the actor uses furniture");
+                out.push(ActorEvent::PipboyCommandIgnored);
+            }
             ActorCommand::PipboyOpen | ActorCommand::PipboyClose if self.pipboy_arm_moving() => {
                 tracing::debug!("animation: {command:?} ignored while the Pip-Boy arm moves");
             }
@@ -201,6 +231,13 @@ impl Loadout {
         bindings: &GraphBindings,
         out: &mut Vec<ActorEvent>,
     ) -> Option<SlotAction> {
+        if self.slot == Slot::Furniture {
+            return (self.furniture_wanted.is_none() && !self.furniture_exit_failed)
+                .then(|| self.leave_furniture());
+        }
+        if self.furniture_wanted.is_some() && self.can_enter_furniture() {
+            return self.enter_furniture(out);
+        }
         if self.pipboy_wanted && self.pipboy_available {
             return self.raise_pipboy(bindings, out);
         }
@@ -237,7 +274,7 @@ impl Loadout {
                 self.phase = Phase::Sheathing { elapsed: 0.0 };
                 Some(SlotAction::Send(bindings.weapon.unequip))
             }
-            Slot::Weapon(_) | Slot::Pipboy => None,
+            Slot::Weapon(_) | Slot::Pipboy | Slot::Furniture => None,
         }
     }
 
@@ -336,19 +373,36 @@ impl Loadout {
         if self.slot == Slot::Pipboy && raised(bindings.pipboy.raised) {
             out.push(ActorEvent::PipboyRaised);
         }
+        if self.slot == Slot::Furniture {
+            self.furniture =
+                self.furniture
+                    .observe(FurnitureEnd::ClipEnd, graph.single_play_left(), dt);
+        }
     }
 
     /// The swap `target` could not be done; the graph that was in the slot keeps running.
     pub fn swap_failed(&mut self, target: &SwapTarget, out: &mut Vec<ActorEvent>) {
         self.phase = Phase::Steady;
+        if self.leaving_furniture {
+            self.leaving_furniture = false;
+            self.furniture_exit_failed = true;
+            self.slot = Slot::Furniture;
+            self.furniture = FurnitureProgress::Failed;
+            tracing::warn!(
+                "animation: failed to restore the unarmed graph after furniture; furniture graph remains"
+            );
+            return;
+        }
         match target {
             SwapTarget::Pipboy => {
                 self.pipboy_available = false;
-                self.slot = self.before_pipboy;
-                if matches!(self.slot, Slot::Weapon(_)) {
-                    self.show_weapon(out);
-                }
+                self.restore_before_overlay(out);
                 out.push(ActorEvent::PipboyRaised);
+            }
+            SwapTarget::Furniture { .. } => {
+                self.furniture_wanted = None;
+                self.furniture = FurnitureProgress::Failed;
+                self.restore_before_overlay(out);
             }
             SwapTarget::Weapon { .. } => {
                 if let Some(weapon) = &mut self.weapon {
@@ -359,6 +413,91 @@ impl Loadout {
             }
             SwapTarget::Unarmed => self.slot = Slot::Unarmed,
         }
+    }
+
+    pub fn swap_succeeded(&mut self) {
+        self.leaving_furniture = false;
+    }
+
+    /// Puts the slot back to what an overlay (the Pip-Boy, a furniture) replaced, whose graph
+    /// kept running because the overlay's did not swap in.
+    fn restore_before_overlay(&mut self, out: &mut Vec<ActorEvent>) {
+        self.slot = self.before_overlay;
+        if matches!(self.slot, Slot::Weapon(_)) {
+            self.show_weapon(out);
+        }
+    }
+
+    /// Takes the slot's current graph out of play for an overlay: the weapon in hand is hidden and
+    /// the slot remembered.
+    fn begin_overlay(&mut self, overlay: Slot, out: &mut Vec<ActorEvent>) {
+        self.hide_weapon(out);
+        self.before_overlay = self.slot;
+        self.slot = overlay;
+    }
+
+    pub fn furniture_phase(&self) -> FurniturePhase {
+        match (self.furniture, &self.furniture_wanted) {
+            (FurnitureProgress::Inactive, Some(_)) => FurniturePhase::Starting,
+            (progress, _) => progress.phase(),
+        }
+    }
+
+    fn want_furniture(&mut self, keywords: &[String]) {
+        if self.slot == Slot::Furniture || self.furniture_wanted.is_some() {
+            tracing::warn!(
+                "animation: asked to use furniture while another entry is pending or active; ignored"
+            );
+            return;
+        }
+        self.furniture_wanted = Some(keywords.to_vec());
+        self.furniture_exit_failed = false;
+        self.furniture = FurnitureProgress::Inactive;
+    }
+
+    fn release_furniture(&mut self) {
+        self.furniture_wanted = None;
+        self.furniture_exit_failed = false;
+        if self.slot != Slot::Furniture {
+            self.furniture = FurnitureProgress::Inactive;
+        }
+    }
+
+    /// Furniture waits for the Pip-Boy arm and for a weapon draw or holster to be over.
+    fn can_enter_furniture(&self) -> bool {
+        self.phase == Phase::Steady
+            && self.slot != Slot::Pipboy
+            && self.lowering_left.is_none()
+            && !(self.pipboy_wanted && self.pipboy_available)
+    }
+
+    fn enter_furniture(&mut self, out: &mut Vec<ActorEvent>) -> Option<SlotAction> {
+        let Some(keywords) = self.furniture_wanted.clone() else {
+            tracing::warn!(
+                "animation: cannot enter furniture: the pending furniture request is missing"
+            );
+            return None;
+        };
+        self.begin_overlay(Slot::Furniture, out);
+        self.furniture = FurnitureProgress::Starting { elapsed: 0.0 };
+        let mut action = swap(
+            SwapTarget::Furniture { keywords },
+            DrawSync::Keep,
+            Some(START_EVENT),
+        );
+        if let SlotAction::Swap(request) = &mut action {
+            request.start_order = StartOrder::BeforeFirstAdvance;
+        }
+        Some(action)
+    }
+
+    /// The unarmed graph replaces the furniture's at once; a weapon that is wanted meanwhile is
+    /// drawn by the ordinary path afterwards.
+    fn leave_furniture(&mut self) -> SlotAction {
+        self.slot = Slot::Unarmed;
+        self.furniture = FurnitureProgress::Inactive;
+        self.leaving_furniture = true;
+        swap(SwapTarget::Unarmed, DrawSync::Keep, None)
     }
 
     fn raise_pipboy(
@@ -375,9 +514,7 @@ impl Loadout {
                 _ => None,
             };
         }
-        self.hide_weapon(out);
-        self.before_pipboy = self.slot;
-        self.slot = Slot::Pipboy;
+        self.begin_overlay(Slot::Pipboy, out);
         self.phase = Phase::Raising { elapsed: 0.0 };
         Some(swap(
             SwapTarget::Pipboy,
@@ -412,13 +549,13 @@ impl Loadout {
         self.phase = Phase::Steady;
         let wanted = self.wanted_weapon().map(|weapon| weapon.serial);
         let comes_back = matches!(
-            (self.before_pipboy, wanted),
+            (self.before_overlay, wanted),
             (Slot::Weapon(before), Some(serial)) if before == serial
         );
-        if matches!(self.before_pipboy, Slot::Weapon(_)) && !comes_back {
+        if matches!(self.before_overlay, Slot::Weapon(_)) && !comes_back {
             out.push(ActorEvent::HolsterStarted);
         }
-        match (self.before_pipboy, wanted) {
+        match (self.before_overlay, wanted) {
             (Slot::Weapon(before), Some(serial)) if before == serial => {
                 self.slot = Slot::Weapon(serial);
                 self.show_weapon(out);
@@ -506,16 +643,76 @@ fn swap(target: SwapTarget, draw_sync: DrawSync, then_send: Option<&'static str>
         target,
         draw_sync,
         then_send,
+        start_order: StartOrder::AfterFirstAdvance,
         fade: SwapFade::EntryTransition,
     })
 }
 
-fn timed_out(transition: &str, elapsed: f32) -> bool {
+pub(super) fn timed_out(transition: &str, elapsed: f32) -> bool {
     let timed_out = elapsed > TRANSITION_TIMEOUT_SECONDS;
     if timed_out {
         tracing::warn!(
-            "animation: the {transition} did not end within {TRANSITION_TIMEOUT_SECONDS} s; moving on without the graph"
+            "animation: the {transition} did not end within {TRANSITION_TIMEOUT_SECONDS} s; treating the transition as complete"
         );
     }
     timed_out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::test_support::SharedBuffer;
+
+    #[test]
+    fn failed_furniture_exit_keeps_the_furniture_slot_and_reports_failure() {
+        use super::super::first_person::FIRST_PERSON_BINDINGS;
+        let mut loadout = Loadout::unarmed();
+        loadout.slot = Slot::Furniture;
+        loadout.furniture = FurnitureProgress::Ended;
+        loadout.leave_furniture();
+        loadout.swap_failed(&SwapTarget::Unarmed, &mut Vec::new());
+        assert_eq!(loadout.slot, Slot::Furniture);
+        assert_eq!(loadout.furniture_phase(), FurniturePhase::Failed);
+        assert!(
+            loadout
+                .plan(&FIRST_PERSON_BINDINGS, &mut Vec::new())
+                .is_none()
+        );
+        loadout.command(&ActorCommand::LeaveFurniture, &mut Vec::new());
+        assert!(matches!(
+            loadout.plan(&FIRST_PERSON_BINDINGS, &mut Vec::new()),
+            Some(SlotAction::Swap(SwapRequest {
+                target: SwapTarget::Unarmed,
+                ..
+            }))
+        ));
+        loadout.swap_succeeded();
+        assert_eq!(loadout.furniture_phase(), FurniturePhase::Inactive);
+        assert_eq!(loadout.slot, Slot::Unarmed);
+    }
+
+    #[test]
+    fn a_second_pending_entry_does_not_replace_the_first() {
+        let mut loadout = Loadout::unarmed();
+        loadout.want_furniture(&["first".to_owned()]);
+        loadout.want_furniture(&["second".to_owned()]);
+        assert_eq!(loadout.furniture_wanted, Some(vec!["first".to_owned()]));
+        assert_eq!(loadout.furniture_phase(), FurniturePhase::Starting);
+    }
+
+    #[test]
+    fn entering_without_a_pending_request_does_not_change_the_slot() {
+        let mut loadout = Loadout::unarmed();
+        let log = SharedBuffer::default();
+        let guard = log.capture("warn");
+        assert_eq!(loadout.enter_furniture(&mut Vec::new()), None);
+        drop(guard);
+        assert_eq!(loadout.slot, Slot::Unarmed);
+        assert_eq!(loadout.furniture_phase(), FurniturePhase::Inactive);
+        assert!(
+            log.drain()
+                .contains("the pending furniture request is missing"),
+            "the refusal is not logged"
+        );
+    }
 }

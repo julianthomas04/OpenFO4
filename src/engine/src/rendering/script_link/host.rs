@@ -401,25 +401,29 @@ impl ScriptWorld {
 
 /// What `Actor.GetSitState` answers for the player's furniture phase (`None`: in no furniture).
 ///
-/// ASSUMED: 3 while the player is seated in the furniture, 4 while it stands up, 0 otherwise,
-/// the entering phase included. Evidence:
-/// - The public Creation Kit wiki, as relayed by search summaries (the pages themselves were not
-///   read): 0 is not sitting, 3 is sitting, 4 is sitting and wants to stand; "wants to sit" is 1
-///   or 2, the summaries contradict each other.
-/// - A forum post, also by summary: the state reads 4 from the exit key press through the exit
-///   animation.
-/// - MEASURED in the original: the console's `getsitting` read 0 while the player moved onto the
-///   marker (at 1.34 s, already on it) and 2 only during the clip. Console 0 and Papyrus 0 both
-///   mean not sitting, so the measurement decides the entering phase: 0. The console 2 is the
-///   console condition, not the script function, and is not mapped to a value here.
+/// 2 for the whole `Seated` phase, 4 while it stands up, 0 otherwise, the entering phase
+/// included. In single-animation furniture `Seated` is the furniture's clip and the clip's end
+/// releases the player, so there the phase and "the clip plays" are the same. Furniture with
+/// several states (a seated idle loop, the cryo pod, terminals) is not handled yet: what the
+/// original answers once such a clip has ended and the player stays in the furniture is not
+/// measured, and this mapping would still answer 2. Evidence:
+/// - MEASURED in the original, in saves the user played: the console's `getsitting` read 2
+///   during the vault panel's furniture clip (runs `pf_cr2_panel`, from `vault_panel_s6`) and 0
+///   in the Pip-Boy pickup runs (`pf_cr2_pickup`, from `vault_auto_1109`) while the player moved
+///   onto the marker, at 1.34 s already on it. The Papyrus page for `GetSitState` documents 2 as "in the process of sitting
+///   down (playing the animation)" and 0 as not sitting, so the console reading is taken as the
+///   function's answer.
+/// - ASSUMED: 4 while the player stands up, from the public Creation Kit wiki (a summary of it:
+///   4 is sitting and wants to stand) and a forum post that reads 4 from the exit key press
+///   through the exit animation. Neither was measured.
 ///
 /// The vault door control panel's script requires `GetSitState() == 0`: 0 lets it go on, any
-/// other value stops it. Only 0 against not-0 matters on that route, so a wrong guess for 3 or
+/// other value stops it. Only 0 against not-0 matters on that route, so a wrong guess for 2 or
 /// 4 changes nothing there.
 fn sit_state_of(phase: Option<FurniturePhase>) -> SitState {
     match phase {
         None | Some(FurniturePhase::Entering) => SitState::NotSitting,
-        Some(FurniturePhase::Seated) => SitState::Sitting,
+        Some(FurniturePhase::Seated) => SitState::SittingDown,
         Some(FurniturePhase::Leaving) => SitState::WantsToStand,
     }
 }

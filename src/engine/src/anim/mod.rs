@@ -25,6 +25,8 @@ mod real_install_footsteps;
 #[cfg(test)]
 mod real_install_furniture_activate;
 #[cfg(test)]
+mod real_install_furniture_slot;
+#[cfg(test)]
 mod real_install_movement_type;
 #[cfg(test)]
 mod real_install_object_graph;

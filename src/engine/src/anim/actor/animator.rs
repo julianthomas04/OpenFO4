@@ -2,12 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::bindings::GraphBindings;
+use super::furniture::{FORCE_FIRST_PERSON, FurniturePhase, forces_first_person};
 use super::inputs::{ActorCommand, LocomotionSignals};
 use super::loadout::{
     DrawSync, GraphState, Loadout, SlotAction, SwapFade, SwapRequest, SwapTarget,
 };
 use super::locomotion::LocomotionTracker;
 use super::outputs::{self, ActorEvent, WeaponStance};
+use super::swap::{StartOrder, StartPass};
 use crate::anim::behavior::format::VariableType;
 use crate::anim::behavior::{
     ActiveClip, AnimOutput, AnnotationFilter, BehaviorInstance, BehaviorResolver, CompiledBehavior,
@@ -35,6 +37,8 @@ pub struct AnimatorAssets {
 pub enum AnimatorError {
     #[error("no {situation} subgraph applies to the actor")]
     NoSubgraph { situation: &'static str },
+    #[error("the furniture graph '{graph}' does not declare start event '{event}'")]
+    MissingFurnitureStart { graph: String, event: &'static str },
     #[error("the {situation} subgraph '{graph}' cannot be swapped in: {source}")]
     Swap {
         situation: &'static str,
@@ -69,6 +73,7 @@ pub struct ActorAnimator {
     /// Movement type names by the state the graphs' state tags select them with.
     movement_types: HashMap<i32, Arc<str>>,
     buffers: TickBuffers,
+    start_pass: StartPass,
 }
 
 /// What one tick builds, kept so ticks do not allocate.
@@ -111,6 +116,7 @@ impl ActorAnimator {
             active_state_path: Vec::new(),
             movement_types,
             buffers: TickBuffers::default(),
+            start_pass: StartPass::default(),
         };
         animator.swap_in(&SwapTarget::Unarmed, SwapBlend::Immediate)?;
         Ok(animator)
@@ -165,8 +171,10 @@ impl ActorAnimator {
             }
         }
 
+        self.start_pass.run(&mut self.instance, &buffers.typed)?;
         self.instance
             .tick_into(dt, &buffers.typed, &buffers.event_ids, &mut buffers.output)?;
+        self.start_pass.lead(&mut buffers.output);
         let output = &buffers.output;
         let names = self.instance.names();
         let raised = output.graph_events.iter().map(|&id| names.event_name(id));
@@ -223,6 +231,12 @@ impl ActorAnimator {
         self.loadout.pipboy_holds_slot()
     }
 
+    /// Where the furniture animation is after the last tick. The slot keeps the end of a
+    /// furniture's clip until the actor is told to leave.
+    pub fn furniture_phase(&self) -> FurniturePhase {
+        self.loadout.furniture_phase()
+    }
+
     /// The scalar value of the graph variable `name` after the last tick; `None` when no loaded
     /// graph declares it or it holds no scalar.
     pub fn variable(&self, name: &str) -> Option<f32> {
@@ -246,6 +260,12 @@ impl ActorAnimator {
             .iter()
             .map(|&event| names.event_name(event).to_owned())
             .collect()
+    }
+
+    /// Replaces the graph selector, so a test can make the swaps that follow fail or succeed.
+    #[cfg(test)]
+    pub fn replace_selector(&mut self, selector: SubgraphSelector) {
+        self.assets.selector = selector;
     }
 
     /// The active clip generators after the last tick, with their clip times.
@@ -281,15 +301,24 @@ impl ActorAnimator {
         };
         match self.swap_in(&request.target, blend) {
             Ok(()) => {
+                self.loadout.swap_succeeded();
                 self.apply_draw_sync(request.draw_sync);
                 if let Some(event) = request.then_send {
-                    match self.instance.names().event_id(event) {
-                        Some(id) => self.instance.raise_after_advance(id),
-                        None => warn_unknown_event(event),
+                    match (self.instance.names().event_id(event), request.start_order) {
+                        (Some(id), StartOrder::AfterFirstAdvance) => {
+                            self.instance.raise_after_advance(id);
+                        }
+                        (Some(id), StartOrder::BeforeFirstAdvance) => self.start_pass.schedule(id),
+                        (None, _) => warn_unknown_event(event),
                     }
                 }
             }
             Err(error) => {
+                if let SwapTarget::Furniture { keywords } = &request.target {
+                    tracing::warn!(
+                        "animation: the furniture with keywords {keywords:?} cannot be animated: {error}"
+                    );
+                }
                 warn_once(&format!("actor-swap:{error}"), || {
                     format!("animation: {error}; the current graph keeps playing")
                 });
@@ -326,6 +355,14 @@ impl ActorAnimator {
             SwapTarget::Unarmed => (Situation::Unarmed, "unarmed"),
             SwapTarget::Weapon { keywords } => (Situation::Weapon { keywords }, "weapon"),
             SwapTarget::Pipboy => (Situation::Pipboy, "Pip-Boy"),
+            SwapTarget::Furniture { keywords } => {
+                if !forces_first_person(keywords) {
+                    tracing::debug!(
+                        "animation: furniture {keywords:?} lacks the keyword {FORCE_FIRST_PERSON}; animated in first person all the same"
+                    );
+                }
+                (Situation::Furniture { keywords }, "furniture")
+            }
         };
         let subgraph = self
             .assets
@@ -338,6 +375,18 @@ impl ActorAnimator {
             .ok_or(AnimatorError::NoSubgraph { situation: label })?;
         let graph = subgraph.behavior_graph.clone();
         let anim_paths = subgraph.anim_paths.clone();
+        if matches!(target, SwapTarget::Furniture { .. })
+            && let Some(file) = self.assets.behaviors.behavior(&graph)
+            && !file
+                .events
+                .iter()
+                .any(|event| event == super::furniture::START_EVENT)
+        {
+            return Err(AnimatorError::MissingFurnitureStart {
+                graph,
+                event: super::furniture::START_EVENT,
+            });
+        }
         let report = self
             .instance
             .swap_graph_blending(

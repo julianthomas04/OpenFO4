@@ -9,22 +9,22 @@ use super::clip::{Clip, Cycle};
 use super::player::{AnimPlayer, FiredMarker};
 use super::real_install_self_animation::Install;
 
-const FRAME_SECONDS: f32 = 1.0 / 60.0;
+pub(super) const FRAME_SECONDS: f32 = 1.0 / 60.0;
 /// The converted clips state their times to the millisecond.
-const DATA_PRECISION_SECONDS: f32 = 0.0005;
+pub(super) const DATA_PRECISION_SECONDS: f32 = 0.0005;
 /// The clip lengths are given to the centisecond.
-const LENGTH_PRECISION_SECONDS: f32 = 0.005;
+pub(super) const LENGTH_PRECISION_SECONDS: f32 = 0.005;
 const NORMAL_SPEED: f32 = 1.0;
 const START_SECONDS: f32 = 0.0;
 
-struct FurnitureClip {
-    name: &'static str,
-    length_seconds: f32,
+pub(super) struct FurnitureClip {
+    pub(super) name: &'static str,
+    pub(super) length_seconds: f32,
     /// Every annotation of the clip with its time in the data.
-    annotations: &'static [(&'static str, f32)],
+    pub(super) annotations: &'static [(&'static str, f32)],
 }
 
-const PIPBOY_PICKUP: FurnitureClip = FurnitureClip {
+pub(super) const PIPBOY_PICKUP: FurnitureClip = FurnitureClip {
     name: "Furniture/Pipboy/Activate",
     length_seconds: 19.33,
     annotations: &[
@@ -43,7 +43,7 @@ const PIPBOY_PICKUP: FurnitureClip = FurnitureClip {
     ],
 };
 
-const VAULT_CONSOLE: FurnitureClip = FurnitureClip {
+pub(super) const VAULT_CONSOLE: FurnitureClip = FurnitureClip {
     name: "Furniture/VaultConsole/Activate",
     length_seconds: 11.0,
     annotations: &[

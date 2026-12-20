@@ -23,10 +23,12 @@ use crate::bethesda_space::UNITS_FROM_ENGINE;
 
 /// The first-person unit below the meshes folder, as graphs and race data name it.
 const UNIT: &str = r"Actors\Character\_1stPerson";
+/// The character unit that holds the graphs furniture's race data names, shared with the other
+/// character units.
+const SHARED_UNIT: &str = r"Actors\Character";
 /// The unit's animation folder, as the race's animation paths name it.
 const ANIMATIONS_ROOT: &str = r"Actors\Character\_1stPerson\Animations";
 const CHARACTER_FILE: &str = r"Characters\FirstPerson.hkx";
-/// Editor id of the player's race.
 /// The editor id of the player's race.
 pub const PLAYER_RACE: &str = "HumanRace";
 
@@ -188,6 +190,9 @@ pub fn load_first_person_animation(
     let skeleton = Arc::new(library.load_rig_skeleton()?);
 
     let mut files = BehaviorFiles::open(asset_root, UNIT)?;
+    if let Err(error) = files.include_shared_behaviors(SHARED_UNIT) {
+        tracing::warn!("first-person animation: furniture graphs are unavailable: {error}");
+    }
     let character = files.character(CHARACTER_FILE)?;
     let root_name =
         character
