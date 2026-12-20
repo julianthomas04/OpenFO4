@@ -540,6 +540,7 @@ mod tests {
         );
         assert_eq!(entity_cell, HashMap::new());
     }
+
     /// A taken item is in the cell's removed set, so no registration builds its body again. A
     /// script hiding and showing it before its rows were hidden must leave it there.
     #[test]

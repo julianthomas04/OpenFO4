@@ -3869,6 +3869,7 @@ mod primitive_colliders {
         assert_eq!(distance_down_onto_the_box(&context), None);
         assert!(ray_down_beside_the_box(&context, Vec3::new(50.0, 0.0, 0.0)).is_some());
     }
+
     #[test]
     fn unloading_the_cell_removes_the_marker_box() {
         let mut context = cell_with_marker();
