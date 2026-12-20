@@ -12,15 +12,24 @@ namespace AssetConverter
         public static string? Text(IFormLinkGetter link) => link.IsNull ? null : link.FormKey.ToString();
     }
 
-    /// <summary>One condition as table columns. <see cref="Owner"/> and <see cref="Ord"/> locate it in its table and are set by <see cref="ConditionTable"/>.</summary>
+    internal static class DistinctKeys
+    {
+        /// <summary>Rejects a record whose sub-items repeat an id the database keys them by, so no row silently replaces another.</summary>
+        public static void Require<T>(IEnumerable<T> ids, string subject, string what) where T : notnull
+        {
+            var repeated = ids.GroupBy(id => id).FirstOrDefault(group => group.Count() > 1);
+            if (repeated is not null)
+                throw new UnsupportedEsmDataException($"{subject}: the {what} id {repeated.Key} appears {repeated.Count()} times, and the database keys each {what} by its id.");
+        }
+    }
+
+    /// <summary>One condition as table columns. <see cref="Ord"/> locates it under its owner and is set by <see cref="ConditionTable"/>.</summary>
     internal sealed record ConditionRow(
         int Function, int CompareOperator, bool OrFlag, int Flags, double? CompareValue, string? CompareGlobal, int RunOn, string? Reference,
         int Param1Number, string? Param1Record, string? Param1String,
         int Param2Number, string? Param2Record, string? Param2String,
         int Param3)
     {
-        public object? Owner { get; init; }
-
         public int Ord { get; init; }
     }
 
@@ -64,20 +73,35 @@ namespace AssetConverter
             || type is Condition.ParameterType.ActorValue or Condition.ParameterType.EquipType;
     }
 
-    /// <summary>Writes the conditions of one owner (a form key or a row id) into a condition table whose owner column is named by the caller.</summary>
+    /// <summary>
+    /// Writes the conditions of one owner into a condition table. The owner is one column (a form key or a row id) or several, for
+    /// conditions nested in a record's sub-item (a scene phase, a start scene entry of a scene action).
+    /// </summary>
     internal static class ConditionTable
     {
         public static Task InsertAsync(SqliteConnection conn, SqliteTransaction transaction, string table, string ownerColumn,
-            object ownerKey, IReadOnlyList<IConditionGetter>? conditions, string subject)
+            object ownerKey, IReadOnlyList<IConditionGetter>? conditions, string subject) =>
+            InsertAsync(conn, transaction, table, [(ownerColumn, ownerKey)], conditions, subject);
+
+        public static Task InsertAsync(SqliteConnection conn, SqliteTransaction transaction, string table,
+            IReadOnlyList<(string Column, object Key)> owner, IReadOnlyList<IConditionGetter>? conditions, string subject)
         {
             var rows = (conditions ?? [])
-                .Select((condition, ord) => ConditionMapper.Map(condition, $"{subject} condition {ord}") with { Owner = ownerKey, Ord = ord })
+                .Select((condition, ord) =>
+                {
+                    var parameters = new DynamicParameters(ConditionMapper.Map(condition, $"{subject} condition {ord}") with { Ord = ord });
+                    for (int position = 0; position < owner.Count; position++)
+                        parameters.Add($"Owner{position}", owner[position].Key);
+                    return parameters;
+                })
                 .ToList();
+            string ownerColumns = string.Join(", ", owner.Select(part => part.Column));
+            string ownerValues = string.Join(", ", owner.Select((_, position) => $"@Owner{position}"));
             return conn.ExecuteAsync(
                 $@"INSERT OR REPLACE INTO {table}
-                    ({ownerColumn}, ord, function, compare_op, or_flag, flags, compare_value, compare_global, run_on, reference,
+                    ({ownerColumns}, ord, function, compare_op, or_flag, flags, compare_value, compare_global, run_on, reference,
                      param1_num, param1_record, param1_string, param2_num, param2_record, param2_string, param3)
-                  VALUES (@Owner, @Ord, @Function, @CompareOperator, @OrFlag, @Flags, @CompareValue, @CompareGlobal, @RunOn, @Reference,
+                  VALUES ({ownerValues}, @Ord, @Function, @CompareOperator, @OrFlag, @Flags, @CompareValue, @CompareGlobal, @RunOn, @Reference,
                           @Param1Number, @Param1Record, @Param1String, @Param2Number, @Param2Record, @Param2String, @Param3)",
                 rows, transaction);
         }

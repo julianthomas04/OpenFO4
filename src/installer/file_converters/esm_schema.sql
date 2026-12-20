@@ -1568,7 +1568,42 @@ CREATE TABLE IF NOT EXISTS dialog_topics (
 );
 CREATE TABLE IF NOT EXISTS topic_infos (
     form_key TEXT PRIMARY KEY,          -- dialog_responseses.form_key
-    topic TEXT NOT NULL                 -- dialog_topics.form_key
+    topic TEXT NOT NULL,                -- dialog_topics.form_key
+    ord INTEGER NOT NULL DEFAULT 0,     -- the INFO's place under its topic in the record order
+    flags INTEGER NOT NULL DEFAULT 0    -- ENAM flags (xEdit): 2 random, 4 say once, 8192 audio output override, ...
+);
+CREATE TABLE IF NOT EXISTS topic_info_conditions (
+    info TEXT NOT NULL REFERENCES topic_infos(form_key),
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition columns as in quest_dialogue_conditions
+    compare_op INTEGER NOT NULL,
+    or_flag INTEGER NOT NULL,
+    flags INTEGER NOT NULL DEFAULT 0,
+    compare_value REAL,
+    compare_global TEXT,
+    run_on INTEGER NOT NULL,
+    reference TEXT,
+    param1_num INTEGER,
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (info, ord)
+);
+-- One row for each TRDA response of an INFO. speaker (ANAM) and output_override (ONAM) belong to the INFO and repeat on its responses.
+CREATE TABLE IF NOT EXISTS info_responses (
+    info TEXT NOT NULL REFERENCES topic_infos(form_key),
+    response_number INTEGER NOT NULL,   -- TRDA Response number, the _<n> of the voice file
+    ord INTEGER NOT NULL,
+    text TEXT,                          -- NAM1
+    emotion TEXT,                       -- TRDA Emotion keyword
+    sound TEXT,                         -- TRDA Sound File
+    speaker TEXT,                       -- INFO ANAM
+    output_override TEXT,               -- INFO ONAM, applies when topic_infos.flags has 8192
+    stop_on_scene_end INTEGER NOT NULL, -- WZMD Stop on Scene End, 1 when present
+    PRIMARY KEY (info, response_number)
 );
 CREATE TABLE IF NOT EXISTS dialog_views              (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS dual_cast_datas           (form_key TEXT PRIMARY KEY, editor_id TEXT);
@@ -1674,10 +1709,180 @@ CREATE TABLE IF NOT EXISTS pack_ins                  (form_key TEXT PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS reference_groups          (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS reverb_parameterses       (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS scene_collections         (form_key TEXT PRIMARY KEY, editor_id TEXT);
+-- SCEN, field names after xEdit's wbDefinitionsFO4.pas. A quest stage of -1 in an SCQS (none) is stored as NULL.
 CREATE TABLE IF NOT EXISTS scenes (
     form_key TEXT PRIMARY KEY,
     editor_id TEXT,
-    quest TEXT                          -- the scene's parent quest, NULL when the record names none
+    quest TEXT,                         -- the scene's parent quest (PNAM), NULL when the record names none
+    flags INTEGER NOT NULL DEFAULT 0,   -- FNAM: 1 begin on quest start, 2 stop on quest end, 4 show all text, 16 interruptible, ...
+    last_action_index INTEGER,          -- INAM
+    quest_stage_on_begin INTEGER,       -- SCQS On Begin
+    quest_stage_on_end INTEGER,         -- SCQS On End
+    template_scene TEXT,                -- TNAM
+    camera_distance REAL,               -- CNAM
+    dialogue_distance REAL,             -- ACTV
+    fov_override REAL,                  -- CRIS
+    death_behavior INTEGER,             -- VNAM Death
+    combat_behavior INTEGER,            -- VNAM Combat
+    player_dialogue_behavior INTEGER,   -- VNAM Player Dialogue
+    observe_combat_behavior INTEGER,    -- VNAM Observe Combat
+    notes TEXT,                         -- NNAM
+    xnam_index INTEGER                  -- XNAM
+);
+CREATE TABLE IF NOT EXISTS scene_keywords (
+    scene TEXT NOT NULL REFERENCES scenes(form_key),
+    ord INTEGER NOT NULL,
+    keyword TEXT NOT NULL,
+    PRIMARY KEY (scene, ord)
+);
+CREATE TABLE IF NOT EXISTS scene_conditions (
+    scene TEXT NOT NULL REFERENCES scenes(form_key),
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition columns as in quest_dialogue_conditions
+    compare_op INTEGER NOT NULL,
+    or_flag INTEGER NOT NULL,
+    flags INTEGER NOT NULL DEFAULT 0,
+    compare_value REAL,
+    compare_global TEXT,
+    run_on INTEGER NOT NULL,
+    reference TEXT,
+    param1_num INTEGER,
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (scene, ord)
+);
+CREATE TABLE IF NOT EXISTS scene_actors (
+    scene TEXT NOT NULL REFERENCES scenes(form_key),
+    alias_id INTEGER NOT NULL,          -- ALID, an alias of the scene's quest
+    ord INTEGER NOT NULL,
+    flags INTEGER NOT NULL,             -- LNAM: 1 no player activation, 2 optional, 4 run only scene packages, 8 no command state
+    behaviour_flags INTEGER NOT NULL,   -- DNAM: 1 death pause, 2 death end, 4 combat pause, 8 combat end, ...
+    PRIMARY KEY (scene, alias_id)
+);
+CREATE TABLE IF NOT EXISTS scene_phases (
+    scene TEXT NOT NULL REFERENCES scenes(form_key),
+    phase_index INTEGER NOT NULL,       -- 0-based place of the phase in the record
+    name TEXT,                          -- NAM0
+    editor_width INTEGER,               -- WNAM
+    flags INTEGER NOT NULL DEFAULT 0,   -- FNAM: 1 start walk-away phase, 2 don't run end scripts on scene jump, 4 start inherit in templated scenes
+    stage_on_start INTEGER,             -- SCQS On Start
+    stage_on_completion INTEGER,        -- SCQS On Completion
+    PRIMARY KEY (scene, phase_index)
+);
+CREATE TABLE IF NOT EXISTS scene_phase_conditions (
+    scene TEXT NOT NULL,
+    phase_index INTEGER NOT NULL,
+    kind TEXT NOT NULL,                 -- 'start' (before the first NEXT) or 'completion' (between the two NEXT markers)
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition columns as in quest_dialogue_conditions
+    compare_op INTEGER NOT NULL,
+    or_flag INTEGER NOT NULL,
+    flags INTEGER NOT NULL DEFAULT 0,
+    compare_value REAL,
+    compare_global TEXT,
+    run_on INTEGER NOT NULL,
+    reference TEXT,
+    param1_num INTEGER,
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (scene, phase_index, kind, ord),
+    FOREIGN KEY (scene, phase_index) REFERENCES scene_phases(scene, phase_index)
+);
+CREATE TABLE IF NOT EXISTS scene_actions (
+    scene TEXT NOT NULL REFERENCES scenes(form_key),
+    ord INTEGER NOT NULL,               -- the action's place in the record, its key: INAM repeats within some scenes
+    action_index INTEGER NOT NULL,      -- INAM
+    type INTEGER NOT NULL,              -- ANAM: 0 dialogue, 1 package, 2 timer, 3 player dialogue, 4 start scene, 5 NPC response dialogue, 6 radio
+    name TEXT,                          -- NAM0
+    alias_id INTEGER NOT NULL,          -- ALID, the acting alias
+    flags INTEGER NOT NULL DEFAULT 0,   -- FNAM: 65536 looping, 524288 ignore for completion, ...
+    start_phase INTEGER NOT NULL,       -- SNAM
+    end_phase INTEGER NOT NULL,         -- ENAM
+    topic TEXT,                         -- DATA: the topic of a dialogue or radio action
+    loop_max REAL,                      -- DMAX
+    loop_min REAL,                      -- DMIN
+    fov_on_player REAL,                 -- CRIS FOV On Player Camera
+    camera_rate REAL,                   -- CRIS Rate Of Camera Change
+    emotion_type INTEGER,               -- DEMO
+    emotion_value INTEGER,              -- DEVA
+    dialogue_subtype TEXT,              -- VENC of a dialogue or radio action
+    audio_output_override TEXT,         -- ONAM, a sound output model
+    anim_arch_type TEXT,                -- PNAM keyword
+    timer_max REAL,                     -- SNAM of a timer action
+    timer_min REAL,                     -- TNAM
+    timer_stage INTEGER,                -- SCQS of a timer action, set when the timer ends
+    target_alias INTEGER,               -- DTGT
+    play_sound TEXT,                    -- HTID of a radio action
+    start_scene_topic BLOB,             -- STSC of a start scene action ("Topic?" in xEdit), raw form id bytes
+    end_scene_say_greeting INTEGER,     -- HTID marker of a start scene action
+    PRIMARY KEY (scene, ord)
+);
+CREATE TABLE IF NOT EXISTS scene_action_packages (
+    scene TEXT NOT NULL,
+    action_ord INTEGER NOT NULL,        -- scene_actions.ord
+    ord INTEGER NOT NULL,
+    package TEXT NOT NULL,
+    PRIMARY KEY (scene, action_ord, ord),
+    FOREIGN KEY (scene, action_ord) REFERENCES scene_actions(scene, ord)
+);
+CREATE TABLE IF NOT EXISTS scene_action_aliases (
+    scene TEXT NOT NULL,
+    action_ord INTEGER NOT NULL,        -- scene_actions.ord
+    role TEXT NOT NULL,                 -- 'player_headtrack' (HTID) or 'npc_headtrack' (DTID)
+    ord INTEGER NOT NULL,
+    alias_id INTEGER NOT NULL,
+    PRIMARY KEY (scene, action_ord, role, ord),
+    FOREIGN KEY (scene, action_ord) REFERENCES scene_actions(scene, ord)
+);
+CREATE TABLE IF NOT EXISTS scene_action_responses (
+    scene TEXT NOT NULL,
+    action_ord INTEGER NOT NULL,        -- scene_actions.ord
+    slot TEXT NOT NULL,                 -- player_positive, player_negative, player_neutral, player_question, npc_positive, ...
+    topic TEXT,
+    subtype TEXT,                       -- the slot's dialogue subtype keyword
+    PRIMARY KEY (scene, action_ord, slot),
+    FOREIGN KEY (scene, action_ord) REFERENCES scene_actions(scene, ord)
+);
+CREATE TABLE IF NOT EXISTS scene_action_start_scenes (
+    scene TEXT NOT NULL,
+    action_ord INTEGER NOT NULL,        -- scene_actions.ord
+    ord INTEGER NOT NULL,
+    target_scene TEXT,                  -- LCEP
+    phase_index INTEGER,                -- INTT
+    start_phase_name TEXT,              -- SSPN
+    PRIMARY KEY (scene, action_ord, ord),
+    FOREIGN KEY (scene, action_ord) REFERENCES scene_actions(scene, ord)
+);
+CREATE TABLE IF NOT EXISTS scene_action_start_scene_conditions (
+    scene TEXT NOT NULL,
+    action_ord INTEGER NOT NULL,        -- scene_actions.ord
+    start_ord INTEGER NOT NULL,         -- scene_action_start_scenes.ord
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition columns as in quest_dialogue_conditions
+    compare_op INTEGER NOT NULL,
+    or_flag INTEGER NOT NULL,
+    flags INTEGER NOT NULL DEFAULT 0,
+    compare_value REAL,
+    compare_global TEXT,
+    run_on INTEGER NOT NULL,
+    reference TEXT,
+    param1_num INTEGER,
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (scene, action_ord, start_ord, ord),
+    FOREIGN KEY (scene, action_ord, start_ord) REFERENCES scene_action_start_scenes(scene, action_ord, ord)
 );
 CREATE TABLE IF NOT EXISTS shader_particle_geometries (
     form_key TEXT PRIMARY KEY,
