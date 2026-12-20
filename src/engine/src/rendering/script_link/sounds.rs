@@ -17,6 +17,28 @@ fn seconds_of(length: SoundLength) -> Option<f32> {
     }
 }
 
+/// Where lengths come from without an audio device, and the ids scripts get for the sounds that
+/// are only timed there: they start at 1 and are never reused, like the ids of played sounds.
+pub(in crate::rendering) struct SoundTiming {
+    resolver: LazySoundResolver,
+    last_id: i32,
+}
+
+impl SoundTiming {
+    pub(in crate::rendering) fn new(resolver: LazySoundResolver) -> Self {
+        Self {
+            resolver,
+            last_id: 0,
+        }
+    }
+
+    fn next_id(&mut self) -> Option<i32> {
+        let id = self.last_id.checked_add(1)?;
+        self.last_id = id;
+        Some(id)
+    }
+}
+
 /// Where scripts' sounds go for the length of one run of the scripts. The ids scripts see are the
 /// audio system's instance ids: they start at 1 and are never reused, and a Papyrus int holds
 /// them far beyond what a play ever reaches.
@@ -24,7 +46,7 @@ pub(in crate::rendering) struct SoundSeam<'a, B: AudioBackend> {
     /// `None` without an audio device.
     audio: Option<&'a mut AudioSystem<B>>,
     /// Where lengths come from without an audio device.
-    timing: Option<&'a mut LazySoundResolver>,
+    timing: Option<&'a mut SoundTiming>,
     /// Where the reference `key` stands, in game units; none when the data does not say.
     position: &'a dyn Fn(&str) -> Option<Vec3>,
     /// The key of the player's reference, whose sounds sound at the listener.
@@ -34,7 +56,7 @@ pub(in crate::rendering) struct SoundSeam<'a, B: AudioBackend> {
 impl<'a, B: AudioBackend> SoundSeam<'a, B> {
     pub(in crate::rendering) fn new(
         audio: Option<&'a mut AudioSystem<B>>,
-        timing: Option<&'a mut LazySoundResolver>,
+        timing: Option<&'a mut SoundTiming>,
         position: &'a dyn Fn(&str) -> Option<Vec3>,
         player: &'a str,
     ) -> Self {
@@ -58,10 +80,11 @@ impl<'a, B: AudioBackend> SoundSeam<'a, B> {
             .ok_or(source.key.as_str())
     }
 
-    /// The length of the sound with no audio device, from the sound files alone; the id is 0, as
-    /// nothing plays.
+    /// The length of the sound with no audio device, from the sound files alone. Nothing plays, but
+    /// the sound gets an id of its own, so that a script cannot tell it from a played one and a
+    /// stop of it ends the waits for it.
     fn timed_without_device(&mut self, request: &SoundRequest<'_>) -> Option<StartedSound> {
-        let Some(resolver) = self.timing.as_deref_mut() else {
+        let Some(timing) = self.timing.as_deref_mut() else {
             tracing::debug!(
                 target: LOG_TARGET,
                 "script sound {} of {} dropped: no audio device",
@@ -71,12 +94,22 @@ impl<'a, B: AudioBackend> SoundSeam<'a, B> {
             return None;
         };
         let key = &request.sound.key;
-        let name = resolver.editor_id_of(key).unwrap_or(key).to_owned();
-        match resolver.length_of_name(&name) {
-            Ok(length) => Some(StartedSound {
-                id: 0,
-                seconds: seconds_of(length),
-            }),
+        let name = timing.resolver.editor_id_of(key).unwrap_or(key).to_owned();
+        match timing.resolver.length_of_name(&name) {
+            Ok(length) => {
+                let Some(id) = timing.next_id() else {
+                    crate::utils::error_once("sound-timing-ids", || {
+                        format!(
+                            "{LOG_TARGET}: the ids of sounds timed without an audio device are used up"
+                        )
+                    });
+                    return None;
+                };
+                Some(StartedSound {
+                    id,
+                    seconds: seconds_of(length),
+                })
+            }
             Err(error) => {
                 let script = request.script;
                 crate::utils::error_once(&format!("sound-timing:{script}:{name}"), || {
@@ -207,8 +240,12 @@ mod tests {
         Rig { audio, root }
     }
 
-    fn timing_resolver(rig: &Rig, looping: bool) -> LazySoundResolver {
-        LazySoundResolver::new(catalog(looping), rig.root.path().join("audio"), SEED)
+    fn timing_resolver(rig: &Rig, looping: bool) -> SoundTiming {
+        SoundTiming::new(LazySoundResolver::new(
+            catalog(looping),
+            rig.root.path().join("audio"),
+            SEED,
+        ))
     }
 
     /// The keys the seam asked positions of, and the answers it was given.
@@ -358,10 +395,49 @@ mod tests {
         assert_eq!(
             started,
             Some(StartedSound {
-                id: 0,
+                id: 1,
                 seconds: Some(0.5)
             })
         );
+    }
+
+    #[test]
+    fn without_an_audio_device_every_timed_sound_gets_an_id_of_its_own_across_seams() {
+        let rig = rig(false);
+        let mut timing = timing_resolver(&rig, false);
+        let lookup = |_: &str| None;
+        let sound = identity(SOUND);
+
+        let ids: Vec<i32> = (0..3)
+            .map(|_| {
+                let mut seam = SoundSeam::<kira::backend::mock::MockBackend>::new(
+                    None,
+                    Some(&mut timing),
+                    &lookup,
+                    PLAYER,
+                );
+                seam.play(&request(&sound, None)).expect("it is timed").id
+            })
+            .collect();
+
+        assert_eq!(ids, [1, 2, 3]);
+    }
+
+    #[test]
+    fn without_an_audio_device_the_ids_run_out_with_nothing_started() {
+        let rig = rig(false);
+        let mut timing = timing_resolver(&rig, false);
+        timing.last_id = i32::MAX;
+        let lookup = |_: &str| None;
+        let mut seam = SoundSeam::<kira::backend::mock::MockBackend>::new(
+            None,
+            Some(&mut timing),
+            &lookup,
+            PLAYER,
+        );
+        let sound = identity(SOUND);
+
+        assert_eq!(seam.play(&request(&sound, None)), None);
     }
 
     #[test]
@@ -380,7 +456,7 @@ mod tests {
         assert_eq!(
             seam.play(&request(&sound, None)),
             Some(StartedSound {
-                id: 0,
+                id: 1,
                 seconds: None
             })
         );

@@ -12,7 +12,7 @@ pub(super) type SoundSeconds = Option<f32>;
 
 struct Wait {
     token: LatentToken,
-    /// The instance waited for; 0 when nothing plays (no audio device), which no stop reaches.
+    /// The instance waited for, played or only timed (no audio device); a stop of 0 reaches none.
     id: i32,
     seconds: SoundSeconds,
 }

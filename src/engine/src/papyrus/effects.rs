@@ -68,8 +68,8 @@ pub struct SoundRequest<'a> {
 /// A sound the host started.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StartedSound {
-    /// The instance id scripts stop and turn down by; 0 when the host timed the sound without
-    /// playing it (no audio device).
+    /// The instance id scripts stop and turn down by, from 1 and never 0. A host with no audio
+    /// device gives a sound it only times an id too, and nothing plays.
     pub id: i32,
     /// How long it plays; none when it loops.
     pub seconds: Option<f32>,

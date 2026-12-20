@@ -71,7 +71,7 @@ use quest_scripts::QuestAttachPass;
 pub(crate) use quest_scripts::QuestScripts;
 use quests::{QuestSeam, resolve_properties};
 use sound_waits::SoundWaits;
-pub(in crate::rendering) use sounds::SoundSeam;
+pub(in crate::rendering) use sounds::{SoundSeam, SoundTiming};
 
 /// The engine's quest wiring, the installed quest world and the enable state scripts keep, for
 /// tests outside the machine.

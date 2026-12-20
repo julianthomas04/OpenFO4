@@ -156,8 +156,7 @@ use crate::assets::sky_game_settings::load_sky_game_config;
 use crate::audio::weather::load_or_report;
 use crate::audio::world_music_loader::{load_world_music, seed_from_clock};
 use crate::audio::{
-    AudioError, AudioFrame, AudioSystem, Footsteps, LazySoundResolver, PLACE_POLLS_PER_SECOND,
-    PlacePoll,
+    AudioError, AudioFrame, AudioSystem, Footsteps, PLACE_POLLS_PER_SECOND, PlacePoll,
 };
 use crate::bethesda_space::UNITS_FROM_ENGINE;
 use crate::conditions::GameTime;
@@ -888,7 +887,7 @@ pub struct State {
     /// The Papyrus virtual machine and the scripted references it runs.
     scripts: script_link::ScriptLink,
     /// Where the lengths of script sounds come from when there is no audio device.
-    sound_timing: Option<LazySoundResolver>,
+    sound_timing: Option<script_link::SoundTiming>,
     /// Where the references scripts start sounds at were placed, wherever their cells are.
     placed_positions: script_link::PlacedPositions,
     /// Dev override (`OPENFO4_AUTO_CHARACTER`): spawn skinned characters playing given clips.
@@ -2444,7 +2443,7 @@ impl State {
                 seed_from_clock(),
             )
         });
-        let sound_timing = sound_timing.flatten();
+        let sound_timing = sound_timing.flatten().map(script_link::SoundTiming::new);
         let placed_positions = script_link::PlacedPositions::open(&db_path);
         let menu_video = MenuVideo::new(
             settings.menu_video,
