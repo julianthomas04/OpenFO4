@@ -50,6 +50,7 @@ pub mod ragdoll_spec;
 mod ragdoll_tuning;
 pub(crate) mod ready_weapon;
 mod rounded_hull;
+pub mod scenes;
 mod sidecar_hash;
 mod solid_mass;
 mod sound_pose;
@@ -314,6 +315,8 @@ pub struct SimWorld {
     ref_types: RefTypes,
     /// Empty until `install_world_facts`.
     world_facts: WorldFacts,
+    /// The playing scenes of the quests.
+    scenes: scenes::SceneRunner,
     player_animation: Option<Box<player_anim::PlayerAnimation>>,
     containers: containers::ContainerStore,
     quick_loot: quick_loot::QuickLoot,
@@ -349,6 +352,7 @@ impl SimWorld {
             globals: GlobalStore::default(),
             ref_types: RefTypes::default(),
             world_facts: WorldFacts::default(),
+            scenes: scenes::SceneRunner::default(),
             player_animation: None,
             containers: containers::ContainerStore::default(),
             quick_loot: quick_loot::QuickLoot::default(),

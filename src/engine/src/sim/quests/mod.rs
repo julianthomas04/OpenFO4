@@ -153,6 +153,10 @@ impl QuestSystem {
         &self.catalog
     }
 
+    pub(crate) fn shared_catalog(&self) -> Arc<QuestCatalog> {
+        Arc::clone(&self.catalog)
+    }
+
     pub(crate) fn sink(&self) -> &EventSink {
         &self.sink
     }
