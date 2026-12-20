@@ -29,7 +29,6 @@ const SHARED_UNIT: &str = r"Actors\Character";
 /// The unit's animation folder, as the race's animation paths name it.
 const ANIMATIONS_ROOT: &str = r"Actors\Character\_1stPerson\Animations";
 const CHARACTER_FILE: &str = r"Characters\FirstPerson.hkx";
-/// Editor id of the player's race.
 /// The editor id of the player's race.
 pub const PLAYER_RACE: &str = "HumanRace";
 
