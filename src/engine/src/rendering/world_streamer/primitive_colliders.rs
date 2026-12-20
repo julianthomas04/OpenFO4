@@ -236,9 +236,19 @@ mod tests {
     }
 
     #[test]
-    fn a_collision_marker_box_is_turned_with_its_reference() {
+    fn a_collision_marker_box_is_turned_clockwise_by_the_heading_of_its_reference() {
+        const HEADING: f32 = 0.7;
         let mut marker = reference(MARKER_REF, COLLISION_MARKER_BASE);
-        (marker.rotation_x, marker.rotation_y, marker.rotation_z) = (0.3, -0.2, 1.2);
+        marker.rotation_z = f64::from(HEADING);
+        marker.scale = 1.0;
+        // The corner of the box at +half_extents in engine axes: east, south (engine +z), up.
+        let (east, north, up) = (10.0, -20.0, 30.0);
+        let (sin, cos) = HEADING.sin_cos();
+        let corner_in_the_game = [
+            100.0 + east * cos + north * sin,
+            200.0 - east * sin + north * cos,
+            300.0 + up,
+        ];
 
         let colliders = colliders_of(
             std::slice::from_ref(&marker),
@@ -246,7 +256,13 @@ mod tests {
             &HashMap::new(),
         );
 
-        assert_eq!(colliders[0].rotation, rotation_to_engine(0.3, -0.2, 1.2));
+        let corner = colliders[0].translation + colliders[0].rotation * colliders[0].half_extents;
+        let [x, y, z] = corner_in_the_game;
+        assert!(
+            corner.abs_diff_eq(position_to_engine(x, y, z), 1e-4),
+            "the box's far corner is at {corner}, expected {}",
+            position_to_engine(x, y, z)
+        );
     }
 
     #[test]
@@ -304,11 +320,20 @@ mod tests {
     }
 
     #[test]
-    fn markers_whose_primitives_cannot_be_read_get_no_collider() {
+    fn markers_whose_primitives_cannot_be_read_get_no_collider_and_the_failure_is_logged() {
+        let log = SharedBuffer::default();
+        let _capture = log.capture("error");
         let db = database_with(&format!("{READ_MARKERS}DROP TABLE placed_primitives;"));
         let placed = db.get_placed_objects("C").unwrap();
 
-        assert_eq!(read_marker_primitives(&db, placed.iter()), HashMap::new());
+        let primitives = read_marker_primitives(&db, placed.iter());
+
+        assert_eq!(primitives, HashMap::new());
+        let errors = log.drain();
+        assert!(
+            errors.contains("primitives of the collision markers cannot be read"),
+            "{errors}"
+        );
     }
 }
 
