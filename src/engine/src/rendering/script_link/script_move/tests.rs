@@ -89,11 +89,13 @@ fn only_a_move_of_the_player_moves_anything() {
 }
 
 #[test]
-#[ignore = "end-to-end proof: the model's stage2 clip plays, but no kinematic pose of 0244EB carries its b_Platform motion to the deck shapes under b_Platform, so no deck lies under the marker"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn real_install_move_to_respec_marker_places_player_on_lowered_elevator() {
     const CELL: &str = "0016D8:Fallout4.esm";
     const ELEVATOR: &str = "0244EB:Fallout4.esm";
     const MARKER: &str = "01B29E:Fallout4.esm";
+    const FRAME_SECONDS: f32 = 1.0 / 60.0;
+    const LOWERED_DECK_DROP: f32 = 157.4;
     let cell = interior_cell(CELL);
     let elevator = refr_entity_id(ELEVATOR);
     let car = cell
@@ -101,10 +103,33 @@ fn real_install_move_to_respec_marker_places_player_on_lowered_elevator() {
         .into_iter()
         .find(|r| r.entity == elevator)
         .expect("elevator animation in Vault111Cryo");
+    let rest_height = car.world.w_axis.y;
+    let skeleton = &car.rig.asset.skeleton;
+    let platform = skeleton.index_of("b_Platform").expect("platform joint");
+    let deck = skeleton
+        .index_of("Cylinder001 (190 Radius)")
+        .expect("deck shape joint");
     let mut animation = AnimatedObjects::default();
     animation.apply_events(vec![AnimatedObjectEvent::Added(car)]);
     let down = animation.play_named(elevator, "stage2").unwrap();
-    animation.tick(down.length);
+    let frames = (down.length / FRAME_SECONDS).ceil() as u32;
+    for _ in 0..frames {
+        animation.tick(FRAME_SECONDS);
+    }
+    let joint_pose = |joint| {
+        animation
+            .kinematic_poses()
+            .iter()
+            .find(|pose| pose.entity == elevator && pose.joint == joint)
+            .unwrap_or_else(|| panic!("no kinematic pose for joint {joint}"))
+            .translation
+    };
+    let platform_pose = joint_pose(platform);
+    assert!(
+        (rest_height - platform_pose.y - LOWERED_DECK_DROP).abs() < 0.1,
+        "stage2 lowered b_Platform to {platform_pose:?} from rest height {rest_height}",
+    );
+    assert!(joint_pose(deck).abs_diff_eq(platform_pose, 0.001));
 
     let mut sim = SimWorld::new(
         PlayerMovement::default(),
@@ -143,7 +168,7 @@ fn real_install_move_to_respec_marker_places_player_on_lowered_elevator() {
         .expect("control spawn above the deck")
         .feet;
     assert!(
-        sim.player_debug().grounded && (0.0..1.0).contains(&(deck.y - pos.y)),
+        sim.player_debug().grounded && (-1.0..=0.0).contains(&(deck.y - pos.y)),
         "control did not find the deck: marker {pos:?}, feet {deck:?}",
     );
 
