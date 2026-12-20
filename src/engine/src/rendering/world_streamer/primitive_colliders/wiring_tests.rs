@@ -1,16 +1,25 @@
 //! A collision marker's primitive from the database to the cell's collision batch, as the cell
 //! worker builds it.
 
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+use glam::{Quat, Vec3};
+
 use super::super::physics_prebake::headless_workers;
 use super::super::physics_prebake::test_install::{PLAYER_LAYERS, TestInstall};
 use super::read_marker_primitives;
 use crate::assets::db::DbClient;
+use crate::assets::world_settings::test_support::grid_of_side;
+use crate::audio::test_support::SharedBuffer;
 use crate::bethesda_space::position_to_engine;
+use crate::rendering::texture_streaming::policy::ResidencyPolicy;
 use crate::rendering::world_streamer::{
-    CellLoadResult, CellRequest, WorkerResponse, WorkerShared, assemble_cell_payload,
-    process_request,
+    CellLoadResult, CellRequest, CellResources, WorkerResponse, WorkerShared, WorldStreamer,
+    assemble_cell_payload, process_request,
 };
-use crate::sim::collision::{PrimitiveCollider, TerrainCollision};
+use crate::sim::collision::{CellColliderBatch, PrimitiveCollider, TerrainCollision};
+use crate::sim::refr_entity_id;
 
 const WORLDSPACE: &str = "000001:T.esm";
 const EXTERIOR: &str = "000010:T.esm";
@@ -46,7 +55,11 @@ struct Worker {
 
 impl Worker {
     fn new() -> Self {
-        let install = TestInstall::new(&format!("{CELLS}{PLAYER_LAYERS}"), &[]);
+        Self::over(CELLS)
+    }
+
+    fn over(cells: &str) -> Self {
+        let install = TestInstall::new(&format!("{cells}{PLAYER_LAYERS}"), &[]);
         let db = DbClient::new(&install.db_path()).unwrap();
         let shared = headless_workers(
             &db,
@@ -68,7 +81,7 @@ impl Worker {
         }
     }
 
-    fn assembled(&self, is_lod: bool) -> CellLoadResult {
+    fn assembled(&self) -> CellLoadResult {
         let db = self.db();
         let placed = db.get_placed_objects(INTERIOR).unwrap();
         let mut result = CellLoadResult::empty((0, 0), 0);
@@ -78,7 +91,7 @@ impl Worker {
             placed.iter(),
             placed.len(),
             TerrainCollision::Absent,
-            is_lod,
+            false,
             false,
             &self.shared,
         );
@@ -135,16 +148,84 @@ fn an_interior_cell_is_built_with_the_box_of_its_collision_marker_and_of_no_othe
 fn a_full_detail_payload_carries_the_marker_boxes_it_was_given_the_primitives_of() {
     let worker = Worker::new();
 
-    let result = worker.assembled(false);
+    let result = worker.assembled();
 
     assert_eq!(primitives_of(&result).len(), 1);
 }
 
-#[test]
-fn a_distant_lod_cell_has_no_collision_so_no_marker_box() {
-    let worker = Worker::new();
+const WITHOUT_PRIMITIVES: &str = "DROP TABLE placed_primitives;";
 
-    let result = worker.assembled(true);
+#[test]
+fn a_distant_lod_cell_reads_no_marker_primitives() {
+    let worker = Worker::over(&format!("{CELLS}{WITHOUT_PRIMITIVES}"));
+    let log = SharedBuffer::default();
+    let _capture = log.capture("error");
+
+    let result = worker.requested(&CellRequest::Lod {
+        gx: 0,
+        gy: 0,
+        worldspace: WORLDSPACE.to_owned(),
+        epoch: 0,
+    });
 
     assert!(result.colliders.is_none());
+    assert_eq!(log.drain(), "");
+}
+
+#[test]
+fn a_full_detail_cell_whose_marker_primitives_cannot_be_read_is_built_without_them_and_logs_it() {
+    let worker = Worker::over(&format!("{CELLS}{WITHOUT_PRIMITIVES}"));
+    let log = SharedBuffer::default();
+    let _capture = log.capture("error");
+
+    let result = worker.requested(&CellRequest::Full {
+        gx: 0,
+        gy: 0,
+        worldspace: WORLDSPACE.to_owned(),
+        epoch: 0,
+    });
+
+    assert_eq!(primitives_of(&result), Vec::<&PrimitiveCollider>::new());
+    let errors = log.drain();
+    assert!(errors.contains("cannot be read"), "{errors}");
+}
+
+#[test]
+fn a_retired_cell_leaves_no_trace_of_the_references_it_held_only_as_primitives() {
+    let worker = Worker::new();
+    let mut streamer = WorldStreamer::new(
+        &worker.install.db_path(),
+        worker.install.asset_root(),
+        WORLDSPACE,
+        Arc::new(Mutex::new(HashSet::new())),
+        ResidencyPolicy {
+            global_skip: 0,
+            max_anisotropy: 1,
+        },
+        grid_of_side(5),
+        worker.install.settings().grass_placement,
+    )
+    .unwrap();
+    let marker = refr_entity_id(EXTERIOR_MARKER);
+    let cell = CellResources {
+        collider_payload: Some((
+            Arc::new(CellColliderBatch {
+                primitives: vec![PrimitiveCollider {
+                    ref_key: EXTERIOR_MARKER.to_owned(),
+                    translation: Vec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                    half_extents: Vec3::ONE,
+                }],
+                ..CellColliderBatch::default()
+            }),
+            None,
+        )),
+        ..CellResources::default()
+    };
+    cell.index_references((0, 0), &mut streamer.entity_cell);
+    assert_eq!(streamer.entity_cell.get(&marker), Some(&(0, 0)));
+
+    streamer.defer_retire(cell);
+
+    assert_eq!(streamer.entity_cell.get(&marker), None);
 }
