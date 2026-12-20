@@ -473,7 +473,9 @@ impl Loadout {
 
     fn enter_furniture(&mut self, out: &mut Vec<ActorEvent>) -> Option<SlotAction> {
         let Some(keywords) = self.furniture_wanted.clone() else {
-            tracing::warn!("animation: cannot enter furniture: the pending furniture request is missing");
+            tracing::warn!(
+                "animation: cannot enter furniture: the pending furniture request is missing"
+            );
             return None;
         };
         self.begin_overlay(Slot::Furniture, out);
@@ -670,11 +672,18 @@ mod tests {
         loadout.swap_failed(&SwapTarget::Unarmed, &mut Vec::new());
         assert_eq!(loadout.slot, Slot::Furniture);
         assert_eq!(loadout.furniture_phase(), FurniturePhase::Failed);
-        assert!(loadout.plan(&FIRST_PERSON_BINDINGS, &mut Vec::new()).is_none());
+        assert!(
+            loadout
+                .plan(&FIRST_PERSON_BINDINGS, &mut Vec::new())
+                .is_none()
+        );
         loadout.command(&ActorCommand::LeaveFurniture, &mut Vec::new());
         assert!(matches!(
             loadout.plan(&FIRST_PERSON_BINDINGS, &mut Vec::new()),
-            Some(SlotAction::Swap(SwapRequest { target: SwapTarget::Unarmed, .. }))
+            Some(SlotAction::Swap(SwapRequest {
+                target: SwapTarget::Unarmed,
+                ..
+            }))
         ));
         loadout.swap_succeeded();
         assert_eq!(loadout.furniture_phase(), FurniturePhase::Inactive);
