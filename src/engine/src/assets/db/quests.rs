@@ -10,6 +10,7 @@ use rusqlite::Connection;
 
 use crate::assets::db::conditions::{Condition, load_conditions};
 use crate::assets::db::rows::{collect_rows, flag, narrow, required};
+use crate::assets::db::scenes::SceneCatalog;
 use crate::assets::db::schema::DbSchema;
 
 /// Quest flag: the quest starts when a new game starts.
@@ -455,6 +456,9 @@ pub struct QuestCatalog {
     pub topic_info_quests: OwnerQuests,
     /// Every package with its owner quest; empty for a database without the package owner column.
     pub package_quests: OwnerQuests,
+    /// The scenes of the quests and the dialogue of their lines; empty for a database without the
+    /// scene tables.
+    pub scenes: SceneCatalog,
 }
 
 impl QuestCatalog {
@@ -489,6 +493,7 @@ impl QuestCatalog {
                 schema.package_owner_quest_column_present,
                 "SELECT form_key, owner_quest FROM packages",
             )?,
+            scenes: SceneCatalog::from_connection(conn, schema)?,
         })
     }
 
@@ -1632,6 +1637,8 @@ mod tests {
              INSERT INTO topic_infos (form_key, topic) VALUES ('I1', 'T1');
              ALTER TABLE dialog_topics DROP COLUMN quest;
              DROP TABLE topic_infos;
+             DROP TABLE info_responses;
+             DROP TABLE topic_info_conditions;
              ALTER TABLE packages DROP COLUMN owner_quest;",
         );
 

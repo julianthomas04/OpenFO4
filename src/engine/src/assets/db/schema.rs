@@ -334,6 +334,75 @@ const STORY_MANAGER_CONDITION_TABLE: (&str, &str) = ("story_manager_node_conditi
 const STORY_MANAGER_TABLES_FIX: &str =
     "esm-only --tables story_manager_nodes,story_manager_node_quests,story_manager_node_conditions";
 
+/// The scene tables of the scene catalog. `scenes` is listed by the columns the installer added to the
+/// older table, so a database from before the export reads as absent instead of half converted.
+const SCENE_TABLES: &[(&str, &[&str])] = &[
+    (
+        "scenes",
+        &["flags", "quest_stage_on_begin", "quest_stage_on_end"],
+    ),
+    (
+        "scene_phases",
+        &[
+            "scene",
+            "phase_index",
+            "flags",
+            "stage_on_start",
+            "stage_on_completion",
+        ],
+    ),
+    (
+        "scene_actions",
+        &[
+            "scene",
+            "ord",
+            "type",
+            "alias_id",
+            "flags",
+            "start_phase",
+            "end_phase",
+            "topic",
+            "loop_max",
+            "loop_min",
+            "audio_output_override",
+            "timer_max",
+            "timer_min",
+            "timer_stage",
+        ],
+    ),
+    (
+        "scene_action_start_scenes",
+        &["scene", "action_ord", "ord", "target_scene", "phase_index"],
+    ),
+];
+/// The dialogue the scene lines read: the topic infos by the columns added to the older table, and
+/// their responses.
+const SCENE_DIALOGUE_TABLES: &[(&str, &[&str])] = &[
+    ("topic_infos", &["ord", "flags"]),
+    (
+        "info_responses",
+        &[
+            "info",
+            "response_number",
+            "ord",
+            "speaker",
+            "output_override",
+            "stop_on_scene_end",
+        ],
+    ),
+];
+/// The condition tables of the scene catalog and the column each names its owner by.
+const SCENE_CONDITION_TABLES: &[(&str, &str)] = &[
+    ("scene_conditions", "scene"),
+    ("scene_phase_conditions", "scene"),
+    ("scene_action_start_scene_conditions", "scene"),
+];
+const SCENE_DIALOGUE_CONDITION_TABLE: (&str, &str) = ("topic_info_conditions", "info");
+/// The installer command that fills the scene tables.
+const SCENE_TABLES_FIX: &str = "esm-only --tables scenes";
+/// The installer command that fills the topic info order, flags, conditions and responses.
+const SCENE_DIALOGUE_TABLES_FIX: &str = "esm-only --tables dialog_topics";
+
 const SCRIPT_ATTACHMENT_COLUMNS: &[&str] = &[
     "owner_form_key",
     "owner_kind",
@@ -397,6 +466,8 @@ pub enum ColumnGroup {
     CollisionLayer,
     Quest,
     StoryManager,
+    Scene,
+    SceneDialogue,
     SceneQuest,
     TopicQuest,
     TopicInfo,
@@ -457,6 +528,8 @@ impl std::fmt::Display for ColumnGroup {
             Self::CollisionLayer => "collision layer",
             Self::Quest => "quest",
             Self::StoryManager => "Story Manager",
+            Self::Scene => "scene",
+            Self::SceneDialogue => "scene dialogue",
             Self::SceneQuest => "scene quest",
             Self::TopicQuest => "topic quest",
             Self::TopicInfo => "topic info",
@@ -666,6 +739,10 @@ pub enum SchemaError {
     PartialQuestTables { missing: Vec<&'static str> },
     #[error("the Story Manager data is present in some tables but missing from {}; the database is half converted, re-run the installer", missing.join(", "))]
     PartialStoryManagerTables { missing: Vec<&'static str> },
+    #[error("the scene data is present in some tables but missing from {}; the database is half converted, re-run the installer with `{SCENE_TABLES_FIX}`", missing.join(", "))]
+    PartialSceneTables { missing: Vec<&'static str> },
+    #[error("the scene dialogue data is present in some tables but missing from {}; the database is half converted, re-run the installer with `{SCENE_DIALOGUE_TABLES_FIX}`", missing.join(", "))]
+    PartialSceneDialogueTables { missing: Vec<&'static str> },
     #[error("the script data is present in some tables but missing from the {} tables; the database is half converted, re-run the installer with `{SCRIPT_TABLES_FIX}`", missing.iter().map(ToString::to_string).collect::<Vec<_>>().join(" and "))]
     PartialScriptTables { missing: Vec<ColumnGroup> },
     #[error("table `{table}` has only some of its {group} columns; missing: {}", missing.join(", "))]
@@ -727,6 +804,10 @@ pub struct DbSchema {
     pub quest_tables_present: bool,
     /// The Story Manager node, node quest and node condition tables, all or none.
     pub story_manager_tables_present: bool,
+    /// The scene, phase, action and condition tables the scene catalog reads, all or none.
+    pub scene_tables_present: bool,
+    /// The topic info order, flags, conditions and responses the scene lines read, all or none.
+    pub scene_dialogue_tables_present: bool,
     /// `scenes.quest`, the parent quest of a scene.
     pub scene_quest_column_present: bool,
     /// `dialog_topics.quest` and `topic_infos`, which link a topic info to its quest.
@@ -954,6 +1035,8 @@ impl DbSchema {
             load_screen_columns_present: load_screen_tables_present(conn)?,
             quest_tables_present: quest_tables_present(conn)?,
             story_manager_tables_present: story_manager_tables_present(conn)?,
+            scene_tables_present: scene_tables_present(conn)?,
+            scene_dialogue_tables_present: scene_dialogue_tables_present(conn)?,
             scene_quest_column_present: column_group_present(
                 conn,
                 ColumnGroup::SceneQuest,
@@ -1157,6 +1240,16 @@ impl DbSchema {
             if !self.quest_tables_present {
                 tracing::warn!(
                     "quest tables missing (database predates the quest export); no quest starts and quest conditions read as unknown. Fix: run the installer with `{QUEST_TABLES_FIX}`"
+                );
+            }
+            if !self.scene_tables_present {
+                tracing::warn!(
+                    "scene tables missing (database predates the scene export); no scene plays. Fix: run the installer with `{SCENE_TABLES_FIX}`"
+                );
+            }
+            if !self.scene_dialogue_tables_present {
+                tracing::warn!(
+                    "scene dialogue tables missing (database predates the INFO export); no scene line is said. Fix: run the installer with `{SCENE_DIALOGUE_TABLES_FIX}`"
                 );
             }
             if !self.story_manager_tables_present {
@@ -1568,6 +1661,28 @@ fn story_manager_tables_present(conn: &Connection) -> anyhow::Result<bool> {
         )));
     census(conn, ColumnGroup::StoryManager, tables)?
         .complete(|missing| SchemaError::PartialStoryManagerTables { missing })
+}
+
+/// Whether every scene catalog table is complete.
+fn scene_tables_present(conn: &Connection) -> anyhow::Result<bool> {
+    let tables = SCENE_TABLES
+        .iter()
+        .map(|&(table, columns)| (table, columns.to_vec()))
+        .chain(SCENE_CONDITION_TABLES.iter().copied().map(condition_table));
+    census(conn, ColumnGroup::Scene, tables)?
+        .complete(|missing| SchemaError::PartialSceneTables { missing })
+}
+
+/// Whether every scene dialogue table is complete.
+fn scene_dialogue_tables_present(conn: &Connection) -> anyhow::Result<bool> {
+    let tables = SCENE_DIALOGUE_TABLES
+        .iter()
+        .map(|&(table, columns)| (table, columns.to_vec()))
+        .chain(std::iter::once(condition_table(
+            SCENE_DIALOGUE_CONDITION_TABLE,
+        )));
+    census(conn, ColumnGroup::SceneDialogue, tables)?
+        .complete(|missing| SchemaError::PartialSceneDialogueTables { missing })
 }
 
 fn column_group_present(
