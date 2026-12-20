@@ -55,7 +55,8 @@ impl MarkerColliders<'_> {
     }
 
     /// The box of `obj` when it is a collision marker with a box primitive on a layer that
-    /// touches the player; a primitive without a layer is solid. A marker whose primitive is not a box gets none and is reported once.
+    /// touches the player; a primitive without a layer is solid. A marker whose primitive is not a
+    /// box gets none and is reported once.
     fn collider_of(&self, obj: &PlacedObject) -> Option<PrimitiveCollider> {
         let key = obj.form_key.as_deref()?;
         let primitive = self.primitives.get(key)?;

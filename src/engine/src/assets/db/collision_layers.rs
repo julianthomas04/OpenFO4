@@ -17,8 +17,8 @@ use rusqlite::Connection;
 
 pub const CHARACTER_CONTROLLER_EDITOR_ID: &str = "L_CHARCONTROLLER";
 pub const CHARACTER_BUMPER_EDITOR_ID: &str = "L_CHARBUMPER";
-/// The layer of a placed reference's primitive volume. ASSUMED: the database holds no layer for a
-/// primitive, and a trigger box placed in the Creation Kit is on `L_TRIGGER`.
+/// The layer of a placed reference's primitive volume. ASSUMED: a trigger box placed in the
+/// Creation Kit is on `L_TRIGGER`; the trigger path does not read the layer stored with the primitive.
 pub const PRIMITIVE_TRIGGER_EDITOR_ID: &str = "L_TRIGGER";
 
 /// COLL FNAM flag bits that mark a layer as not a physical collider.
