@@ -401,8 +401,12 @@ impl ScriptWorld {
 
 /// What `Actor.GetSitState` answers for the player's furniture phase (`None`: in no furniture).
 ///
-/// 2 while the player is in the furniture and its clip plays, 4 while it stands up, 0 otherwise,
-/// the entering phase included. Evidence:
+/// 2 for the whole `Seated` phase, 4 while it stands up, 0 otherwise, the entering phase
+/// included. In single-animation furniture `Seated` is the furniture's clip and the clip's end
+/// releases the player, so there the phase and "the clip plays" are the same. Furniture with
+/// several states (a seated idle loop, the cryo pod, terminals) is not handled yet: what the
+/// original answers once such a clip has ended and the player stays in the furniture is not
+/// measured, and this mapping would still answer 2. Evidence:
 /// - MEASURED in the original: the console's `getsitting` read 2 during the Pip-Boy pickup's
 ///   furniture clip (job `pf_cr2_pickup`) and 0 while the player moved onto the marker, at 1.34 s
 ///   already on it. The Papyrus page for `GetSitState` documents 2 as "in the process of sitting
