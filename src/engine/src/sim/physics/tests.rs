@@ -3820,7 +3820,9 @@ mod primitive_colliders {
 
     #[test]
     fn a_marker_box_is_attributed_to_its_cell_and_its_reference() {
-        let context = cell_with_marker();
+        let batch = marker_only();
+        let mut context = sleeping_context();
+        context.add_cell(NEIGHBOUR_CELL, &batch, Some(&bake(&batch, &[])));
 
         let (_, collider) = context
             .world
@@ -3829,7 +3831,7 @@ mod primitive_colliders {
             .next()
             .expect("the marker box is the only collider");
 
-        assert_eq!(unpack_grid(collider.user_data), GROUND_CELL);
+        assert_eq!(unpack_grid(collider.user_data), NEIGHBOUR_CELL);
         assert_eq!(unpack_ref(collider.user_data).0, 0x0A_7001);
     }
 
