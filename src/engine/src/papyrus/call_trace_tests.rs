@@ -80,7 +80,8 @@ fn with_the_switch_every_native_call_is_logged_and_each_unbound_call_is_a_warnin
     assert!(
         warnings.iter().all(|text| text
             .contains("UNBOUND native ObjectReference.GetCurrentLocation")
-            && text.contains("T.OnInit")),
+            && text.contains("T.OnInit")
+            && text.contains(&format!(" on {REF} ->"))),
         "{warnings:?}"
     );
 }
