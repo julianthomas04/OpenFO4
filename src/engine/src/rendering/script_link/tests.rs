@@ -6542,6 +6542,28 @@ mod animation_wait {
     }
 
     #[test]
+    fn frame_delivers_loss_before_marker_for_the_same_reference() {
+        use crate::rendering::animated_objects::{AnimationLost, LostKind, MarkerReached};
+
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, playing(5.3));
+        link.link.follow_frame(
+            &mut link.sim,
+            vec![AnimationLost {
+                key: WAITER.to_owned(),
+                reason: "placed anew".to_owned(),
+                kind: LostKind::Graph,
+            }],
+            vec![MarkerReached {
+                key: WAITER.to_owned(),
+                name: "TransitionComplete".to_owned(),
+            }],
+        );
+
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
     fn the_script_resumes_with_false_at_once_when_the_clip_cannot_start_or_lacks_the_marker() {
         for reason in [
             "the model has no clip named Stage2",
