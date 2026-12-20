@@ -666,7 +666,8 @@ CREATE TABLE IF NOT EXISTS placed_primitives (
     color_r INTEGER NOT NULL,           -- editor display colour, 0..255
     color_g INTEGER NOT NULL,
     color_b INTEGER NOT NULL,
-    unknown REAL NOT NULL               -- the float after the colour (xEdit: Unknown); meaning not documented
+    unknown REAL NOT NULL,              -- the float after the colour (xEdit: Unknown); meaning not documented
+    collision_layer INTEGER             -- XTRI: the index of the COLL collision layer (collision_layers.layer_index) the primitive is on; NULL when the reference carries none
 );
 
 -- The reference lists of a location (LCTN). list is static (ACSR/LCSR/RCSR), unique (ACUN/LCUN/RCUN) or persistent (ACPR/LCPR/RCPR).

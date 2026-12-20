@@ -10,15 +10,12 @@ use super::ref_model::spawns;
 use crate::assets::db::DbClient;
 use crate::assets::db::collision_layers::{LayerSolidity, PlayerCollisionLayers};
 use crate::assets::db::placed_objects::PlacedObject;
-use crate::assets::db::placed_primitives::{COLLISION_MARKER_BASE, PlacedPrimitive, PrimitiveRole};
+use crate::assets::db::placed_primitives::{
+    COLLISION_MARKER_BASE, PlacedPrimitive, PrimitiveLayer, PrimitiveRole,
+};
 use crate::bethesda_space::{UNITS_TO_ENGINE, position_to_engine, rotation_to_engine};
 use crate::papyrus::LOG_TARGET;
 use crate::sim::collision::PrimitiveCollider;
-
-/// The collision layer of a collision marker's box. The placed references and their base carry no
-/// layer (the raw records were read against xEdit's definition), so it is `None`, which the layer
-/// rule treats as solid for everything, as it does a sidecar shape without a layer.
-pub(super) const COLLISION_MARKER_LAYER: Option<u8> = None;
 
 /// The primitives of the collision-marker references among `placements`, by reference key. A
 /// failed read is logged and leaves them without colliders.
@@ -43,8 +40,6 @@ pub(super) fn read_marker_primitives<'a>(
 pub(super) struct MarkerColliders<'a> {
     pub(super) primitives: &'a HashMap<String, PlacedPrimitive>,
     pub(super) layers: &'a PlayerCollisionLayers,
-    /// The layer the boxes are on (see [`COLLISION_MARKER_LAYER`]).
-    pub(super) layer: Option<u8>,
 }
 
 impl MarkerColliders<'_> {
@@ -62,7 +57,8 @@ impl MarkerColliders<'_> {
     }
 
     /// The box of `obj` when it is a collision marker with a box primitive on a layer that
-    /// touches the player. A marker whose primitive is not a box gets none and is reported once.
+    /// touches the player; a primitive without a layer is solid. A marker whose primitive is not a
+    /// box gets none and is reported once.
     fn collider_of(&self, obj: &PlacedObject) -> Option<PrimitiveCollider> {
         let key = obj.form_key.as_deref()?;
         let primitive = self.primitives.get(key)?;
@@ -75,7 +71,12 @@ impl MarkerColliders<'_> {
             });
             return None;
         }
-        (self.layers.solidity(self.layer) != LayerSolidity::NeverTouchesPlayer)
+        let layer = match primitive.collision_layer {
+            PrimitiveLayer::Unreadable => return None,
+            PrimitiveLayer::Unset => None,
+            PrimitiveLayer::On(layer) => Some(layer),
+        };
+        (self.layers.solidity(layer) != LayerSolidity::NeverTouchesPlayer)
             .then(|| box_of(key, obj, primitive))
     }
 }
@@ -127,6 +128,7 @@ mod tests {
         PlacedPrimitive {
             shape,
             half_extents: [10.0, 20.0, 30.0],
+            collision_layer: PrimitiveLayer::Unset,
         }
     }
 
@@ -142,7 +144,6 @@ mod tests {
         MarkerColliders {
             primitives: &primitives,
             layers: &PlayerCollisionLayers::all_solid(),
-            layer: COLLISION_MARKER_LAYER,
         }
         .colliders(objects.iter(), overlay)
     }
@@ -269,20 +270,26 @@ mod tests {
     fn a_marker_box_on_a_layer_that_never_touches_the_player_is_no_collider() {
         const DEAF_LAYER: u8 = 12;
         let marker = reference(MARKER_REF, COLLISION_MARKER_BASE);
-        let primitives = HashMap::from([(MARKER_REF.to_owned(), primitive(PrimitiveShape::Box))]);
         let layers = dropping_layer(i64::from(DEAF_LAYER));
         let on_layer = |layer| {
+            let primitives = HashMap::from([(
+                MARKER_REF.to_owned(),
+                PlacedPrimitive {
+                    collision_layer: layer,
+                    ..primitive(PrimitiveShape::Box)
+                },
+            )]);
             MarkerColliders {
                 primitives: &primitives,
                 layers: &layers,
-                layer,
             }
             .colliders(std::iter::once(&marker), &HashMap::new())
         };
 
-        assert_eq!(on_layer(Some(DEAF_LAYER)), Vec::new());
-        assert_eq!(on_layer(Some(DEAF_LAYER + 1)).len(), 1);
-        assert_eq!(on_layer(COLLISION_MARKER_LAYER).len(), 1);
+        assert_eq!(on_layer(PrimitiveLayer::On(DEAF_LAYER)), Vec::new());
+        assert_eq!(on_layer(PrimitiveLayer::On(DEAF_LAYER + 1)).len(), 1);
+        assert_eq!(on_layer(PrimitiveLayer::Unset).len(), 1);
+        assert_eq!(on_layer(PrimitiveLayer::Unreadable), Vec::new());
     }
 
     const READ_MARKERS: &str = "
@@ -292,8 +299,8 @@ mod tests {
           ('MODELLED', 'C', '0A1B2C:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1),
           ('BARE', 'C', '000021:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1);
         INSERT INTO placed_primitives VALUES
-          ('MARKER', 1, 20, 40, 60, 0, 0, 0, 0),
-          ('MODELLED', 1, 20, 40, 60, 0, 0, 0, 0);";
+          ('MARKER', 1, 20, 40, 60, 0, 0, 0, 0, NULL),
+          ('MODELLED', 1, 20, 40, 60, 0, 0, 0, 0, NULL);";
 
     #[test]
     fn only_the_primitives_of_collision_markers_are_read() {
@@ -304,6 +311,35 @@ mod tests {
 
         assert_eq!(primitives.keys().collect::<Vec<_>>(), ["MARKER"]);
         assert_eq!(primitives["MARKER"].half_extents, [10.0, 20.0, 30.0]);
+    }
+
+    #[test]
+    fn a_stored_layer_decides_which_marker_boxes_of_a_cell_become_colliders() {
+        const NAV_CUT: i64 = 49;
+        const SOLID: i64 = 1;
+        let db = database_with(&format!(
+            "INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale) VALUES
+              ('CUT', 'C', '000021:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1),
+              ('WALL', 'C', '000021:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1),
+              ('BARE', 'C', '000021:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1);
+            INSERT INTO placed_primitives VALUES
+              ('CUT', 1, 20, 40, 60, 0, 0, 0, 0, {NAV_CUT}),
+              ('WALL', 1, 20, 40, 60, 0, 0, 0, 0, {SOLID}),
+              ('BARE', 1, 20, 40, 60, 0, 0, 0, 0, NULL);"
+        ));
+        let placed = db.get_placed_objects("C").unwrap();
+        let primitives = read_marker_primitives(&db, placed.iter());
+
+        let colliders = MarkerColliders {
+            primitives: &primitives,
+            layers: &dropping_layer(NAV_CUT),
+        }
+        .colliders(placed.iter(), &HashMap::new());
+
+        let mut built: Vec<&str> = colliders.iter().map(|c| c.ref_key.as_str()).collect();
+        built.sort_unstable();
+        assert_eq!(built, ["BARE", "WALL"]);
     }
 
     #[test]

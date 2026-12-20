@@ -126,6 +126,8 @@ const NPC_KEYWORD_COLUMNS: &[&str] = &["keywords"];
 const PLACED_LINKED_REF_COLUMNS: &[&str] = &["ref", "ord", "keyword", "target"];
 /// `placed_primitives`: the XPRM volume of placed references, the columns the trigger volumes read.
 const PLACED_PRIMITIVE_COLUMNS: &[&str] = &["ref", "type", "bounds_x", "bounds_y", "bounds_z"];
+/// `placed_primitives.collision_layer`: the XTRI collision layer of the primitive.
+const PLACED_PRIMITIVE_LAYER_COLUMNS: &[&str] = &["collision_layer"];
 const WEAPON_DEFAULT_MODS_COLUMNS: &[&str] = &["default_mods"];
 const OBJECT_MOD_MODEL_COLUMNS: &[&str] = &["model_path", "attach_point_name", "properties"];
 const LOAD_SCREEN_COLUMNS: &[&str] = &[
@@ -484,6 +486,7 @@ pub enum ColumnGroup {
     NpcKeywords,
     PlacedLinkedRefs,
     PlacedPrimitives,
+    PlacedPrimitiveLayer,
     ScriptAttachment,
     ScriptFragment,
     LinkedRef,
@@ -546,6 +549,7 @@ impl std::fmt::Display for ColumnGroup {
             Self::NpcKeywords => "NPC keywords",
             Self::PlacedLinkedRefs => "placed linked references",
             Self::PlacedPrimitives => "placed primitives",
+            Self::PlacedPrimitiveLayer => "placed primitive layer",
             Self::ScriptAttachment => "script attachment",
             Self::ScriptFragment => "script fragment",
             Self::LinkedRef => "linked reference",
@@ -829,6 +833,8 @@ pub struct DbSchema {
     pub placed_linked_refs_table_present: bool,
     /// `placed_primitives`.
     pub placed_primitives_table_present: bool,
+    /// `placed_primitives.collision_layer`.
+    pub placed_primitive_layer_column_present: bool,
     /// The script attachment, script fragment, linked reference and form keyword tables, all or
     /// none. Without them scripts stay off.
     pub script_tables_present: bool,
@@ -1119,6 +1125,12 @@ impl DbSchema {
                 "placed_primitives",
                 PLACED_PRIMITIVE_COLUMNS,
             )?,
+            placed_primitive_layer_column_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedPrimitiveLayer,
+                "placed_primitives",
+                PLACED_PRIMITIVE_LAYER_COLUMNS,
+            )?,
             script_tables_present: script_tables_present(conn)?,
         })
     }
@@ -1130,199 +1142,211 @@ impl DbSchema {
 
     /// Logs once per process: the database is opened by several subsystems.
     pub fn log_missing_groups(&self) {
-        MISSING_GROUPS_LOGGED.call_once(|| {
-            if !self.light_columns_present {
+        MISSING_GROUPS_LOGGED.call_once(|| self.warn_missing_groups());
+    }
+
+    fn warn_missing_groups(&self) {
+        if !self.light_columns_present {
+            tracing::warn!(
+                "lights light-data columns missing (database predates light data conversion); light attenuation, cone and flicker fields are unavailable"
+            );
+        }
+        if !self.placed_object_light_columns_present {
+            tracing::warn!(
+                "placed_objects light columns missing (database predates light data conversion); light radius overrides, XLIG data and record flags are unavailable"
+            );
+        }
+        if !self.placed_object_ragdoll_pose_column_present {
+            tracing::warn!(
+                "placed_objects.ragdoll_pose column missing (database predates ragdoll pose conversion); ragdoll props show and collide in their model's rest pose"
+            );
+        }
+        if !self.placed_object_item_columns_present {
+            tracing::warn!(
+                "placed_objects.item_count/owner/leveled_item columns missing (database predates item pickup conversion); every placed item counts as one unit and none is owned"
+            );
+        }
+        if !self.placed_object_lock_columns_present {
+            tracing::warn!(
+                "placed_objects.lock_level/lock_key/lock_flags columns missing (database predates lock conversion); every placed container counts as unlocked"
+            );
+        }
+        if !self.placed_object_owner_rank_column_present {
+            tracing::warn!(
+                "placed_objects.owner_rank column missing (database predates owner rank conversion); no faction rank is required to use an owned container"
+            );
+        }
+        if !self.container_columns_present {
+            tracing::warn!(
+                "containers.take_all_sound/filter_list columns missing (database predates container extras conversion); containers play no take-all sound and accept any item"
+            );
+        }
+        if !self.leveled_item_columns_present {
+            tracing::warn!(
+                "leveled_items.chance_none_global/max_count columns missing (database predates leveled list extras conversion); no list has a chance none global or a maximum count"
+            );
+        }
+        if !self.item_marker_column_present {
+            tracing::warn!(
+                "items.is_marker column missing (database predates item pickup conversion); whether an item is a CK-only marker is unknown, so no non-weapon item spawns in the world"
+            );
+        }
+        if !self.misc_components_table_present {
+            tracing::warn!(
+                "misc_components table missing (database predates item pickup conversion); no miscellaneous item is listed as junk"
+            );
+        }
+        if !self.npc_factions_table_present {
+            tracing::warn!(
+                "npc_factions table missing (database predates item pickup conversion); NPC faction memberships are unknown, so faction-owned items read as not belonging to the player"
+            );
+        }
+        if !(self.cell_water_columns_present
+            && self.worldspace_water_columns_present
+            && self.activator_water_column_present)
+        {
+            tracing::warn!(
+                "water columns missing (database predates water extraction); cell and worldspace water planes and placed water meshes cannot name their water type"
+            );
+        }
+        if !self.weather_fog_scales_column_present {
+            tracing::warn!(
+                "weather.fog_scales column missing (database predates the NAM4 export); every weather's far fog colours take the factors of a NAM4 of 1.0. Fix: run the installer with `{WEATHER_FOG_SCALES_TABLES_FIX}`"
+            );
+        }
+        if !self.material_swap_name_column_present {
+            tracing::warn!(
+                "material_swap_entries.material_name column missing (database predates material data conversion); material swaps render matte with plain texture fields"
+            );
+        }
+        if !self.material_type_columns_present {
+            tracing::warn!(
+                "material_types.material_hash/buoyancy columns missing (database predates material type conversion); every dynamic body gets the default buoyancy of 1.0"
+            );
+        }
+        for (present, what) in [
+            (self.perk_pipboy_columns_present, "perks"),
+            (self.perk_chart_columns_present, "perk chart"),
+            (
+                self.special_attribute_columns_present,
+                "SPECIAL descriptions",
+            ),
+            (self.map_marker_columns_present, "map markers"),
+            (
+                self.worldspace_map_image_column_present,
+                "the world map image",
+            ),
+        ] {
+            if !present {
                 tracing::warn!(
-                    "lights light-data columns missing (database predates light data conversion); light attenuation, cone and flicker fields are unavailable"
+                    "Pip-Boy {what} data missing (database predates the Pip-Boy extraction); the Pip-Boy shows none of it. Fix: run the installer with `{PIPBOY_TABLES_FIX}`"
                 );
             }
-            if !self.placed_object_light_columns_present {
-                tracing::warn!(
-                    "placed_objects light columns missing (database predates light data conversion); light radius overrides, XLIG data and record flags are unavailable"
-                );
-            }
-            if !self.placed_object_ragdoll_pose_column_present {
-                tracing::warn!(
-                    "placed_objects.ragdoll_pose column missing (database predates ragdoll pose conversion); ragdoll props show and collide in their model's rest pose"
-                );
-            }
-            if !self.placed_object_item_columns_present {
-                tracing::warn!(
-                    "placed_objects.item_count/owner/leveled_item columns missing (database predates item pickup conversion); every placed item counts as one unit and none is owned"
-                );
-            }
-            if !self.placed_object_lock_columns_present {
-                tracing::warn!(
-                    "placed_objects.lock_level/lock_key/lock_flags columns missing (database predates lock conversion); every placed container counts as unlocked"
-                );
-            }
-            if !self.placed_object_owner_rank_column_present {
-                tracing::warn!(
-                    "placed_objects.owner_rank column missing (database predates owner rank conversion); no faction rank is required to use an owned container"
-                );
-            }
-            if !self.container_columns_present {
-                tracing::warn!(
-                    "containers.take_all_sound/filter_list columns missing (database predates container extras conversion); containers play no take-all sound and accept any item"
-                );
-            }
-            if !self.leveled_item_columns_present {
-                tracing::warn!(
-                    "leveled_items.chance_none_global/max_count columns missing (database predates leveled list extras conversion); no list has a chance none global or a maximum count"
-                );
-            }
-            if !self.item_marker_column_present {
-                tracing::warn!(
-                    "items.is_marker column missing (database predates item pickup conversion); whether an item is a CK-only marker is unknown, so no non-weapon item spawns in the world"
-                );
-            }
-            if !self.misc_components_table_present {
-                tracing::warn!(
-                    "misc_components table missing (database predates item pickup conversion); no miscellaneous item is listed as junk"
-                );
-            }
-            if !self.npc_factions_table_present {
-                tracing::warn!(
-                    "npc_factions table missing (database predates item pickup conversion); NPC faction memberships are unknown, so faction-owned items read as not belonging to the player"
-                );
-            }
-            if !(self.cell_water_columns_present
-                && self.worldspace_water_columns_present
-                && self.activator_water_column_present)
-            {
-                tracing::warn!(
-                    "water columns missing (database predates water extraction); cell and worldspace water planes and placed water meshes cannot name their water type"
-                );
-            }
-            if !self.weather_fog_scales_column_present {
-                tracing::warn!(
-                    "weather.fog_scales column missing (database predates the NAM4 export); every weather's far fog colours take the factors of a NAM4 of 1.0. Fix: run the installer with `{WEATHER_FOG_SCALES_TABLES_FIX}`"
-                );
-            }
-            if !self.material_swap_name_column_present {
-                tracing::warn!(
-                    "material_swap_entries.material_name column missing (database predates material data conversion); material swaps render matte with plain texture fields"
-                );
-            }
-            if !self.material_type_columns_present {
-                tracing::warn!(
-                    "material_types.material_hash/buoyancy columns missing (database predates material type conversion); every dynamic body gets the default buoyancy of 1.0"
-                );
-            }
-            for (present, what) in [
-                (self.perk_pipboy_columns_present, "perks"),
-                (self.perk_chart_columns_present, "perk chart"),
-                (self.special_attribute_columns_present, "SPECIAL descriptions"),
-                (self.map_marker_columns_present, "map markers"),
-                (self.worldspace_map_image_column_present, "the world map image"),
-            ] {
-                if !present {
-                    tracing::warn!(
-                        "Pip-Boy {what} data missing (database predates the Pip-Boy extraction); the Pip-Boy shows none of it. Fix: run the installer with `{PIPBOY_TABLES_FIX}`"
-                    );
-                }
-            }
-            if !self.weapon_assembly_available() {
-                tracing::warn!(
-                    "weapons.default_mods / object_modifications model and properties columns missing (database predates weapon assembly); placed weapons are not drawn and carried weapons keep their own keywords, reinstall"
-                );
-            }
-            if !self.navmesh_columns_present {
-                tracing::warn!(
-                    "navigation_meshes geometry columns missing (database predates navmesh extraction); no navigation meshes are loaded"
-                );
-            }
-            if !self.load_screen_columns_present {
-                tracing::warn!(
-                    "load screen columns missing (database predates the load screen extraction); large loading screens fall back to the small one"
-                );
-            }
-            if !self.quest_tables_present {
-                tracing::warn!(
-                    "quest tables missing (database predates the quest export); no quest starts and quest conditions read as unknown. Fix: run the installer with `{QUEST_TABLES_FIX}`"
-                );
-            }
-            if !self.scene_tables_present {
-                tracing::warn!(
-                    "scene tables missing (database predates the scene export); no scene plays. Fix: run the installer with `{SCENE_TABLES_FIX}`"
-                );
-            }
-            if !self.scene_dialogue_tables_present {
-                tracing::warn!(
-                    "scene dialogue tables missing (database predates the INFO export); no scene line is said. Fix: run the installer with `{SCENE_DIALOGUE_TABLES_FIX}`"
-                );
-            }
-            if !self.story_manager_tables_present {
-                tracing::warn!(
-                    "Story Manager tables missing (database predates the Story Manager export); no story event starts a quest. Fix: run the installer with `{STORY_MANAGER_TABLES_FIX}`"
-                );
-            }
-            if !self.scene_quest_column_present {
-                tracing::warn!(
-                    "scenes.quest column missing (database predates the scene quest export); scenes have no known parent quest. Fix: run the installer with `{SCENE_QUEST_TABLES_FIX}`"
-                );
-            }
-            if !self.topic_info_quest_columns_present {
-                tracing::warn!(
-                    "dialog_topics.quest / topic_infos missing (database predates the topic info export); no topic info has a known owning quest. Fix: run the installer with `{TOPIC_INFO_TABLES_FIX}`"
-                );
-            }
-            if !self.package_owner_quest_column_present {
-                tracing::warn!(
-                    "packages.owner_quest column missing (database predates the package owner export); no package has a known owning quest. Fix: run the installer with `{PACKAGE_OWNER_QUEST_TABLES_FIX}`"
-                );
-            }
-            if !self.global_constant_column_present {
-                tracing::warn!(
-                    "globals.constant column missing (database predates the global constant export); scripts may set every global. Fix: run the installer with `{GLOBAL_CONSTANT_TABLES_FIX}`"
-                );
-            }
-            if !self.worldspace_location_column_present {
-                tracing::warn!(
-                    "worldspaces.location column missing (database predates the worldspace location export); exterior cells without a location of their own are in no location"
-                );
-            }
-            if !self.teleport_flags_column_present {
-                tracing::warn!(
-                    "placed_teleports.flags column missing (database predates the teleport flags export); every load door shows its loading screen"
-                );
-            }
-            if !self.cell_name_column_present {
-                tracing::warn!(
-                    "cells.name column missing (database predates the cell name export); doors into interior cells show no name. Fix: run the installer with `{CELL_AND_REGION_TABLES_FIX}`"
-                );
-            }
-            if !self.script_tables_present {
-                tracing::warn!(
-                    "script tables missing (database predates the script data export); scripts stay off. Fix: run the installer with `{SCRIPT_TABLES_FIX}`"
-                );
-            }
-            if !self.region_map_column_present {
-                tracing::warn!(
-                    "regions.map_priority column missing (database predates the region map export); doors into the open world show the worldspace name instead of the map region. Fix: run the installer with `{CELL_AND_REGION_TABLES_FIX}`"
-                );
-            }
-            if !self.npc_template_columns_present {
-                tracing::warn!(
-                    "npcs.template/template_flags or npc_template_actors missing (database predates the NPC template export); the race, sex, voice type, factions and keywords of NPCs are unknown to quest conditions"
-                );
-            }
-            if !self.npc_keyword_column_present {
-                tracing::warn!(
-                    "npcs.keywords column missing (database predates the NPC keyword export); quest conditions cannot tell an actor's keywords"
-                );
-            }
-            if !self.placed_linked_refs_table_present {
-                tracing::warn!(
-                    "placed_linked_refs table missing (database predates the linked reference export); quest conditions cannot tell linked references"
-                );
-            }
-            if !self.placed_primitives_table_present {
-                tracing::warn!(
-                    "placed_primitives table missing (database predates the placed primitive export); no primitive is a trigger volume. Fix: run the installer with `{PLACED_PRIMITIVES_TABLES_FIX}`"
-                );
-            }
-        });
+        }
+        if !self.weapon_assembly_available() {
+            tracing::warn!(
+                "weapons.default_mods / object_modifications model and properties columns missing (database predates weapon assembly); placed weapons are not drawn and carried weapons keep their own keywords, reinstall"
+            );
+        }
+        if !self.navmesh_columns_present {
+            tracing::warn!(
+                "navigation_meshes geometry columns missing (database predates navmesh extraction); no navigation meshes are loaded"
+            );
+        }
+        if !self.load_screen_columns_present {
+            tracing::warn!(
+                "load screen columns missing (database predates the load screen extraction); large loading screens fall back to the small one"
+            );
+        }
+        if !self.quest_tables_present {
+            tracing::warn!(
+                "quest tables missing (database predates the quest export); no quest starts and quest conditions read as unknown. Fix: run the installer with `{QUEST_TABLES_FIX}`"
+            );
+        }
+        if !self.scene_tables_present {
+            tracing::warn!(
+                "scene tables missing (database predates the scene export); no scene plays. Fix: run the installer with `{SCENE_TABLES_FIX}`"
+            );
+        }
+        if !self.scene_dialogue_tables_present {
+            tracing::warn!(
+                "scene dialogue tables missing (database predates the INFO export); no scene line is said. Fix: run the installer with `{SCENE_DIALOGUE_TABLES_FIX}`"
+            );
+        }
+        if !self.story_manager_tables_present {
+            tracing::warn!(
+                "Story Manager tables missing (database predates the Story Manager export); no story event starts a quest. Fix: run the installer with `{STORY_MANAGER_TABLES_FIX}`"
+            );
+        }
+        if !self.scene_quest_column_present {
+            tracing::warn!(
+                "scenes.quest column missing (database predates the scene quest export); scenes have no known parent quest. Fix: run the installer with `{SCENE_QUEST_TABLES_FIX}`"
+            );
+        }
+        if !self.topic_info_quest_columns_present {
+            tracing::warn!(
+                "dialog_topics.quest / topic_infos missing (database predates the topic info export); no topic info has a known owning quest. Fix: run the installer with `{TOPIC_INFO_TABLES_FIX}`"
+            );
+        }
+        if !self.package_owner_quest_column_present {
+            tracing::warn!(
+                "packages.owner_quest column missing (database predates the package owner export); no package has a known owning quest. Fix: run the installer with `{PACKAGE_OWNER_QUEST_TABLES_FIX}`"
+            );
+        }
+        if !self.global_constant_column_present {
+            tracing::warn!(
+                "globals.constant column missing (database predates the global constant export); scripts may set every global. Fix: run the installer with `{GLOBAL_CONSTANT_TABLES_FIX}`"
+            );
+        }
+        if !self.worldspace_location_column_present {
+            tracing::warn!(
+                "worldspaces.location column missing (database predates the worldspace location export); exterior cells without a location of their own are in no location"
+            );
+        }
+        if !self.teleport_flags_column_present {
+            tracing::warn!(
+                "placed_teleports.flags column missing (database predates the teleport flags export); every load door shows its loading screen"
+            );
+        }
+        if !self.cell_name_column_present {
+            tracing::warn!(
+                "cells.name column missing (database predates the cell name export); doors into interior cells show no name. Fix: run the installer with `{CELL_AND_REGION_TABLES_FIX}`"
+            );
+        }
+        if !self.script_tables_present {
+            tracing::warn!(
+                "script tables missing (database predates the script data export); scripts stay off. Fix: run the installer with `{SCRIPT_TABLES_FIX}`"
+            );
+        }
+        if !self.region_map_column_present {
+            tracing::warn!(
+                "regions.map_priority column missing (database predates the region map export); doors into the open world show the worldspace name instead of the map region. Fix: run the installer with `{CELL_AND_REGION_TABLES_FIX}`"
+            );
+        }
+        if !self.npc_template_columns_present {
+            tracing::warn!(
+                "npcs.template/template_flags or npc_template_actors missing (database predates the NPC template export); the race, sex, voice type, factions and keywords of NPCs are unknown to quest conditions"
+            );
+        }
+        if !self.npc_keyword_column_present {
+            tracing::warn!(
+                "npcs.keywords column missing (database predates the NPC keyword export); quest conditions cannot tell an actor's keywords"
+            );
+        }
+        if !self.placed_linked_refs_table_present {
+            tracing::warn!(
+                "placed_linked_refs table missing (database predates the linked reference export); quest conditions cannot tell linked references"
+            );
+        }
+        if !self.placed_primitives_table_present {
+            tracing::warn!(
+                "placed_primitives table missing (database predates the placed primitive export); no primitive is a trigger volume. Fix: run the installer with `{PLACED_PRIMITIVES_TABLES_FIX}`"
+            );
+        } else if !self.placed_primitive_layer_column_present {
+            tracing::warn!(
+                "placed_primitives.collision_layer column missing (database predates the primitive collision layer export); every collision marker box is solid, whatever its layer. Fix: run the installer with `{PLACED_PRIMITIVES_TABLES_FIX}`"
+            );
+        }
     }
 }
 
@@ -1340,6 +1364,14 @@ fn select_list(columns: &[&str], present: bool, prefix: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+pub fn placed_primitive_layer_select_list(schema: DbSchema) -> String {
+    select_list(
+        PLACED_PRIMITIVE_LAYER_COLUMNS,
+        schema.placed_primitive_layer_column_present,
+        "",
+    )
 }
 
 pub fn light_select_list(schema: DbSchema) -> String {
@@ -1720,6 +1752,7 @@ fn column_group_present(
 mod tests {
     use super::*;
     use crate::assets::db::test_support::{database_with, open_database_with};
+    use crate::audio::test_support::SharedBuffer;
 
     #[test]
     fn the_installer_schema_has_the_placed_primitives_table() {
@@ -1737,6 +1770,53 @@ mod tests {
         let schema = DbSchema::detect(&db.conn).unwrap();
 
         assert!(!schema.placed_primitives_table_present);
+    }
+
+    #[test]
+    fn the_installer_schema_has_the_placed_primitive_layer_column() {
+        let db = database_with("");
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(schema.placed_primitive_layer_column_present);
+    }
+
+    #[test]
+    fn a_database_converted_before_the_primitive_layer_reports_the_column_missing_and_still_opens()
+    {
+        let db = database_with("ALTER TABLE placed_primitives DROP COLUMN collision_layer;");
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(schema.placed_primitives_table_present);
+        assert!(!schema.placed_primitive_layer_column_present);
+    }
+
+    #[test]
+    fn a_database_without_the_primitive_layer_column_warns_with_the_fix_command() {
+        let log = SharedBuffer::default();
+        let _capture = log.capture("warn");
+        let missing = database_with("ALTER TABLE placed_primitives DROP COLUMN collision_layer;");
+        let complete = database_with("");
+
+        DbSchema::detect(&complete.conn)
+            .unwrap()
+            .warn_missing_groups();
+        let without_warning = log.drain();
+        DbSchema::detect(&missing.conn)
+            .unwrap()
+            .warn_missing_groups();
+        let warnings = log.drain();
+
+        assert!(
+            !without_warning.contains("collision_layer"),
+            "{without_warning}"
+        );
+        assert!(
+            warnings.contains("placed_primitives.collision_layer column missing")
+                && warnings.contains(PLACED_PRIMITIVES_TABLES_FIX),
+            "{warnings}"
+        );
     }
 
     #[test]

@@ -230,7 +230,7 @@ mod built {
         INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
             position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale) VALUES
           ('R', 'C', 'BASE', 'PlacedObjectBinaryOverlay', 1000, 2000, 300, 0, 0, 1.5707964, 2);
-        INSERT INTO placed_primitives VALUES ('R', 1, 400, 200, 100, 0, 0, 0, 0);";
+        INSERT INTO placed_primitives VALUES ('R', 1, 400, 200, 100, 0, 0, 0, 0, NULL);";
 
     #[test]
     fn a_box_primitive_stands_at_its_reference_turned_and_scaled() {

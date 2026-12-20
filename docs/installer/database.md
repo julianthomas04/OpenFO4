@@ -77,7 +77,8 @@ These LCTN subrecords are not read, so their data is not in the database. Each h
 - `LCEP`, `ACEP`, `LocationCellEnablePoint`: an actor and a reference with a cell grid.
 
 `placed_primitives` holds the `XPRM` primitive of each placed reference the cell load keeps: its shape (`type`: 0 none, 1 box, 2 sphere,
-3 plane, 4 line, 5 ellipsoid), bounds, display colour and the unknown float behind the colour. The plugin reader library doubles the
+3 plane, 4 line, 5 ellipsoid), bounds, display colour, the unknown float behind the colour and its collision layer (`collision_layer`, the `XTRI` index into
+`collision_layers.layer_index`, null when the reference has none). The plugin reader library doubles the
 bounds it reads, so the stored bounds are a box's full edge length and a sphere's diameter, and the engine halves them. Its job reads
 only the placed references, so reloading it leaves `cells` alone.
 

@@ -130,13 +130,19 @@ use item_boxes::ItemBoxes;
 mod catwalk_carry_real_install_tests;
 mod load_pacing;
 #[cfg(test)]
+mod moving_cell_harness;
+#[cfg(test)]
 mod moving_collision_real_install_tests;
+#[cfg(test)]
+mod persistent_marker_boxes_real_install_tests;
 mod physics_prebake;
 mod primitive_colliders;
 #[cfg(test)]
+mod respec_move_real_install_tests;
+#[cfg(test)]
 pub(crate) use physics_prebake::test_install;
 pub(crate) use physics_prebake::{PrebakeProgress, prebake_install};
-use primitive_colliders::{COLLISION_MARKER_LAYER, MarkerColliders, read_marker_primitives};
+use primitive_colliders::{MarkerColliders, read_marker_primitives};
 mod placeholders;
 mod ref_model;
 mod row_poses;
@@ -6560,7 +6566,6 @@ fn assemble_cell_payload<'a>(
             marker_colliders = MarkerColliders {
                 primitives: &marker_primitives,
                 layers: &shared.player_layers,
-                layer: COLLISION_MARKER_LAYER,
             }
             .colliders(placements.iter().copied(), &overlay);
         }

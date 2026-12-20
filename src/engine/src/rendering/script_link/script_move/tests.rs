@@ -96,6 +96,7 @@ fn real_install_move_to_respec_marker_places_player_on_lowered_elevator() {
     const MARKER: &str = "01B29E:Fallout4.esm";
     const FRAME_SECONDS: f32 = 1.0 / 60.0;
     const LOWERED_DECK_DROP: f32 = 157.4;
+    const TICKS_TO_REST: u32 = 120;
     let cell = interior_cell(CELL);
     let elevator = refr_entity_id(ELEVATOR);
     let car = cell
@@ -198,5 +199,12 @@ fn real_install_move_to_respec_marker_places_player_on_lowered_elevator() {
     assert!(
         sim.player_debug().grounded && feet.abs_diff_eq(deck, 0.05),
         "MoveTo to {MARKER} at {pos:?}: feet {feet:?}, expected deck {deck:?}",
+    );
+
+    tick(&mut sim, TICKS_TO_REST);
+    let at_rest = sim.player_body().expect("MoveTo spawned the player").feet;
+    assert!(
+        sim.player_debug().grounded && at_rest.abs_diff_eq(deck, 0.05),
+        "after {TICKS_TO_REST} more ticks the player at {MARKER} is at {at_rest:?}, expected deck {deck:?}",
     );
 }

@@ -103,6 +103,60 @@ namespace InstallerTests
             Assert.Equal((raw[0] * 2.0, raw[1] * 2.0, raw[2] * 2.0), stored);
         }
 
+        const uint NavigationCutLayer = 49;
+        const uint SolidLayer = 1;
+
+        static TinyPlugin PluginWithLayers()
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddWorldspace("VolumeWorld");
+            plugin.AddStatic("VolumeBase", "volume.nif");
+            plugin.PlaceInExterior("CutRef", "VolumeBase", placed =>
+            {
+                placed.Primitive = Box(2f, 4f, 6f);
+                placed.CollisionLayer = NavigationCutLayer;
+            });
+            plugin.PlaceInInterior("SolidRef", "VolumeBase", placed =>
+            {
+                placed.Primitive = Box(8f, 10f, 12f);
+                placed.CollisionLayer = SolidLayer;
+            });
+            plugin.PlaceInExterior("LayerlessRef", "VolumeBase", placed => placed.Primitive = Box(1f, 2f, 3f));
+            return plugin;
+        }
+
+        [Fact]
+        public async Task PlacedPrimitives_StoreTheXtriCollisionLayerIndexAndNullWithoutOne()
+        {
+            var plugin = PluginWithLayers();
+
+            using var connection = await LoadAsync(plugin.Write(_directory.Path));
+            var layers = connection.Query<(string Ref, long? Layer)>("SELECT ref, collision_layer FROM placed_primitives ORDER BY ref").ToList();
+
+            Assert.Equal(
+                new (string, long?)[]
+                {
+                    (plugin["CutRef"], NavigationCutLayer),
+                    (plugin["SolidRef"], SolidLayer),
+                    (plugin["LayerlessRef"], null),
+                }.OrderBy(row => row.Item1, StringComparer.Ordinal),
+                layers);
+        }
+
+        [Fact]
+        public async Task ReloadingThePlacedPrimitives_AddsTheLayerColumnToADatabaseThatPredatesIt()
+        {
+            var plugin = PluginWithLayers();
+            string esmPath = plugin.Write(_directory.Path);
+            using (var connection = await LoadAsync(esmPath))
+                connection.Execute("ALTER TABLE placed_primitives DROP COLUMN collision_layer");
+
+            await new ESMLoader(_dbPath) { Memory = MemoryBudget.Unlimited() }.ReloadTablesAsync(esmPath, TableReloadPlan.Create(["placed_primitives"]), TestContext.Current.CancellationToken);
+
+            using var reloaded = Open();
+            Assert.Equal((long)NavigationCutLayer, reloaded.QuerySingle<long>("SELECT collision_layer FROM placed_primitives WHERE ref = @cut", new { cut = plugin["CutRef"] }));
+        }
+
         [Fact]
         public void PlacedPrimitivesTable_IsItsOwnJobThatReloadsNeitherCellsNorRecords()
         {
