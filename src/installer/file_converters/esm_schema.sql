@@ -1530,12 +1530,30 @@ CREATE TABLE IF NOT EXISTS messages (
     flags TEXT                          -- JSON
 );
 
+-- Terminal texts are resolved in the installed language. The record's MNAM flags (the same value on every vanilla
+-- terminal) and PNAM/FNAM/WBDT (unknown, constant) are not stored.
 CREATE TABLE IF NOT EXISTS terminals (
     form_key TEXT PRIMARY KEY REFERENCES records(form_key),
     editor_id TEXT,
-    name TEXT,
-    description TEXT,
-    flags TEXT                          -- JSON
+    name TEXT,                          -- FULL
+    header_text TEXT,                   -- NAM0
+    welcome_text TEXT,                  -- WNAM
+    model_path TEXT,                    -- MODL
+    marker_model TEXT                   -- XMRK, lower-case
+);
+
+-- The record's furniture marker parameters (SNAM), in record order. Same layout as the markers JSON of furniture,
+-- plus the entry types bit field.
+CREATE TABLE IF NOT EXISTS terminal_markers (
+    terminal TEXT NOT NULL,             -- terminals.form_key
+    ord INTEGER NOT NULL,
+    offset_x REAL NOT NULL,
+    offset_y REAL NOT NULL,
+    offset_z REAL NOT NULL,
+    rotation_z REAL NOT NULL,
+    keyword TEXT,                       -- FormKey
+    entry_types INTEGER NOT NULL,       -- Furniture.EntryParameterType bit field
+    PRIMARY KEY (terminal, ord)
 );
 
 -- ============================================

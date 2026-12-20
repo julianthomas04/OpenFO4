@@ -650,6 +650,10 @@ namespace AssetConverter
             ("region_music", "record_order", "INTEGER NOT NULL DEFAULT 0"),
             ("music_track_conditions", "flags", "INTEGER NOT NULL DEFAULT 0"),
             ("sound_descriptor_conditions", "flags", "INTEGER NOT NULL DEFAULT 0"),
+            ("terminals", "header_text", "TEXT"),
+            ("terminals", "welcome_text", "TEXT"),
+            ("terminals", "model_path", "TEXT"),
+            ("terminals", "marker_model", "TEXT"),
             ("sound_descriptors", "descriptor_type", "INTEGER"),
             ("sound_descriptors", "base_descriptor", "TEXT"),
             ("sound_descriptors", "freq_shift_pct", "INTEGER"),
@@ -4103,23 +4107,6 @@ namespace AssetConverter
                 EditorId = record.EditorID,
                 Title = record.Name?.ToString(),
                 Body = NullWhenBlank(record.Description.String),
-                Flags = SafeSerialize(record.Flags)
-            }, transaction);
-        }
-    }
-
-    public class TerminalProcessor : BaseRecordProcessor<ITerminalGetter>
-    {
-        protected override async Task ProcessSpecificRecordAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
-        {
-            const string sql = @"INSERT OR REPLACE INTO terminals (form_key, editor_id, name, description, flags)
-                VALUES (@FormKey, @EditorId, @Name, @Description, @Flags)";
-            await conn.ExecuteAsync(sql, new
-            {
-                FormKey = formKey,
-                EditorId = record.EditorID,
-                Name = record.Name?.ToString(),
-                Description = (string?)null,
                 Flags = SafeSerialize(record.Flags)
             }, transaction);
         }
