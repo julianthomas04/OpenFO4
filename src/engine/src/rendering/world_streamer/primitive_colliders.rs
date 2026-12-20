@@ -10,7 +10,9 @@ use super::ref_model::spawns;
 use crate::assets::db::DbClient;
 use crate::assets::db::collision_layers::{LayerSolidity, PlayerCollisionLayers};
 use crate::assets::db::placed_objects::PlacedObject;
-use crate::assets::db::placed_primitives::{COLLISION_MARKER_BASE, PlacedPrimitive, PrimitiveRole};
+use crate::assets::db::placed_primitives::{
+    COLLISION_MARKER_BASE, PlacedPrimitive, PrimitiveLayer, PrimitiveRole,
+};
 use crate::bethesda_space::{UNITS_TO_ENGINE, position_to_engine, rotation_to_engine};
 use crate::papyrus::LOG_TARGET;
 use crate::sim::collision::PrimitiveCollider;
@@ -69,7 +71,12 @@ impl MarkerColliders<'_> {
             });
             return None;
         }
-        (self.layers.solidity(primitive.collision_layer) != LayerSolidity::NeverTouchesPlayer)
+        let layer = match primitive.collision_layer {
+            PrimitiveLayer::Unreadable => return None,
+            PrimitiveLayer::Unset => None,
+            PrimitiveLayer::On(layer) => Some(layer),
+        };
+        (self.layers.solidity(layer) != LayerSolidity::NeverTouchesPlayer)
             .then(|| box_of(key, obj, primitive))
     }
 }
@@ -121,7 +128,7 @@ mod tests {
         PlacedPrimitive {
             shape,
             half_extents: [10.0, 20.0, 30.0],
-            collision_layer: None,
+            collision_layer: PrimitiveLayer::Unset,
         }
     }
 
@@ -279,9 +286,10 @@ mod tests {
             .colliders(std::iter::once(&marker), &HashMap::new())
         };
 
-        assert_eq!(on_layer(Some(DEAF_LAYER)), Vec::new());
-        assert_eq!(on_layer(Some(DEAF_LAYER + 1)).len(), 1);
-        assert_eq!(on_layer(None).len(), 1);
+        assert_eq!(on_layer(PrimitiveLayer::On(DEAF_LAYER)), Vec::new());
+        assert_eq!(on_layer(PrimitiveLayer::On(DEAF_LAYER + 1)).len(), 1);
+        assert_eq!(on_layer(PrimitiveLayer::Unset).len(), 1);
+        assert_eq!(on_layer(PrimitiveLayer::Unreadable), Vec::new());
     }
 
     const READ_MARKERS: &str = "

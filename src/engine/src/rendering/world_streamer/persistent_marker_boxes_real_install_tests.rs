@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use super::real_install::{commonwealth_collision, installed_db};
 use super::ref_model::spawns;
 use crate::assets::db::collision_layers::LayerSolidity;
-use crate::assets::db::placed_primitives::{COLLISION_MARKER_BASE, PrimitiveShape};
+use crate::assets::db::placed_primitives::{COLLISION_MARKER_BASE, PrimitiveLayer, PrimitiveShape};
 
 const WORLDSPACE_PERSISTENT_CELL: &str = "018AA2:Fallout4.esm";
 const MARKER_BOXES: usize = 54;
@@ -49,7 +49,10 @@ fn the_marker_boxes_of_the_persistent_cell_on_layers_that_never_touch_the_player
         .iter()
         .filter(|object| {
             let key = object.form_key.as_deref().unwrap();
-            layers.solidity(primitives[key].collision_layer) != LayerSolidity::NeverTouchesPlayer
+            layers.solidity(match primitives[key].collision_layer {
+                PrimitiveLayer::On(layer) => Some(layer),
+                PrimitiveLayer::Unset | PrimitiveLayer::Unreadable => None,
+            }) != LayerSolidity::NeverTouchesPlayer
         })
         .collect();
     let expected_built: HashSet<&str> = touching

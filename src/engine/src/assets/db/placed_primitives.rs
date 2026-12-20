@@ -78,10 +78,19 @@ pub struct PlacedPrimitive {
     /// Half-extents along the reference's local x, y and z, in game units and before the
     /// reference's scale. A sphere's radius is the x half-extent.
     pub half_extents: [f32; 3],
-    /// The index of the collision layer (`collision_layers.layer_index`) the reference is on, from
-    /// its `XTRI`. `None` when the reference carries none, and for a database converted before the
-    /// installer stored it.
-    pub collision_layer: Option<u8>,
+    pub collision_layer: PrimitiveLayer,
+}
+
+/// The collision layer (`collision_layers.layer_index`) a reference's primitive is on, from its
+/// `XTRI`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimitiveLayer {
+    /// The reference carries none, or the database was converted before the installer stored it.
+    Unset,
+    On(u8),
+    /// The stored index does not fit a layer index. Only what depends on the layer rejects the
+    /// primitive; its shape is still read.
+    Unreadable,
 }
 
 /// The primitives of `refs`, by reference key; a reference without a row carries none.
@@ -108,10 +117,14 @@ pub(super) fn of_refs(
                 .map(|layer| narrow(layer, "collision_layer", &name))
                 .transpose()
             {
-                Ok(layer) => layer,
+                Ok(layer) => layer.map_or(PrimitiveLayer::Unset, PrimitiveLayer::On),
                 Err(error) => {
-                    tracing::warn!("placed_primitives: {error:#}; the primitive is skipped");
-                    continue;
+                    crate::utils::warn_once(&format!("placed-primitive-layer:{reference}"), || {
+                        format!(
+                            "placed_primitives: {error:#}; no collision marker box is built from it"
+                        )
+                    });
+                    PrimitiveLayer::Unreadable
                 }
             };
             let primitive = PlacedPrimitive {
@@ -189,7 +202,7 @@ mod tests {
                 PlacedPrimitive {
                     shape: PrimitiveShape::Box,
                     half_extents: [120.0, 80.5, 40.0],
-                    collision_layer: None,
+                    collision_layer: PrimitiveLayer::Unset,
                 }
             )])
         );
@@ -205,7 +218,14 @@ mod tests {
         let primitives = of_refs(&db.conn, db.schema, &["CUT", "SOLID", "BARE"]).unwrap();
 
         let layers = ["CUT", "SOLID", "BARE"].map(|key| primitives[key].collision_layer);
-        assert_eq!(layers, [Some(49), Some(1), None]);
+        assert_eq!(
+            layers,
+            [
+                PrimitiveLayer::On(49),
+                PrimitiveLayer::On(1),
+                PrimitiveLayer::Unset
+            ]
+        );
     }
 
     #[test]
@@ -217,25 +237,34 @@ mod tests {
         let primitives = of_refs(&db.conn, db.schema, &["CUT", "SOLID"]).unwrap();
 
         assert_eq!(primitives.len(), 2);
-        assert!(primitives.values().all(|p| p.collision_layer.is_none()));
+        assert!(
+            primitives
+                .values()
+                .all(|p| p.collision_layer == PrimitiveLayer::Unset)
+        );
     }
 
     #[test]
-    fn a_layer_that_does_not_fit_skips_only_its_primitive_and_names_the_reference_and_value() {
+    fn a_layer_that_does_not_fit_marks_only_its_layer_and_is_logged_once_with_reference_and_value()
+    {
         let log = SharedBuffer::default();
         let _capture = log.capture("warn");
         let db = database_with(
             "INSERT INTO placed_primitives VALUES
-               ('A', 1, 2, 2, 2, 0, 0, 0, 0.0, 256), ('B', 1, 2, 2, 2, 0, 0, 0, 0.0, 49);",
+               ('LAYER-A', 1, 2, 2, 2, 0, 0, 0, 0.0, 256), ('LAYER-B', 1, 2, 2, 2, 0, 0, 0, 0.0, 49);",
         );
 
-        let primitives = of_refs(&db.conn, db.schema, &["A", "B"]).unwrap();
+        let first = of_refs(&db.conn, db.schema, &["LAYER-A", "LAYER-B"]).unwrap();
+        let again = of_refs(&db.conn, db.schema, &["LAYER-A", "LAYER-B"]).unwrap();
 
-        assert_eq!(primitives.keys().collect::<Vec<_>>(), ["B"]);
-        assert_eq!(primitives["B"].collision_layer, Some(49));
+        assert_eq!(first, again);
+        assert_eq!(first["LAYER-A"].collision_layer, PrimitiveLayer::Unreadable);
+        assert_eq!(first["LAYER-A"].shape, PrimitiveShape::Box);
+        assert_eq!(first["LAYER-A"].half_extents, [1.0, 1.0, 1.0]);
+        assert_eq!(first["LAYER-B"].collision_layer, PrimitiveLayer::On(49));
         let warnings = log.drain();
         assert_eq!(
-            warnings.matches("placed primitive of A").count(),
+            warnings.matches("placed primitive of LAYER-A").count(),
             1,
             "{warnings}"
         );
