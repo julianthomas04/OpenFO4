@@ -514,6 +514,32 @@ mod tests {
         assert!(hidden.is_some() && shown.is_some());
     }
 
+    #[test]
+    fn a_reference_with_only_a_primitive_is_indexed_to_its_cell_and_forgotten_with_it() {
+        let mut res = cell();
+        res.collider_payload = Some((
+            Arc::new(CellColliderBatch {
+                primitives: vec![marker_box(MARKER_ONLY)],
+                ..CellColliderBatch::default()
+            }),
+            None,
+        ));
+        let mut entity_cell = HashMap::new();
+
+        res.index_references((3, -4), &mut entity_cell);
+        let indexed = entity_cell.clone();
+        res.forget_references(&mut entity_cell);
+
+        assert_eq!(
+            indexed,
+            HashMap::from([
+                (refr_entity_id(MARKER_ONLY), (3, -4)),
+                (refr_entity_id(ANY), (3, -4)),
+                (refr_entity_id(NEIGHBOUR), (3, -4)),
+            ])
+        );
+        assert_eq!(entity_cell, HashMap::new());
+    }
     /// A taken item is in the cell's removed set, so no registration builds its body again. A
     /// script hiding and showing it before its rows were hidden must leave it there.
     #[test]
