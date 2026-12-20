@@ -407,9 +407,10 @@ impl ScriptWorld {
 /// several states (a seated idle loop, the cryo pod, terminals) is not handled yet: what the
 /// original answers once such a clip has ended and the player stays in the furniture is not
 /// measured, and this mapping would still answer 2. Evidence:
-/// - MEASURED in the original: the console's `getsitting` read 2 during the Pip-Boy pickup's
-///   furniture clip (job `pf_cr2_pickup`) and 0 while the player moved onto the marker, at 1.34 s
-///   already on it. The Papyrus page for `GetSitState` documents 2 as "in the process of sitting
+/// - MEASURED in the original, in saves the user played: the console's `getsitting` read 2
+///   during the vault panel's furniture clip (runs `pf_cr2_panel`, from `vault_panel_s6`) and 0
+///   in the Pip-Boy pickup runs (`pf_cr2_pickup`, from `vault_auto_1109`) while the player moved
+///   onto the marker, at 1.34 s already on it. The Papyrus page for `GetSitState` documents 2 as "in the process of sitting
 ///   down (playing the animation)" and 0 as not sitting, so the console reading is taken as the
 ///   function's answer.
 /// - ASSUMED: 4 while the player stands up, from the public Creation Kit wiki (a summary of it:
