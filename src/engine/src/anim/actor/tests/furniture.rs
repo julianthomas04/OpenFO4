@@ -339,6 +339,7 @@ fn a_failed_exit_keeps_the_furniture_and_a_later_leave_retries_it() {
     assert_eq!(count(&events, &ActorEvent::PipboyCommandIgnored), 0);
     assert_arm(&actor, PIPBOY_UP);
 }
+
 #[test]
 fn a_furniture_graph_missing_its_start_event_fails_without_replacing_the_graph() {
     let mut furniture = furniture_graph("singlePlay");

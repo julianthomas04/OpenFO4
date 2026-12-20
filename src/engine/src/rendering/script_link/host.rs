@@ -426,6 +426,7 @@ fn sit_state_of(phase: Option<FurniturePhase>) -> SitState {
         Some(FurniturePhase::Leaving) => SitState::WantsToStand,
     }
 }
+
 impl HostView for ScriptWorld {
     fn player(&self) -> Option<HostForm> {
         Some(player_form())
