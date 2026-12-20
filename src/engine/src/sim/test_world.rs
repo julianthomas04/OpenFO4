@@ -9,6 +9,17 @@ use super::commands::{PlayerInput, SimCommand};
 use super::physics::test_support::{bake, box_shape, ground_batch, object_group, placement};
 use super::{EyeHeights, FIXED_DT, PlayerMovement, SimWorld, WorldClock};
 
+pub use super::physics::test_support::JointRay;
+
+pub fn downward_ray_against_joint(
+    sim: &SimWorld,
+    origin: Vec3,
+    entity: super::EntityId,
+    joint: u16,
+) -> JointRay {
+    super::physics::test_support::downward_ray_against_joint(&sim.physics, origin, entity, joint)
+}
+
 pub const SPAWN_AT: Vec3 = Vec3::new(200.0, 3.0, -100.0);
 
 pub struct Prop {

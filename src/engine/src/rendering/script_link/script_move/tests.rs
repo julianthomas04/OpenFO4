@@ -9,7 +9,7 @@ use crate::random::test_support::ScriptedRandom;
 use crate::rendering::animated_objects::{AnimatedObjectEvent, AnimatedObjects};
 use crate::rendering::script_link::{EngineAction, ScriptLink};
 use crate::rendering::world_streamer::real_install::interior_cell;
-use crate::sim::test_world::tick;
+use crate::sim::test_world::{JointRay, downward_ray_against_joint, tick};
 use crate::sim::{EyeHeights, PlayerMovement, SimCommand, SimWorld, WorldClock, refr_entity_id};
 
 fn player_move(target: &str, offset: [f32; 3], match_rotation: bool) -> MoveReference {
@@ -160,6 +160,22 @@ fn real_install_move_to_respec_marker_places_player_on_lowered_elevator() {
         .unwrap();
     let mut camera = CameraController::new(1.0, 1.0);
     let pos = player_destination(&mut camera, &destination);
+
+    for origin in [pos + Vec3::Y, pos] {
+        let JointRay::Hit { on_joint, height } =
+            downward_ray_against_joint(&sim, origin, elevator, deck)
+        else {
+            panic!("the downward ray from {origin:?} found no deck body or no collider");
+        };
+        assert!(
+            on_joint,
+            "downward ray from {origin:?} hit a non-deck collider"
+        );
+        assert!(
+            (-1.0..=0.0).contains(&(height - pos.y)),
+            "deck hit at {height} is not within one unit below marker {pos:?}"
+        );
+    }
 
     sim.apply(SimCommand::TeleportPlayer { pos: pos + Vec3::Y });
     tick(&mut sim, 3);
