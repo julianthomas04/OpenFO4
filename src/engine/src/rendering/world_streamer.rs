@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use glam::{Mat3, Mat4, Vec3};
 use tracing::{debug, error, info, info_span, warn};
 
-use crate::anim::object_graph::model_index::ModelGraphIndex;
+use crate::anim::object_graph::model_index::GraphModels;
 use crate::anim::{AnimationRig, JointIndex};
 use crate::assets::AssetServer;
 use crate::assets::db::DbClient;
@@ -1569,6 +1569,7 @@ impl WorldStreamer {
             grass_settings,
             active_workers.clone(),
             epoch_arc.clone(),
+            GraphModels::of_install(asset_root),
         )?;
         let shared = Arc::new(shared);
 
@@ -5024,7 +5025,7 @@ struct WorkerShared {
     /// when a cold `.colbin` miss forces a bake.
     collision_manifest: HashMap<String, CollisionMeta>,
     /// Which models run a behavior graph; their placements are admitted as runtime objects.
-    graph_index: ModelGraphIndex,
+    graph_models: GraphModels,
     /// Which collision layers never touch the player; static sidecar shapes on
     /// those layers are left out of the bake.
     player_layers: PlayerCollisionLayers,
@@ -5113,6 +5114,7 @@ impl WorkerShared {
         grass_settings: GrassSettings,
         active_workers: Arc<AtomicUsize>,
         epoch: Arc<AtomicU64>,
+        graph_models: GraphModels,
     ) -> anyhow::Result<(Self, Fallbacks)> {
         let mut fallbacks = Fallbacks::default();
         let lights = load_lights(db, &mut fallbacks);
@@ -5211,7 +5213,7 @@ impl WorkerShared {
             grass_models: GrassModelCache::new(asset_root),
             asset_root: asset_root.to_string(),
             collision_manifest,
-            graph_index: ModelGraphIndex::load_or_report(asset_root),
+            graph_models,
             player_layers: player_layers.clone(),
             resident_textures,
             texture_policy,
@@ -5766,13 +5768,13 @@ struct InteractablePlacement<'a> {
 fn animated_refs(
     interactables: Vec<InteractablePlacement<'_>>,
     resolved: &HashMap<String, Arc<PreparedModel>>,
-    graph_index: &ModelGraphIndex,
+    graph_models: &GraphModels,
 ) -> Vec<AnimatedRefr> {
     interactables
         .into_iter()
         .filter_map(|placement| {
             let rig = animation_rig_of(resolved.get(&placement.mesh_path)?)?;
-            let graph_project = graph_index
+            let graph_project = graph_models
                 .engaged_project(&placement.mesh_path)
                 .map(str::to_owned);
             Some(AnimatedRefr {
@@ -6816,7 +6818,7 @@ fn assemble_cell_payload<'a>(
         if swapped_groups > 0 {
             debug!("cell ({gx},{gy}): {swapped_groups} mesh groups material-swapped");
         }
-        result.animated_refs = animated_refs(interactables, &resolved, &shared.graph_index);
+        result.animated_refs = animated_refs(interactables, &resolved, &shared.graph_models);
     }
 
     // Pre-read the mips of every texture the cell will acquire at
@@ -7808,6 +7810,7 @@ mod tests {
     use super::placeholders::Effective;
     use super::world_edits::AddedObject;
     use super::*;
+    use crate::anim::object_graph::model_index::ModelGraphIndex;
     use crate::assets::types::model_repose::variant_path;
     use crate::leveled_items::{LeveledLists, resolve};
     use crate::random::SplitMix64;
@@ -7905,12 +7908,13 @@ mod tests {
             .unwrap(),
             Arc::new(AtomicUsize::new(1)),
             Arc::new(AtomicU64::new(0)),
+            GraphModels::of_install(root.path().to_str().unwrap()),
         )
         .unwrap();
 
         assert_eq!(
             shared
-                .graph_index
+                .graph_models
                 .engaged_project(r"meshes\Furniture\CryoPod\CryoPod02.glb"),
             Some("genericbehaviors/stagescycle/stagescycle.hkx")
         );
@@ -7924,11 +7928,13 @@ mod tests {
             (pod.to_owned(), clamped_animated_model()),
             (other.to_owned(), clamped_animated_model()),
         ]);
-        let index = ModelGraphIndex::from_models([(
-            "furniture/cryopod/cryopod02.nif".to_owned(),
-            vec!["genericbehaviors/stagescycle/stagescycle.hkx".to_owned()],
-        )])
-        .unwrap();
+        let index = GraphModels::Indexed(
+            ModelGraphIndex::from_models([(
+                "furniture/cryopod/cryopod02.nif".to_owned(),
+                vec!["genericbehaviors/stagescycle/stagescycle.hkx".to_owned()],
+            )])
+            .unwrap(),
+        );
 
         let refs = animated_refs(vec![placement(pod), placement(other)], &resolved, &index);
 

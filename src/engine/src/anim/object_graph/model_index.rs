@@ -62,6 +62,30 @@ struct IndexFile {
     models: HashMap<String, Vec<String>>,
 }
 
+/// Which models run a behavior graph, for a code path that either reads the installer's index or
+/// never runs object graphs at all (the offline bakes), so that reading nothing is not mistaken
+/// for an index that lists nothing.
+#[derive(Debug)]
+pub enum GraphModels {
+    Indexed(ModelGraphIndex),
+    NoObjectGraphs,
+}
+
+impl GraphModels {
+    /// The install's index, reporting a missing or unusable one as [`ModelGraphIndex::load_or_report`] does.
+    pub fn of_install(asset_root: &str) -> Self {
+        Self::Indexed(ModelGraphIndex::load_or_report(asset_root))
+    }
+
+    /// The allow-listed graph project the model engages; none when this path runs no object graphs.
+    pub fn engaged_project(&self, model_path: &str) -> Option<&str> {
+        match self {
+            Self::Indexed(index) => index.engaged_project(model_path),
+            Self::NoObjectGraphs => None,
+        }
+    }
+}
+
 /// Model to graph project paths, as the installer wrote them.
 #[derive(Debug, Default)]
 pub struct ModelGraphIndex {
@@ -241,6 +265,22 @@ mod tests {
             None
         );
         assert_eq!(index.engaged_project("props/crate.nif"), None);
+    }
+
+    #[test]
+    fn a_path_without_object_graphs_engages_none_where_an_index_engages_its_model() {
+        let index = ModelGraphIndex::from_models([(
+            "furniture/cryopod/cryopod02.nif".to_owned(),
+            vec!["genericbehaviors/stagescycle/stagescycle.hkx".to_owned()],
+        )])
+        .unwrap();
+        let model = "furniture/cryopod/cryopod02.nif";
+
+        assert_eq!(
+            GraphModels::Indexed(index).engaged_project(model),
+            Some("genericbehaviors/stagescycle/stagescycle.hkx")
+        );
+        assert_eq!(GraphModels::NoObjectGraphs.engaged_project(model), None);
     }
 
     #[test]
