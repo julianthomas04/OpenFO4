@@ -735,6 +735,7 @@ namespace AssetConverter
             ("npcs", "template", "TEXT"),
             ("npcs", "template_flags", "INTEGER"),
             ("npcs", "keywords", "TEXT"),
+            ("placed_primitives", "collision_layer", "INTEGER"),
         };
 
         private async Task AddColumnIfMissingAsync(string table, string column, string type)
