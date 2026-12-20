@@ -5,10 +5,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use super::primitive_colliders::MarkerColliders;
 use super::real_install::{commonwealth_collision, installed_db};
-use super::ref_model::spawns;
-use crate::assets::db::collision_layers::LayerSolidity;
-use crate::assets::db::placed_primitives::{COLLISION_MARKER_BASE, PrimitiveLayer, PrimitiveShape};
+use crate::assets::db::placed_primitives::{COLLISION_MARKER_BASE, PrimitiveShape};
 
 const WORLDSPACE_PERSISTENT_CELL: &str = "018AA2:Fallout4.esm";
 const MARKER_BOXES: usize = 54;
@@ -45,20 +44,17 @@ fn the_marker_boxes_of_the_persistent_cell_on_layers_that_never_touch_the_player
                 .is_some_and(|primitive| primitive.shape == PrimitiveShape::Box)
         })
         .collect();
-    let touching: Vec<_> = boxes
-        .iter()
-        .filter(|object| {
-            let key = object.form_key.as_deref().unwrap();
-            layers.solidity(match primitives[key].collision_layer {
-                PrimitiveLayer::On(layer) => Some(layer),
-                PrimitiveLayer::Unset | PrimitiveLayer::Unreadable => None,
-            }) != LayerSolidity::NeverTouchesPlayer
-        })
-        .collect();
-    let expected_built: HashSet<&str> = touching
-        .iter()
-        .filter(|object| spawns(object, &HashMap::new()))
-        .filter_map(|object| object.form_key.as_deref())
+    let marker_colliders = MarkerColliders {
+        primitives: &primitives,
+        layers: &layers,
+    };
+    let everything_enabled: HashMap<String, bool> =
+        keys.iter().map(|key| ((*key).to_owned(), true)).collect();
+    let touching = marker_colliders.colliders(boxes.iter().copied(), &everything_enabled);
+    let expected_built: HashSet<String> = marker_colliders
+        .colliders(boxes.iter().copied(), &HashMap::new())
+        .into_iter()
+        .map(|collider| collider.ref_key)
         .collect();
     let box_keys: HashSet<&str> = boxes
         .iter()
@@ -93,8 +89,5 @@ fn the_marker_boxes_of_the_persistent_cell_on_layers_that_never_touch_the_player
     );
     assert_eq!(boxes.len(), MARKER_BOXES);
     assert_eq!(boxes.len() - touching.len(), NEVER_TOUCHING_BOXES);
-    assert_eq!(
-        built.iter().map(String::as_str).collect::<HashSet<_>>(),
-        expected_built
-    );
+    assert_eq!(built, expected_built);
 }
