@@ -318,6 +318,24 @@ namespace InstallerTests
         }
 
         [Fact]
+        public async Task UnsupportedData_InSeveralRecords_IsOneErrorNamingEveryRecord()
+        {
+            var plugin = new TinyPlugin();
+            var quest = AddQuest(plugin, "SceneQuest");
+            foreach (string editorId in new[] { "SceneShortVnamOne", "SceneShortVnamTwo" })
+                plugin.AddScene(quest, editorId, scene =>
+                {
+                    scene.Quest.SetTo(quest.FormKey);
+                    scene.VNAM = new byte[] { 3, 0, 0, 0 };
+                });
+
+            var error = await Assert.ThrowsAnyAsync<Exception>(() => LoadAsync(plugin));
+
+            Assert.Contains("SceneShortVnamOne", Flatten(error), StringComparison.Ordinal);
+            Assert.Contains("SceneShortVnamTwo", Flatten(error), StringComparison.Ordinal);
+        }
+
+        [Fact]
         public async Task TopicInfos_KeepTheirOrderFlagsConditionsAndResponsesWithTheInfoSpeakerOutputOverrideAndStopOnSceneEnd()
         {
             var plugin = new TinyPlugin();
