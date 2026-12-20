@@ -54,12 +54,18 @@ pub(in crate::rendering) struct SoundSeam<'a, B: AudioBackend> {
 }
 
 impl<'a, B: AudioBackend> SoundSeam<'a, B> {
+    /// Tells the audio system where the listener is (game units) first, so that a sound a script
+    /// starts on the very first tick has a listener to be heard from.
     pub(in crate::rendering) fn new(
-        audio: Option<&'a mut AudioSystem<B>>,
+        mut audio: Option<&'a mut AudioSystem<B>>,
         timing: Option<&'a mut SoundTiming>,
         position: &'a dyn Fn(&str) -> Option<Vec3>,
         player: &'a str,
+        listener: Vec3,
     ) -> Self {
+        if let Some(audio) = audio.as_deref_mut() {
+            audio.set_listener(listener);
+        }
         Self {
             audio,
             timing,
@@ -205,6 +211,10 @@ mod tests {
     }
 
     fn rig(looping: bool) -> Rig {
+        rig_heard_from(looping, Some(LISTENER))
+    }
+
+    fn rig_heard_from(looping: bool, listener: Option<Vec3>) -> Rig {
         let root = tempfile::tempdir().unwrap();
         for file in all_files() {
             write_audio_file(
@@ -233,7 +243,7 @@ mod tests {
         audio.set_sound_loops(SoundFileLoops::default());
         audio
             .sync(AudioFrame {
-                listener: Some(LISTENER),
+                listener,
                 ..AudioFrame::from(Phase::InGame)
             })
             .unwrap();
@@ -280,10 +290,23 @@ mod tests {
         source: Option<&str>,
     ) -> Option<StartedSound> {
         let lookup = |key: &str| positions.lookup(key);
-        let mut seam = SoundSeam::new(Some(&mut rig.audio), None, &lookup, PLAYER);
+        let mut seam = SoundSeam::new(Some(&mut rig.audio), None, &lookup, PLAYER, LISTENER);
         let sound = identity(SOUND);
         let source = source.map(identity);
         seam.play(&request(&sound, source.as_ref()))
+    }
+
+    #[test]
+    fn a_positioned_sound_started_on_the_first_tick_is_heard_because_the_seam_set_the_listener() {
+        let mut rig = rig_heard_from(false, None);
+        let positions = Positions::new();
+        let lookup = |key: &str| positions.lookup(key);
+        let sound = identity(SOUND);
+        let lever = identity(LOUD_LEVER);
+
+        let mut seam = SoundSeam::new(Some(&mut rig.audio), None, &lookup, PLAYER, LISTENER);
+
+        assert!(seam.play(&request(&sound, Some(&lever))).is_some());
     }
 
     #[test]
@@ -314,7 +337,7 @@ mod tests {
         let mut rig = rig(false);
         let positions = Positions::new();
         let lookup = |key: &str| positions.lookup(key);
-        let mut seam = SoundSeam::new(Some(&mut rig.audio), None, &lookup, PLAYER);
+        let mut seam = SoundSeam::new(Some(&mut rig.audio), None, &lookup, PLAYER, LISTENER);
         let unknown = identity("no_such_descriptor");
 
         assert_eq!(seam.play(&request(&unknown, None)), None);
@@ -365,7 +388,7 @@ mod tests {
         let positions = Positions::new();
         let id = play_from(&mut rig, &positions, None).unwrap().id;
         let lookup = |key: &str| positions.lookup(key);
-        let mut seam = SoundSeam::new(Some(&mut rig.audio), None, &lookup, PLAYER);
+        let mut seam = SoundSeam::new(Some(&mut rig.audio), None, &lookup, PLAYER, LISTENER);
 
         for unknown in [0, -3, id + 1000] {
             seam.stop(unknown);
@@ -387,6 +410,7 @@ mod tests {
             Some(&mut timing),
             &lookup,
             PLAYER,
+            LISTENER,
         );
         let sound = identity(SOUND);
 
@@ -415,6 +439,7 @@ mod tests {
                     Some(&mut timing),
                     &lookup,
                     PLAYER,
+                    LISTENER,
                 );
                 seam.play(&request(&sound, None)).expect("it is timed").id
             })
@@ -434,6 +459,7 @@ mod tests {
             Some(&mut timing),
             &lookup,
             PLAYER,
+            LISTENER,
         );
         let sound = identity(SOUND);
 
@@ -450,6 +476,7 @@ mod tests {
             Some(&mut timing),
             &lookup,
             PLAYER,
+            LISTENER,
         );
         let sound = identity(SOUND);
 
@@ -465,8 +492,9 @@ mod tests {
     #[test]
     fn without_an_audio_device_and_without_sound_data_nothing_starts() {
         let lookup = |_: &str| None;
-        let mut seam =
-            SoundSeam::<kira::backend::mock::MockBackend>::new(None, None, &lookup, PLAYER);
+        let mut seam = SoundSeam::<kira::backend::mock::MockBackend>::new(
+            None, None, &lookup, PLAYER, LISTENER,
+        );
         let sound = identity(SOUND);
 
         assert_eq!(seam.play(&request(&sound, None)), None);
@@ -484,6 +512,7 @@ mod tests {
             Some(&mut timing),
             &lookup,
             PLAYER,
+            LISTENER,
         );
         let unknown = identity("no_such_descriptor");
 
