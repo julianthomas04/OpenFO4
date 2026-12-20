@@ -1189,4 +1189,72 @@ mod tests {
             }
         }
     }
+
+    mod primitive_collider_validity {
+        use super::*;
+
+        fn box_at_rest() -> PrimitiveCollider {
+            PrimitiveCollider {
+                ref_key: "0A7001:Fallout4.esm".to_owned(),
+                translation: Vec3::new(1.0, 2.0, 3.0),
+                rotation: Quat::from_rotation_y(0.5),
+                half_extents: Vec3::new(4.0, 2.0, 3.0),
+            }
+        }
+
+        #[test]
+        fn a_finite_box_with_volume_is_valid() {
+            assert!(box_at_rest().is_valid());
+        }
+
+        #[test]
+        fn a_non_finite_translation_is_invalid() {
+            let collider = PrimitiveCollider {
+                translation: Vec3::new(1.0, f32::NAN, 3.0),
+                ..box_at_rest()
+            };
+
+            assert!(!collider.is_valid());
+        }
+
+        #[test]
+        fn a_non_finite_rotation_is_invalid() {
+            let collider = PrimitiveCollider {
+                rotation: Quat::from_xyzw(0.0, f32::NAN, 0.0, 1.0),
+                ..box_at_rest()
+            };
+
+            assert!(!collider.is_valid());
+        }
+
+        #[test]
+        fn a_non_finite_half_extent_is_invalid_whichever_axis_holds_it() {
+            for axis in 0..3 {
+                for bad in [f32::NAN, f32::INFINITY] {
+                    let mut half_extents = Vec3::new(4.0, 2.0, 3.0);
+                    half_extents[axis] = bad;
+                    let collider = PrimitiveCollider {
+                        half_extents,
+                        ..box_at_rest()
+                    };
+
+                    assert!(!collider.is_valid(), "axis {axis}, {bad}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_box_with_no_extent_on_any_axis_is_invalid() {
+            for axis in 0..3 {
+                let mut half_extents = Vec3::new(4.0, 2.0, 3.0);
+                half_extents[axis] = 0.0;
+                let collider = PrimitiveCollider {
+                    half_extents,
+                    ..box_at_rest()
+                };
+
+                assert!(!collider.is_valid(), "axis {axis}");
+            }
+        }
+    }
 }
