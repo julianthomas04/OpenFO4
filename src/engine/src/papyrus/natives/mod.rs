@@ -27,6 +27,7 @@ mod weather;
 
 mod game_perspective;
 mod game_pipboy;
+mod game_start;
 mod message;
 mod object_reference_doors;
 mod object_reference_move;
@@ -129,7 +130,7 @@ pub(crate) struct NativeTable {
     entries: HashMap<(Name, Name), NativeFn>,
 }
 
-const STANDARD: [&[NativeEntry]; 18] = [
+const STANDARD: [&[NativeEntry]; 19] = [
     actor::NATIVES,
     alias::NATIVES,
     debug::NATIVES,
@@ -148,6 +149,7 @@ const STANDARD: [&[NativeEntry]; 18] = [
     scene::NATIVES,
     game_perspective::NATIVES,
     object_reference_move::NATIVES,
+    game_start::NATIVES,
 ];
 
 /// Every native the machine implements, across all files.

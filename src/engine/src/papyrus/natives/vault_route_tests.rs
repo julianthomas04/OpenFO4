@@ -41,7 +41,9 @@ fn scripts() -> Scripts {
         .add(
             script("Game")
                 .function(global("EnablePipboyHDRMask").param("enable", "Bool"))
-                .function(global("ShowPipboyPlugin")),
+                .function(global("ShowPipboyPlugin"))
+                .function(global("SetCharGenHUDMode").param("mode", "Int"))
+                .function(global("RequestAutoSave")),
         )
         .add(
             script("Message")
@@ -53,7 +55,8 @@ fn scripts() -> Scripts {
             script("Scene")
                 .parent("Form")
                 .function(func("Start").native())
-                .function(func("Stop").native()),
+                .function(func("Stop").native())
+                .function(func("IsPlaying").native().returns("Bool")),
         )
 }
 
@@ -113,11 +116,15 @@ impl Visit for LogMessage {
 
 type Messages = Mutex<Vec<(Level, String)>>;
 
-struct Capture(Arc<Messages>);
+/// The messages of one log target, or of every target.
+struct Capture(Arc<Messages>, Option<&'static str>);
 
 impl<S: Subscriber> Layer<S> for Capture {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        if event.metadata().target() == LOG_TARGET {
+        if self
+            .1
+            .is_none_or(|target| event.metadata().target() == target)
+        {
             let mut message = LogMessage::default();
             event.record(&mut message);
             self.0
@@ -129,8 +136,15 @@ impl<S: Subscriber> Layer<S> for Capture {
 }
 
 fn run_with_logs(harness: &mut Harness) -> (Vec<ScriptEffect>, Vec<(Level, String)>) {
+    run_capturing(harness, Some(LOG_TARGET))
+}
+
+fn run_capturing(
+    harness: &mut Harness,
+    target: Option<&'static str>,
+) -> (Vec<ScriptEffect>, Vec<(Level, String)>) {
     let messages = Arc::new(Messages::default());
-    let subscriber = tracing_subscriber::registry().with(Capture(Arc::clone(&messages)));
+    let subscriber = tracing_subscriber::registry().with(Capture(Arc::clone(&messages), target));
     let effects = tracing::subscriber::with_default(subscriber, || harness.run());
     let messages = std::mem::take(&mut *messages.lock().unwrap());
     (effects, messages)
@@ -259,20 +273,67 @@ fn clear_help_messages_logs_what_it_cannot_do() {
 }
 
 #[test]
-fn start_scene_logs_the_scene_it_does_not_start() {
+fn set_char_gen_hud_mode_logs_that_the_hud_stays_standard() {
     assert_stand_in(
-        func("OnInit").method("Start", id("::Scene_var"), "::nonevar", vec![]),
-        &[("Scene", "Scene", "test-scene")],
-        "Scene.Start on test-scene: no scene playback",
+        func("OnInit").global_call("Game", "SetCharGenHUDMode", "::nonevar", vec![int(0)]),
+        &[],
+        "Game.SetCharGenHUDMode(0): the HUD has no character creation mode and stays standard",
     );
 }
 
 #[test]
-fn stop_scene_logs_the_scene_it_does_not_stop() {
-    assert_stand_in(
-        func("OnInit").method("Stop", id("::Scene_var"), "::nonevar", vec![]),
-        &[("Scene", "Scene", "test-scene")],
-        "Scene.Stop on test-scene: no scene playback",
+fn request_auto_save_logs_once_per_session_that_nothing_is_saved() {
+    let mut harness = harness(
+        func("OnInit")
+            .global_call("Game", "RequestAutoSave", "::nonevar", vec![])
+            .global_call("Game", "RequestAutoSave", "::nonevar", vec![]),
+        &[],
+    );
+
+    let (_, logs) = run_capturing(&mut harness, None);
+
+    assert_eq!(
+        logs.iter()
+            .filter(|(level, message)| *level == Level::INFO
+                && message.starts_with("Game.RequestAutoSave: no save system"))
+            .count(),
+        1,
+        "{logs:?}"
+    );
+    assert_no_errors(&harness);
+}
+
+const SCENE: &str = "01F0F4:Fallout4.esm";
+
+fn is_playing(body: FunctionBuilder, result: &str) -> FunctionBuilder {
+    body.ensure_local(result, "Bool")
+        .method("IsPlaying", id("::Scene_var"), result, vec![])
+        .trace(id(result))
+}
+
+#[test]
+fn scene_start_and_stop_reach_the_quest_system_and_is_playing_reads_it_back() {
+    let start = func("OnInit").method("Start", id("::Scene_var"), "::nonevar", vec![]);
+    let stop = is_playing(start, "started").method("Stop", id("::Scene_var"), "::nonevar", vec![]);
+    let mut harness = harness(is_playing(stop, "stopped"), &[("Scene", "Scene", SCENE)]);
+    harness.quests.scenes.insert(SCENE.to_owned(), false);
+
+    assert_eq!(traces(&harness.run()), ["True", "False"]);
+    assert_no_errors(&harness);
+}
+
+#[test]
+fn scene_start_on_a_scene_the_quest_system_does_not_know_is_a_script_error() {
+    let mut harness = harness(
+        func("OnInit").method("Start", id("::Scene_var"), "::nonevar", vec![]),
+        &[("Scene", "Scene", SCENE)],
+    );
+
+    harness.run();
+
+    assert_eq!(
+        harness.vm.stats().errors_by_kind,
+        [("A native function failed", 1)]
     );
 }
 

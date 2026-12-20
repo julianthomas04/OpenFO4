@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 
 use super::quests::{object_form, resolve_properties};
 use crate::assets::db::scripts::{AttachedScript, QuestAttachment};
-use crate::papyrus::{Budget, HostIdentity, LOG_TARGET, ScriptVm};
+use crate::papyrus::{Budget, HostForm, HostIdentity, LOG_TARGET, ScriptVm};
 use crate::sim::{AliasKey, QuestKey, ScriptObject, SimWorld};
 
 const QUEST_OWNER: &str = "quest";
@@ -45,7 +45,7 @@ impl QuestScripts {
         Self { by_object }
     }
 
-    fn of(&self, host_key: &str) -> &[AttachedScript] {
+    pub(super) fn of(&self, host_key: &str) -> &[AttachedScript] {
         self.by_object.get(host_key).map_or(&[], Vec::as_slice)
     }
 }
@@ -170,6 +170,11 @@ impl QuestAttachPass {
         self.progress = Progress::Attached { waited: 0.0 };
     }
 
+    /// The scripts the data attaches, by host key; a scene's fragment scripts are among them.
+    pub(super) fn scripts(&self) -> &QuestScripts {
+        &self.scripts
+    }
+
     /// Attaches the scripts of these objects again, after their instances were removed.
     pub(super) fn reattach(&self, vm: &mut ScriptVm, sim: &SimWorld, objects: &[ScriptObject]) {
         for object in objects {
@@ -184,11 +189,21 @@ fn attach_object(
     object: &ScriptObject,
     scripts: &[AttachedScript],
 ) {
-    let form = object_form(object);
-    vm.register_form(&form);
+    attach_form(vm, sim, &object_form(object), scripts);
+}
+
+/// Registers the form and attaches the scripts to it, their properties resolved through the
+/// quest system.
+pub(super) fn attach_form(
+    vm: &mut ScriptVm,
+    sim: &SimWorld,
+    form: &HostForm,
+    scripts: &[AttachedScript],
+) {
+    vm.register_form(form);
     for script in scripts {
         let properties = resolve_properties(vm, sim, &script.properties);
-        match vm.attach(&form, &script.name, &properties) {
+        match vm.attach(form, &script.name, &properties) {
             Ok(()) => tracing::debug!(
                 target: LOG_TARGET,
                 "attach {} to {}",

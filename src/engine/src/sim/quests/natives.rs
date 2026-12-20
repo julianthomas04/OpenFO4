@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::WorldInputs;
+use super::conditions::QuestAliases;
 use super::created::CreatedReference;
 use super::errors::{
     AliasError, GlobalError, InstanceGlobalError, ObjectiveError, OwnerLookupError, QuestError,
@@ -24,8 +25,10 @@ use super::seam::QuestStateView;
 use super::state::QuestState;
 use super::story::{StoryError, StoryOutcome, StoryReport};
 use super::world_facts::WorldFacts;
+use crate::assets::db::conditions::Condition;
 use crate::assets::db::quests::QuestCatalog;
 use crate::assets::db::story_manager::StoryManagerTree;
+use crate::conditions::{Evaluation, evaluate_on};
 use crate::sim::SimWorld;
 use crate::sim::globals::GlobalStore;
 
@@ -404,6 +407,28 @@ impl SimWorld {
     ) -> Result<(), ObjectiveError> {
         self.quests
             .set_objective(quest, objective, ObjectiveChange::Failed(failed))
+    }
+
+    /// Conditions of a record the quest owns (its scenes, their phases, the INFOs they say), with
+    /// the quest's aliases as they are now as the run-on bindings.
+    pub fn quest_conditions_evaluation(
+        &self,
+        quest: &QuestKey,
+        conditions: &[Condition],
+        scripts: &ScriptContext<'_>,
+    ) -> Result<Evaluation, QuestError> {
+        let state = self
+            .quests
+            .states
+            .get(quest)
+            .ok_or_else(|| QuestError::UnknownQuest(quest.clone()))?;
+        let world = world!(self);
+        let view = self.quests.condition_view(&world, scripts);
+        Ok(evaluate_on(
+            conditions,
+            &view,
+            &QuestAliases(&state.aliases),
+        ))
     }
 
     // Quest: aliases, text, no-op.

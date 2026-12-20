@@ -204,6 +204,53 @@ Script variables. Every operation that may evaluate conditions takes a
 conditions ask about. It reads only and runs no script code. The new game and
 the calls of scripts pass the machine's variables.
 
+## Scenes
+
+The scene runner (`sim/scenes/`) plays the scenes of the quests over the scene
+catalog (`assets/db/scenes.rs`). `Scene.Start` is refused for a scene whose
+quest is not running, whose conditions fail or that is playing already;
+otherwise the scene plays from the next frame. `Scene.IsPlaying` is true from
+the start until the scene ends or is stopped. The script link moves the runner
+on each frame by its game time.
+
+Phases run in record order. A phase whose start conditions fail is skipped. A
+phase ends once every action that holds it open has completed and its
+completion conditions hold. A looping action repeats until its phase ends and
+does not hold it open. At a phase's start its On Start stage is set, then its
+start fragment runs; at its end the end fragment runs, then its On Completion
+stage is set. The scene's On Begin stage comes first and its On End stage last.
+`Scene.Stop` ends the run without its On End stage and cuts its lines. A scene
+stopped before it began sets no stage. A line cut from outside the scene ends
+the run the same way, and so does the end of the scene's quest for a scene
+flagged Stop on Quest End. A scene whose quest stops before the scene begins
+ends the same way. Every other scene flag is logged once per scene as not
+honoured, and so is every set phase flag, once per scene and phase. Each stage
+and fragment is carried out as the runner reaches it, before the scene goes
+on. A step after which the scene's quest no longer runs ends the scene the same
+way, and a step of a quest that is not running is dropped. A line its phase
+leaves behind stays with the scene until the line ends. When a scene ends, the
+lines whose response is marked Stop on Scene End are stopped.
+
+The runner carries out Dialogue, Timer and Start Scene actions. Any other type
+logs a warning once per scene and type, and the action counts as completed.
+
+- Timer: completes after its time in game seconds, drawn between its minimum
+  and maximum when it has both, and sets its stage.
+- Start Scene: starts each target scene whose conditions hold, at the target's
+  phase, and completes at once.
+- Dialogue: plays the responses of one INFO of its topic. That INFO is the first
+  in record order whose conditions hold and that was not said already if it is
+  Say Once; a random INFO is picked among the random INFOs that follow it up to
+  the one ending the group. The action completes when the last response ends
+  or a line is refused.
+
+Lines go through the `LinePlayer` port (`sim/scenes/lines.rs`): a line is asked
+for by INFO, voice type and response number, and its end comes back with its
+token. The player speaks at the listener, in the voice type of the player's
+sex, with the player's output model and category; another speaker speaks at its
+reference's position in the voice type of the INFO's speaker. The output model
+is the action's override, else the INFO's when its flags apply it.
+
 ## Rules to measure
 
 The data does not settle every quest behaviour, for example what `Start()` on a

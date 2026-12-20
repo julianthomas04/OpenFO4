@@ -75,7 +75,7 @@ namespace AssetConverter
 
         private static async Task InsertStagesAsync(IQuestGetter record, string formKey, string subject, QuestRowIds ids, SqliteConnection conn, SqliteTransaction transaction)
         {
-            RequireDistinct(record.Stages.Select(stage => (int)stage.Index), subject, "stage");
+            DistinctKeys.Require(record.Stages.Select(stage => (int)stage.Index), subject, "stage");
             await conn.ExecuteAsync(
                 "INSERT OR REPLACE INTO quest_stages (quest, stage, flags) VALUES (@Quest, @Stage, @Flags)",
                 record.Stages.Select(stage => new { Quest = formKey, Stage = (int)stage.Index, Flags = (int)stage.Flags }).ToList(), transaction);
@@ -106,7 +106,7 @@ namespace AssetConverter
 
         private static async Task InsertObjectivesAsync(IQuestGetter record, string formKey, string subject, QuestRowIds ids, SqliteConnection conn, SqliteTransaction transaction)
         {
-            RequireDistinct(record.Objectives.Select(objective => (int)objective.Index), subject, "objective");
+            DistinctKeys.Require(record.Objectives.Select(objective => (int)objective.Index), subject, "objective");
             await conn.ExecuteAsync(
                 "INSERT OR REPLACE INTO quest_objectives (quest, objective, flags, text) VALUES (@Quest, @Objective, @Flags, @Text)",
                 record.Objectives.Select(objective => new
@@ -144,7 +144,7 @@ namespace AssetConverter
         private static async Task InsertAliasesAsync(IQuestGetter record, string formKey, string subject, QuestRowIds ids, SqliteConnection conn, SqliteTransaction transaction)
         {
             var aliases = QuestAliases.Rows(record.Aliases, subject);
-            RequireDistinct(aliases.Select(alias => alias.AliasId), subject, "alias");
+            DistinctKeys.Require(aliases.Select(alias => alias.AliasId), subject, "alias");
 
             foreach (var (alias, ord) in Indexed(aliases))
             {
@@ -203,12 +203,5 @@ namespace AssetConverter
         }
 
         private static IEnumerable<(T Item, int Position)> Indexed<T>(IEnumerable<T> items) => items.Select((item, position) => (item, position));
-
-        private static void RequireDistinct(IEnumerable<int> ids, string subject, string what)
-        {
-            var repeated = ids.GroupBy(id => id).FirstOrDefault(group => group.Count() > 1);
-            if (repeated is not null)
-                throw new UnsupportedEsmDataException($"{subject}: the {what} id {repeated.Key} appears {repeated.Count()} times, and the database keys a {what} by its id.");
-        }
     }
 }

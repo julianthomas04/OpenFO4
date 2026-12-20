@@ -27,6 +27,7 @@ mod panel;
 mod quest_events;
 mod quest_scripts;
 mod quests;
+mod scenes;
 mod script_doors;
 mod script_move;
 mod state_hooks;
@@ -347,6 +348,7 @@ pub(crate) struct ScriptLink {
     resets: Vec<PendingReset>,
     /// The scripts waiting in `PlayAnimationAndWait`.
     animation_waits: AnimationWaits,
+    scenes: scenes::SceneLink,
     /// Frames served since the start-up queue was filled, while it holds work.
     startup_frames: Option<u32>,
     budget: Duration,
@@ -381,6 +383,7 @@ impl ScriptLink {
             quest_events: QuestEvents::default(),
             resets: Vec::new(),
             animation_waits: AnimationWaits::default(),
+            scenes: scenes::SceneLink::default(),
             startup_frames: None,
             budget,
             stats: None,
@@ -405,6 +408,7 @@ impl ScriptLink {
             quest_events: QuestEvents::default(),
             resets: Vec::new(),
             animation_waits: AnimationWaits::default(),
+            scenes: scenes::SceneLink::default(),
             startup_frames: None,
             budget: Duration::ZERO,
             stats: None,
@@ -435,6 +439,7 @@ impl ScriptLink {
 
     /// Runs these fragment rows when the quest system sets the stages they belong to.
     pub(crate) fn with_stage_fragments(mut self, rows: Vec<ScriptFragment>) -> Self {
+        self.scenes = scenes::SceneLink::from_rows(&rows);
         self.quest_events = QuestEvents::new(StageFragments::from_rows(rows));
         self
     }
@@ -788,6 +793,7 @@ impl ScriptLink {
         sim.set_quest_script_events(true);
         self.take_persistent();
         self.resume_animation_waits(vm, dt);
+        self.advance_scenes(vm, dt, budget, sim);
         if self
             .quest_scripts_read
             .as_ref()

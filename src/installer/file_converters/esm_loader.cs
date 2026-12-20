@@ -688,6 +688,22 @@ namespace AssetConverter
             ("worldspaces", "location", "TEXT"),
             ("globals", "constant", "INTEGER"),
             ("dialog_topics", "quest", "TEXT"),
+            ("topic_infos", "ord", "INTEGER NOT NULL DEFAULT 0"),
+            ("topic_infos", "flags", "INTEGER NOT NULL DEFAULT 0"),
+            ("scenes", "flags", "INTEGER NOT NULL DEFAULT 0"),
+            ("scenes", "last_action_index", "INTEGER"),
+            ("scenes", "quest_stage_on_begin", "INTEGER"),
+            ("scenes", "quest_stage_on_end", "INTEGER"),
+            ("scenes", "template_scene", "TEXT"),
+            ("scenes", "camera_distance", "REAL"),
+            ("scenes", "dialogue_distance", "REAL"),
+            ("scenes", "fov_override", "REAL"),
+            ("scenes", "death_behavior", "INTEGER"),
+            ("scenes", "combat_behavior", "INTEGER"),
+            ("scenes", "player_dialogue_behavior", "INTEGER"),
+            ("scenes", "observe_combat_behavior", "INTEGER"),
+            ("scenes", "notes", "TEXT"),
+            ("scenes", "xnam_index", "INTEGER"),
             ("packages", "owner_quest", "TEXT"),
             ("quests", "quest_group", "TEXT"),
             ("races", "template_race", "TEXT"),
@@ -1021,16 +1037,25 @@ namespace AssetConverter
 
                 // Phase 3 — per-record type-specific inserts (sequential; subclasses own their state).
                 TotalProcessed = 0;
+                var unsupported = new List<UnsupportedEsmDataException>();
                 for (int i = 0; i < total; i++)
                 {
                     if (TotalProcessed % 1000 == 0) ct.ThrowIfCancellationRequested();
                     BeginRecord(formKeys[i], editorIds[i]);
-                    await ProcessSpecificRecordAsync(list[i], formKeys[i], conn, transaction);
+                    try
+                    {
+                        await ProcessSpecificRecordAsync(list[i], formKeys[i], conn, transaction);
+                    }
+                    catch (UnsupportedEsmDataException ex)
+                    {
+                        unsupported.Add(ex);
+                    }
                     TotalProcessed++;
                     InstallProgress.Tick(progressPhase);
                     if (!silent && TotalProcessed % 5000 == 0)
                         Console.WriteLine($"  {TotalProcessed}/{total} {recordType} ({(100.0 * TotalProcessed / total):F1}%) — {sw.Elapsed:mm\\:ss} elapsed");
                 }
+                UnsupportedEsmDataException.ThrowCollected(unsupported, recordType);
 
                 if (localTransaction)
                     transaction.Commit();

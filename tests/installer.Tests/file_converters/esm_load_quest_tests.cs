@@ -800,7 +800,7 @@ namespace InstallerTests
         {
             var plan = TableReloadPlan.Create(["topic_infos"]);
 
-            Assert.Equal(["dialog_topics", "topic_infos"], plan.Tables);
+            Assert.Equal(["dialog_topics", "info_responses", "topic_info_conditions", "topic_infos"], plan.Tables);
             Assert.Equal(["DIAL"], plan.RecordTypes);
         }
 

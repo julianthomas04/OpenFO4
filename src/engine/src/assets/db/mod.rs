@@ -39,6 +39,7 @@ pub mod quest_world;
 pub mod quests;
 pub mod race_subgraphs;
 mod rows;
+pub mod scenes;
 pub mod schema;
 pub mod scripts;
 pub mod sound_catalog;

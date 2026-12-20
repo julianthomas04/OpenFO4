@@ -9,6 +9,7 @@ use crate::papyrus::{
     HostForm, HostIdentity, PropertyInput, PropertyValue, QuestHost, QuestHostError, QuestResult,
     ScriptVm, VariableReader,
 };
+use crate::sim::scenes::SceneError;
 use crate::sim::{
     AliasKey, AliasKind, LocationKey, QuestKey, RefKey, RefScriptType, ResetOutcome, ScriptContext,
     ScriptObject, ScriptRef, ScriptVariables, SimWorld,
@@ -524,6 +525,35 @@ impl QuestHost for QuestSeam<'_> {
             return false;
         }
         self.sim.player_sees_reference(&target.key).unwrap_or(false)
+    }
+
+    fn scene_start(
+        &mut self,
+        scene: &HostIdentity,
+        variables: &dyn VariableReader,
+    ) -> QuestResult<()> {
+        let variables = RunVariables(variables);
+        let context = ScriptContext {
+            variables: &variables,
+        };
+        self.sim
+            .scene_start(&scene.key, &context)
+            .map_err(scene_refusal)
+    }
+
+    fn scene_stop(&mut self, scene: &HostIdentity) -> QuestResult<()> {
+        self.sim.scene_stop(&scene.key).map_err(scene_refusal)
+    }
+
+    fn scene_is_playing(&self, scene: &HostIdentity) -> QuestResult<bool> {
+        self.sim.scene_is_playing(&scene.key).map_err(scene_refusal)
+    }
+}
+
+fn scene_refusal(error: SceneError) -> QuestHostError {
+    match error {
+        SceneError::UnknownScene(scene) => QuestHostError::UnknownForm(scene),
+        other => refused(other),
     }
 }
 

@@ -594,6 +594,8 @@ pub struct FakeQuests {
     pub unstartable: HashSet<String>,
     /// The `(source, target)` pairs that see each other.
     pub sight: HashSet<(String, String)>,
+    /// The known scenes, with whether each plays.
+    pub scenes: HashMap<String, bool>,
 }
 
 impl FakeQuests {
@@ -1015,6 +1017,32 @@ impl QuestHost for FakeQuests {
     fn has_direct_los(&self, source: &HostIdentity, target: &HostIdentity) -> bool {
         self.sight
             .contains(&(source.key.clone(), target.key.clone()))
+    }
+
+    fn scene_start(&mut self, scene: &HostIdentity, _: &dyn VariableReader) -> QuestResult<()> {
+        self.set_scene_playing(scene, true)
+    }
+
+    fn scene_stop(&mut self, scene: &HostIdentity) -> QuestResult<()> {
+        self.set_scene_playing(scene, false)
+    }
+
+    fn scene_is_playing(&self, scene: &HostIdentity) -> QuestResult<bool> {
+        self.scenes
+            .get(&scene.key)
+            .copied()
+            .ok_or_else(|| QuestHostError::UnknownForm(scene.key.clone()))
+    }
+}
+
+impl FakeQuests {
+    fn set_scene_playing(&mut self, scene: &HostIdentity, playing: bool) -> QuestResult<()> {
+        let state = self
+            .scenes
+            .get_mut(&scene.key)
+            .ok_or_else(|| QuestHostError::UnknownForm(scene.key.clone()))?;
+        *state = playing;
+        Ok(())
     }
 }
 
