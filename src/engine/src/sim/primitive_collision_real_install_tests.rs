@@ -172,6 +172,8 @@ fn a_player_above_the_cryo_ledge_rests_on_its_marker_box() {
         radius: 1,
     });
     wait_for_collision(&mut sim);
+    // Insertion alone does not update the query BVH; the physics step does.
+    tick(&mut sim, 1);
 
     let ([x, y], clearance) = roomiest_spot_on(&sim, &marker, top);
     assert!(
