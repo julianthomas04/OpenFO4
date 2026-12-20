@@ -35,20 +35,44 @@ fn placed_position(cell: &str, key: &str) -> Vec3 {
     )
 }
 
+/// The cell with the elevator car lowered by its `stage2` clip, and the respec marker.
+struct LoweredCar {
+    respec: MovingCell,
+    marker: Vec3,
+    clip_length: f32,
+    frames: u32,
+}
+
+impl LoweredCar {
+    fn after_stage2() -> Self {
+        let marker = placed_position(VAULT_111_CRYO, RESPEC_MARKER);
+        let mut cell = interior_cell(VAULT_111_CRYO);
+        let elevator = refr_entity_id(ELEVATOR);
+        let car = take_animated(&mut cell, elevator);
+        let mut respec = MovingCell::new(cell, car);
+        assert!(
+            respec.waits_for_surface_below(marker),
+            "no collision below the marker {marker} after {MAX_COLLIDER_TICKS} ticks"
+        );
+        let (clip, frames) = respec.plays_to_end(elevator, DESCENT_CLIP, |_, _| {});
+        Self {
+            respec,
+            marker,
+            clip_length: clip.length,
+            frames,
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn after_stage2_a_move_to_the_respec_marker_comes_to_rest_on_the_deck_surface_below_it() {
-    let marker = placed_position(VAULT_111_CRYO, RESPEC_MARKER);
-    let mut cell = interior_cell(VAULT_111_CRYO);
-    let elevator = refr_entity_id(ELEVATOR);
-    let car = take_animated(&mut cell, elevator);
-    let mut respec = MovingCell::new(cell, car);
-    assert!(
-        respec.waits_for_surface_below(marker),
-        "no collision below the marker {marker} after {MAX_COLLIDER_TICKS} ticks"
-    );
-
-    let (clip, frames) = respec.plays_to_end(elevator, DESCENT_CLIP, |_, _| {});
+    let LoweredCar {
+        mut respec,
+        marker,
+        clip_length,
+        frames,
+    } = LoweredCar::after_stage2();
 
     let deck_below_marker = respec
         .surface_below(marker)
@@ -65,10 +89,9 @@ fn after_stage2_a_move_to_the_respec_marker_comes_to_rest_on_the_deck_surface_be
     let grounded = respec.sim.player_debug().grounded;
 
     println!(
-        "{DESCENT_CLIP} of {:.2} s took {frames} frames; marker {RESPEC_MARKER} at {marker}; deck surface below the marker {deck_below_marker:.3} ({:.3} below it), \
+        "{DESCENT_CLIP} of {clip_length:.2} s took {frames} frames; marker {RESPEC_MARKER} at {marker}; deck surface below the marker {deck_below_marker:.3} ({:.3} below it), \
          from {PROBE_ABOVE_MARKER} above {deck_below_probe:.3}; the player at rest: {at_rest}, grounded: {grounded}, feet {feet}, \
          {:.3} from the deck surface, {:.3} from the marker; controller gap {:.3}",
-        clip.length,
         marker.z - deck_below_marker,
         feet.z - deck_below_marker,
         feet.z - marker.z,
