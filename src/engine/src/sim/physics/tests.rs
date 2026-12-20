@@ -3697,6 +3697,7 @@ mod script_visibility_attack {
 
 mod primitive_colliders {
     use super::*;
+    use crate::sim::collider_user_data::unpack_grid;
     use crate::sim::collision::PrimitiveCollider;
 
     const MARKER_REF: &str = "0A7001:Fallout4.esm";
@@ -3793,6 +3794,79 @@ mod primitive_colliders {
         assert_eq!(context.collider_count(), 0);
     }
 
+    fn turned_marker() -> CellColliderBatch {
+        let mut batch = marker_only();
+        batch.primitives[0].rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        batch
+    }
+
+    fn ray_down_beside_the_box(context: &PhysicsContext, offset: Vec3) -> Option<f32> {
+        context.static_ray_distance(BOX_CENTRE + offset + Vec3::Y * 20.0, -Vec3::Y, 100.0)
+    }
+
+    #[test]
+    fn a_turned_marker_box_is_solid_where_it_was_turned_to_and_not_where_it_was() {
+        let batch = turned_marker();
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&bake(&batch, &[])));
+        context.set_physics_center(GROUND_CELL, 2);
+        context.step();
+        let along_unturned_x = Vec3::new(BOX_HALF.x - 0.5, 0.0, 0.0);
+        let along_unturned_z = Vec3::new(0.0, 0.0, BOX_HALF.z + 0.5);
+
+        assert_eq!(ray_down_beside_the_box(&context, along_unturned_x), None);
+        assert!(ray_down_beside_the_box(&context, along_unturned_z).is_some());
+    }
+
+    #[test]
+    fn a_marker_box_is_attributed_to_its_cell_and_its_reference() {
+        let context = cell_with_marker();
+
+        let (_, collider) = context
+            .world
+            .colliders
+            .iter()
+            .next()
+            .expect("the marker box is the only collider");
+
+        assert_eq!(unpack_grid(collider.user_data), GROUND_CELL);
+        assert_eq!(unpack_ref(collider.user_data).0, 0x0A_7001);
+    }
+
+    #[test]
+    fn a_cells_marker_box_leaves_with_its_cell_and_another_cells_box_of_the_same_key_stays() {
+        let mut other = marker_only();
+        other.primitives[0].translation += Vec3::new(50.0, 0.0, 0.0);
+        let batch = marker_only();
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&bake(&batch, &[])));
+        context.add_cell(NEIGHBOUR_CELL, &other, Some(&bake(&other, &[])));
+        context.set_physics_center(GROUND_CELL, 2);
+        let beside_other = Vec3::new(50.0, 0.0, 0.0);
+
+        context.remove_cell(GROUND_CELL);
+        context.step();
+
+        assert_eq!(distance_down_onto_the_box(&context), None);
+        assert!(ray_down_beside_the_box(&context, beside_other).is_some());
+    }
+
+    #[test]
+    fn disabling_a_reference_in_one_cell_leaves_the_box_of_the_same_key_in_another() {
+        let mut other = marker_only();
+        other.primitives[0].translation += Vec3::new(50.0, 0.0, 0.0);
+        let batch = marker_only();
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&bake(&batch, &[])));
+        context.add_cell(NEIGHBOUR_CELL, &other, Some(&bake(&other, &[])));
+        context.set_physics_center(GROUND_CELL, 2);
+
+        assert!(context.remove_ref_colliders(GROUND_CELL, MARKER_REF));
+        context.step();
+
+        assert_eq!(distance_down_onto_the_box(&context), None);
+        assert!(ray_down_beside_the_box(&context, Vec3::new(50.0, 0.0, 0.0)).is_some());
+    }
     #[test]
     fn unloading_the_cell_removes_the_marker_box() {
         let mut context = cell_with_marker();
