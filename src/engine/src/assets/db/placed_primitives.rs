@@ -103,13 +103,21 @@ pub(super) fn of_refs(
             let reference: String = row.get(0)?;
             let name = format!("placed primitive of {reference}");
             let bounds: [f64; 3] = [row.get(2)?, row.get(3)?, row.get(4)?];
+            let collision_layer = match row
+                .get::<_, Option<i64>>(5)?
+                .map(|layer| narrow(layer, "collision_layer", &name))
+                .transpose()
+            {
+                Ok(layer) => layer,
+                Err(error) => {
+                    tracing::warn!("placed_primitives: {error:#}; the primitive is skipped");
+                    continue;
+                }
+            };
             let primitive = PlacedPrimitive {
                 shape: PrimitiveShape::from_code(row.get(1)?, &name)?,
                 half_extents: bounds.map(|full| real32(full) / STORED_BOUNDS_PER_HALF_EXTENT),
-                collision_layer: row
-                    .get::<_, Option<i64>>(5)?
-                    .map(|layer| narrow(layer, "collision_layer", &name))
-                    .transpose()?,
+                collision_layer,
             };
             primitives.insert(reference, primitive);
         }
@@ -163,6 +171,7 @@ pub(super) fn base_model_paths(
 mod tests {
     use super::*;
     use crate::assets::db::test_support::database_with;
+    use crate::audio::test_support::SharedBuffer;
 
     #[test]
     fn a_box_reads_half_its_stored_size_and_a_reference_without_a_row_has_none() {
@@ -212,19 +221,26 @@ mod tests {
     }
 
     #[test]
-    fn a_layer_that_does_not_fit_a_layer_index_fails_the_read_naming_the_reference() {
+    fn a_layer_that_does_not_fit_skips_only_its_primitive_and_names_the_reference_and_value() {
+        let log = SharedBuffer::default();
+        let _capture = log.capture("warn");
         let db = database_with(
-            "INSERT INTO placed_primitives VALUES ('A', 1, 2, 2, 2, 0, 0, 0, 0.0, 256);",
+            "INSERT INTO placed_primitives VALUES
+               ('A', 1, 2, 2, 2, 0, 0, 0, 0.0, 256), ('B', 1, 2, 2, 2, 0, 0, 0, 0.0, 49);",
         );
 
-        let message = format!("{:#}", of_refs(&db.conn, db.schema, &["A"]).unwrap_err());
+        let primitives = of_refs(&db.conn, db.schema, &["A", "B"]).unwrap();
 
-        assert!(
-            message.contains("placed primitive of A") && message.contains("256"),
-            "{message}"
+        assert_eq!(primitives.keys().collect::<Vec<_>>(), ["B"]);
+        assert_eq!(primitives["B"].collision_layer, Some(49));
+        let warnings = log.drain();
+        assert_eq!(
+            warnings.matches("placed primitive of A").count(),
+            1,
+            "{warnings}"
         );
+        assert!(warnings.contains("256"), "{warnings}");
     }
-
     #[test]
     fn a_collision_marker_box_is_solid_and_never_a_trigger() {
         let marker = Some(COLLISION_MARKER_BASE);
