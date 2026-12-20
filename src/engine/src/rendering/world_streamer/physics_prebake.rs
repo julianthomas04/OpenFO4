@@ -48,7 +48,7 @@ pub(crate) fn prebake_install(
 
 /// The cell workers' lookups and caches, for work that never streams cells to a renderer. Unlike
 /// the game, it does not run on with a part of the install it could not read.
-fn headless_workers(
+pub(super) fn headless_workers(
     db: &DbClient,
     asset_root: &str,
     grass: GrassSettings,

@@ -103,7 +103,9 @@ fn box_of(key: &str, obj: &PlacedObject, primitive: &PlacedPrimitive) -> Primiti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::db::collision_layers::fixtures::dropping_layer;
     use crate::assets::db::placed_primitives::PrimitiveShape;
+    use crate::assets::db::test_support::database_with;
     use crate::audio::test_support::SharedBuffer;
 
     const MARKER_REF: &str = "00AB01:Fallout4.esm";
@@ -232,4 +234,83 @@ mod tests {
 
         assert_eq!(colliders, Vec::new());
     }
+
+    #[test]
+    fn a_collision_marker_box_is_turned_with_its_reference() {
+        let mut marker = reference(MARKER_REF, COLLISION_MARKER_BASE);
+        (marker.rotation_x, marker.rotation_y, marker.rotation_z) = (0.3, -0.2, 1.2);
+
+        let colliders = colliders_of(
+            std::slice::from_ref(&marker),
+            &[(MARKER_REF, primitive(PrimitiveShape::Box))],
+            &HashMap::new(),
+        );
+
+        assert_eq!(colliders[0].rotation, rotation_to_engine(0.3, -0.2, 1.2));
+    }
+
+    #[test]
+    fn a_marker_box_on_a_layer_that_never_touches_the_player_is_no_collider() {
+        const DEAF_LAYER: u8 = 12;
+        let marker = reference(MARKER_REF, COLLISION_MARKER_BASE);
+        let primitives = HashMap::from([(MARKER_REF.to_owned(), primitive(PrimitiveShape::Box))]);
+        let layers = dropping_layer(i64::from(DEAF_LAYER));
+        let on_layer = |layer| {
+            MarkerColliders {
+                primitives: &primitives,
+                layers: &layers,
+                layer,
+            }
+            .colliders(std::iter::once(&marker), &HashMap::new())
+        };
+
+        assert_eq!(on_layer(Some(DEAF_LAYER)), Vec::new());
+        assert_eq!(on_layer(Some(DEAF_LAYER + 1)).len(), 1);
+        assert_eq!(on_layer(COLLISION_MARKER_LAYER).len(), 1);
+    }
+
+    const READ_MARKERS: &str = "
+        INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+            position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale) VALUES
+          ('MARKER', 'C', '000021:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1),
+          ('MODELLED', 'C', '0A1B2C:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1),
+          ('BARE', 'C', '000021:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1);
+        INSERT INTO placed_primitives VALUES
+          ('MARKER', 1, 20, 40, 60, 0, 0, 0, 0),
+          ('MODELLED', 1, 20, 40, 60, 0, 0, 0, 0);";
+
+    #[test]
+    fn only_the_primitives_of_collision_markers_are_read() {
+        let db = database_with(READ_MARKERS);
+        let placed = db.get_placed_objects("C").unwrap();
+
+        let primitives = read_marker_primitives(&db, placed.iter());
+
+        assert_eq!(primitives.keys().collect::<Vec<_>>(), ["MARKER"]);
+        assert_eq!(primitives["MARKER"].half_extents, [10.0, 20.0, 30.0]);
+    }
+
+    #[test]
+    fn a_cell_without_collision_markers_reads_nothing() {
+        let db = database_with(&format!("{READ_MARKERS}DROP TABLE placed_primitives;"));
+        let placed: Vec<_> = db
+            .get_placed_objects("C")
+            .unwrap()
+            .into_iter()
+            .filter(|obj| obj.form_key.as_deref() == Some("MODELLED"))
+            .collect();
+
+        assert_eq!(read_marker_primitives(&db, placed.iter()), HashMap::new());
+    }
+
+    #[test]
+    fn markers_whose_primitives_cannot_be_read_get_no_collider() {
+        let db = database_with(&format!("{READ_MARKERS}DROP TABLE placed_primitives;"));
+        let placed = db.get_placed_objects("C").unwrap();
+
+        assert_eq!(read_marker_primitives(&db, placed.iter()), HashMap::new());
+    }
 }
+
+#[cfg(test)]
+mod wiring_tests;
