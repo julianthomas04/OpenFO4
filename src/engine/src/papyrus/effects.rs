@@ -314,6 +314,17 @@ pub trait QuestHost {
     /// Whether `source` has a direct line of sight to `target`: geometry only, with no field of
     /// view. False when the host cannot look from `source` or at `target`.
     fn has_direct_los(&self, source: &HostIdentity, target: &HostIdentity) -> bool;
+
+    // Scenes; a host without them knows no scene.
+    fn scene_start(&mut self, scene: &HostIdentity, _: &dyn VariableReader) -> QuestResult<()> {
+        unknown(scene)
+    }
+    fn scene_stop(&mut self, scene: &HostIdentity) -> QuestResult<()> {
+        unknown(scene)
+    }
+    fn scene_is_playing(&self, scene: &HostIdentity) -> QuestResult<bool> {
+        unknown(scene)
+    }
 }
 
 /// The host of a run without a quest system: every call names an unknown form.
