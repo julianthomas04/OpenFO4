@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, params_from_iter};
 
-use super::rows::{KEYS_PER_QUERY, placeholders, real32};
+use super::rows::{KEYS_PER_QUERY, narrow, placeholders, real32};
 
 /// XPRM type, by the code the installer stores (`placed_primitives.type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +77,22 @@ pub struct PlacedPrimitive {
     /// Half-extents along the reference's local x, y and z, in game units and before the
     /// reference's scale. A sphere's radius is the x half-extent.
     pub half_extents: [f32; 3],
+    /// The index of the collision layer (`collision_layers.layer_index`) the reference is on, from
+    /// its `XTRI`. `None` when the reference carries none, and for a database converted before the
+    /// installer stored it.
+    pub collision_layer: Option<u8>,
+}
+
+const LAYER_COLUMN: &str = "collision_layer";
+
+/// The expression that reads the layer: its column, or `NULL` where the database lacks it.
+fn layer_expression(conn: &Connection) -> anyhow::Result<&'static str> {
+    let present: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('placed_primitives') WHERE name = ?1)",
+        [LAYER_COLUMN],
+        |row| row.get(0),
+    )?;
+    Ok(if present { LAYER_COLUMN } else { "NULL" })
 }
 
 /// The primitives of `refs`, by reference key; a reference without a row carries none.
@@ -84,10 +100,11 @@ pub(super) fn of_refs(
     conn: &Connection,
     refs: &[&str],
 ) -> anyhow::Result<HashMap<String, PlacedPrimitive>> {
+    let layer = layer_expression(conn)?;
     let mut primitives = HashMap::new();
     for chunk in refs.chunks(KEYS_PER_QUERY) {
         let sql = format!(
-            "SELECT ref, type, bounds_x, bounds_y, bounds_z FROM placed_primitives WHERE ref IN ({})",
+            "SELECT ref, type, bounds_x, bounds_y, bounds_z, {layer} FROM placed_primitives WHERE ref IN ({})",
             placeholders(chunk.len())
         );
         let mut statement = conn.prepare(&sql)?;
@@ -99,6 +116,10 @@ pub(super) fn of_refs(
             let primitive = PlacedPrimitive {
                 shape: PrimitiveShape::from_code(row.get(1)?, &name)?,
                 half_extents: bounds.map(|full| real32(full) / STORED_BOUNDS_PER_HALF_EXTENT),
+                collision_layer: row
+                    .get::<_, Option<i64>>(5)?
+                    .map(|layer| narrow(layer, LAYER_COLUMN, &name))
+                    .transpose()?,
             };
             primitives.insert(reference, primitive);
         }
@@ -157,7 +178,7 @@ mod tests {
     fn a_box_reads_half_its_stored_size_and_a_reference_without_a_row_has_none() {
         let db = database_with(
             "INSERT INTO placed_primitives VALUES
-               ('A', 1, 240.0, 161.0, 80.0, 0, 0, 0, 0.0), ('B', 2, 50.0, 50.0, 50.0, 0, 0, 0, 0.0);",
+               ('A', 1, 240.0, 161.0, 80.0, 0, 0, 0, 0.0, NULL), ('B', 2, 50.0, 50.0, 50.0, 0, 0, 0, 0.0, NULL);",
         );
 
         let primitives = of_refs(&db.conn, &["A", "C"]).unwrap();
@@ -169,8 +190,49 @@ mod tests {
                 PlacedPrimitive {
                     shape: PrimitiveShape::Box,
                     half_extents: [120.0, 80.5, 40.0],
+                    collision_layer: None,
                 }
             )])
+        );
+    }
+
+    const LAYERED_ROWS: &str = "INSERT INTO placed_primitives VALUES
+           ('CUT', 1, 2, 2, 2, 0, 0, 0, 0.0, 49), ('SOLID', 1, 2, 2, 2, 0, 0, 0, 0.0, 1), ('BARE', 1, 2, 2, 2, 0, 0, 0, 0.0, NULL);";
+
+    #[test]
+    fn a_primitive_reads_the_collision_layer_it_is_on_and_none_without_one() {
+        let db = database_with(LAYERED_ROWS);
+
+        let primitives = of_refs(&db.conn, &["CUT", "SOLID", "BARE"]).unwrap();
+
+        let layers = ["CUT", "SOLID", "BARE"].map(|key| primitives[key].collision_layer);
+        assert_eq!(layers, [Some(49), Some(1), None]);
+    }
+
+    #[test]
+    fn a_database_converted_before_the_layer_column_reads_every_primitive_without_a_layer() {
+        let db = database_with(LAYERED_ROWS);
+        db.conn
+            .execute_batch("ALTER TABLE placed_primitives DROP COLUMN collision_layer;")
+            .unwrap();
+
+        let primitives = of_refs(&db.conn, &["CUT", "SOLID"]).unwrap();
+
+        assert_eq!(primitives.len(), 2);
+        assert!(primitives.values().all(|p| p.collision_layer.is_none()));
+    }
+
+    #[test]
+    fn a_layer_that_does_not_fit_a_layer_index_fails_the_read_naming_the_reference() {
+        let db = database_with(
+            "INSERT INTO placed_primitives VALUES ('A', 1, 2, 2, 2, 0, 0, 0, 0.0, 256);",
+        );
+
+        let message = format!("{:#}", of_refs(&db.conn, &["A"]).unwrap_err());
+
+        assert!(
+            message.contains("placed primitive of A") && message.contains("256"),
+            "{message}"
         );
     }
 
@@ -219,8 +281,9 @@ mod tests {
 
     #[test]
     fn an_unknown_type_fails_the_read_naming_the_reference() {
-        let db =
-            database_with("INSERT INTO placed_primitives VALUES ('A', 9, 1, 1, 1, 0, 0, 0, 0);");
+        let db = database_with(
+            "INSERT INTO placed_primitives VALUES ('A', 9, 1, 1, 1, 0, 0, 0, 0, NULL);",
+        );
 
         let message = format!("{:#}", of_refs(&db.conn, &["A"]).unwrap_err());
 

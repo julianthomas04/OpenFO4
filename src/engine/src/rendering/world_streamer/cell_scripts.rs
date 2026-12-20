@@ -554,7 +554,7 @@ mod tests {
             "{CELL}
             UPDATE placed_objects SET is_persistent = 1 WHERE form_key = 'LEVER';
             INSERT INTO placed_linked_refs VALUES ('LEVER', 0, NULL, 'PISTOL');
-            INSERT INTO placed_primitives VALUES ('LEVER', 1, 100, 100, 100, 0, 0, 0, 0);"
+            INSERT INTO placed_primitives VALUES ('LEVER', 1, 100, 100, 100, 0, 0, 0, 0, NULL);"
         ));
         let root = tempfile::tempdir().unwrap();
         let data = ScriptData::new(&db, root.path());
@@ -574,7 +574,7 @@ mod tests {
         let db = crate::assets::db::test_support::database_with(&format!(
             "{CELL}
             INSERT INTO placed_primitives VALUES
-              ('LEVER', 1, 100, 100, 100, 0, 0, 0, 0), ('BOX', 1, 100, 100, 100, 0, 0, 0, 0);
+              ('LEVER', 1, 100, 100, 100, 0, 0, 0, 0, NULL), ('BOX', 1, 100, 100, 100, 0, 0, 0, 0, NULL);
             INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
                 position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale)
              VALUES ('BOX', 'C', 'LEVER_BASE', 'PlacedObjectBinaryOverlay', 0, 0, 0, 0, 0, 0, 1);

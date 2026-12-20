@@ -44,9 +44,9 @@ const CELLS: &str = "
         ('000501:T.esm', '000012:T.esm', '000021:Fallout4.esm', 'PlacedObject', 10, 20, 30, 0, 0, 0, 1),
         ('000502:T.esm', '000012:T.esm', '000100:T.esm', 'PlacedObject', 40, 50, 60, 0, 0, 0, 1);
     INSERT INTO placed_primitives VALUES
-        ('000500:T.esm', 1, 20, 40, 60, 0, 0, 0, 0),
-        ('000501:T.esm', 1, 20, 40, 60, 0, 0, 0, 0),
-        ('000502:T.esm', 1, 20, 40, 60, 0, 0, 0, 0);";
+        ('000500:T.esm', 1, 20, 40, 60, 0, 0, 0, 0, NULL),
+        ('000501:T.esm', 1, 20, 40, 60, 0, 0, 0, 0, NULL),
+        ('000502:T.esm', 1, 20, 40, 60, 0, 0, 0, 0, NULL);";
 
 struct Worker {
     install: TestInstall,

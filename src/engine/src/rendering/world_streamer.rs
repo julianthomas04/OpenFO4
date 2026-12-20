@@ -140,7 +140,7 @@ mod respec_move_real_install_tests;
 #[cfg(test)]
 pub(crate) use physics_prebake::test_install;
 pub(crate) use physics_prebake::{PrebakeProgress, prebake_install};
-use primitive_colliders::{COLLISION_MARKER_LAYER, MarkerColliders, read_marker_primitives};
+use primitive_colliders::{MarkerColliders, read_marker_primitives};
 mod placeholders;
 mod ref_model;
 mod row_poses;
@@ -6564,7 +6564,6 @@ fn assemble_cell_payload<'a>(
             marker_colliders = MarkerColliders {
                 primitives: &marker_primitives,
                 layers: &shared.player_layers,
-                layer: COLLISION_MARKER_LAYER,
             }
             .colliders(placements.iter().copied(), &overlay);
         }

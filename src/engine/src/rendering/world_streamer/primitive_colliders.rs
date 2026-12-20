@@ -15,11 +15,6 @@ use crate::bethesda_space::{UNITS_TO_ENGINE, position_to_engine, rotation_to_eng
 use crate::papyrus::LOG_TARGET;
 use crate::sim::collision::PrimitiveCollider;
 
-/// The collision layer of a collision marker's box. The placed references and their base carry no
-/// layer (the raw records were read against xEdit's definition), so it is `None`, which the layer
-/// rule treats as solid for everything, as it does a sidecar shape without a layer.
-pub(super) const COLLISION_MARKER_LAYER: Option<u8> = None;
-
 /// The primitives of the collision-marker references among `placements`, by reference key. A
 /// failed read is logged and leaves them without colliders.
 pub(super) fn read_marker_primitives<'a>(
@@ -43,8 +38,6 @@ pub(super) fn read_marker_primitives<'a>(
 pub(super) struct MarkerColliders<'a> {
     pub(super) primitives: &'a HashMap<String, PlacedPrimitive>,
     pub(super) layers: &'a PlayerCollisionLayers,
-    /// The layer the boxes are on (see [`COLLISION_MARKER_LAYER`]).
-    pub(super) layer: Option<u8>,
 }
 
 impl MarkerColliders<'_> {
@@ -62,7 +55,7 @@ impl MarkerColliders<'_> {
     }
 
     /// The box of `obj` when it is a collision marker with a box primitive on a layer that
-    /// touches the player. A marker whose primitive is not a box gets none and is reported once.
+    /// touches the player; a primitive without a layer is solid. A marker whose primitive is not a box gets none and is reported once.
     fn collider_of(&self, obj: &PlacedObject) -> Option<PrimitiveCollider> {
         let key = obj.form_key.as_deref()?;
         let primitive = self.primitives.get(key)?;
@@ -75,7 +68,7 @@ impl MarkerColliders<'_> {
             });
             return None;
         }
-        (self.layers.solidity(self.layer) != LayerSolidity::NeverTouchesPlayer)
+        (self.layers.solidity(primitive.collision_layer) != LayerSolidity::NeverTouchesPlayer)
             .then(|| box_of(key, obj, primitive))
     }
 }
@@ -127,6 +120,7 @@ mod tests {
         PlacedPrimitive {
             shape,
             half_extents: [10.0, 20.0, 30.0],
+            collision_layer: None,
         }
     }
 
@@ -142,7 +136,6 @@ mod tests {
         MarkerColliders {
             primitives: &primitives,
             layers: &PlayerCollisionLayers::all_solid(),
-            layer: COLLISION_MARKER_LAYER,
         }
         .colliders(objects.iter(), overlay)
     }
@@ -269,20 +262,25 @@ mod tests {
     fn a_marker_box_on_a_layer_that_never_touches_the_player_is_no_collider() {
         const DEAF_LAYER: u8 = 12;
         let marker = reference(MARKER_REF, COLLISION_MARKER_BASE);
-        let primitives = HashMap::from([(MARKER_REF.to_owned(), primitive(PrimitiveShape::Box))]);
         let layers = dropping_layer(i64::from(DEAF_LAYER));
         let on_layer = |layer| {
+            let primitives = HashMap::from([(
+                MARKER_REF.to_owned(),
+                PlacedPrimitive {
+                    collision_layer: layer,
+                    ..primitive(PrimitiveShape::Box)
+                },
+            )]);
             MarkerColliders {
                 primitives: &primitives,
                 layers: &layers,
-                layer,
             }
             .colliders(std::iter::once(&marker), &HashMap::new())
         };
 
         assert_eq!(on_layer(Some(DEAF_LAYER)), Vec::new());
         assert_eq!(on_layer(Some(DEAF_LAYER + 1)).len(), 1);
-        assert_eq!(on_layer(COLLISION_MARKER_LAYER).len(), 1);
+        assert_eq!(on_layer(None).len(), 1);
     }
 
     const READ_MARKERS: &str = "
@@ -292,8 +290,8 @@ mod tests {
           ('MODELLED', 'C', '0A1B2C:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1),
           ('BARE', 'C', '000021:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 1);
         INSERT INTO placed_primitives VALUES
-          ('MARKER', 1, 20, 40, 60, 0, 0, 0, 0),
-          ('MODELLED', 1, 20, 40, 60, 0, 0, 0, 0);";
+          ('MARKER', 1, 20, 40, 60, 0, 0, 0, 0, NULL),
+          ('MODELLED', 1, 20, 40, 60, 0, 0, 0, 0, NULL);";
 
     #[test]
     fn only_the_primitives_of_collision_markers_are_read() {
