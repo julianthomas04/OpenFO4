@@ -136,6 +136,8 @@ mod moving_collision_real_install_tests;
 mod physics_prebake;
 mod primitive_colliders;
 #[cfg(test)]
+mod respec_move_real_install_tests;
+#[cfg(test)]
 pub(crate) use physics_prebake::test_install;
 pub(crate) use physics_prebake::{PrebakeProgress, prebake_install};
 use primitive_colliders::{COLLISION_MARKER_LAYER, MarkerColliders, read_marker_primitives};
