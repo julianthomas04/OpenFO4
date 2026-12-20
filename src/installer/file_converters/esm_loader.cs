@@ -2987,12 +2987,7 @@ namespace AssetConverter
                 Name = record.Name?.ToString(),
                 ModelPath = record.Model?.File,
                 FurnitureFlags = SafeSerialize(record.Flags),
-                Markers = SafeSerialize(record.MarkerParameters?.Select(m => new
-                {
-                    Offset = new { m.Offset.X, m.Offset.Y, m.Offset.Z },
-                    m.RotationZ,
-                    Keyword = m.Keyword.IsNull ? null : m.Keyword.FormKey.ToString()
-                }).ToList()),
+                Markers = SafeSerialize(record.MarkerParameters?.Select(FurnitureMarker.Of).ToList()),
                 IsMarker = (record.MajorRecordFlagsRaw & 0x800000) != 0 ? 1 : 0
             }, transaction);
         }
