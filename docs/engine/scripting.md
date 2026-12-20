@@ -117,6 +117,10 @@ trigger volume; the volumes of model shapes are unaffected.
 - `SetOpen` sends a drawn animated door to the open or closed state it
   names. A door already there or on its way there is left alone; one moving
   the other way turns round.
+- `MoveTo` with the player as subject teleports the player to the target's
+  position plus the offsets, onto the ground below it. With
+  `abMatchRotation` the view turns to the target's heading. `MoveTo` uses the
+  target's placement from the data, not its live pose.
 - `SetDisabledControls` carries the player controls scripts have switched off
   (see [Player controls](#player-controls)).
 - `FadeScreen` starts the screen fade (see [Screen fade](#screen-fade)).
