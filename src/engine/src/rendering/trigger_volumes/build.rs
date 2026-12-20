@@ -176,10 +176,10 @@ impl Placement {
     }
 }
 
-/// The primitive's volume, centred on its reference. Only a primitive whose role is trigger is a
-/// volume (see [`PrimitiveRole`]): a collision marker's box collides instead, and the types other
+/// The primitive's volume, centred on its reference. Only a trigger candidate (see
+/// [`PrimitiveRole`]) is a volume: a collision marker's box collides instead, and the types other
 /// than boxes and spheres (planes, lines, ellipsoids) mark no trigger of a scripted reference in
-/// the game's data and give none.
+/// the game's data and give none. The caller passes scripted references only.
 fn primitive_volume(
     key: &str,
     base: Option<&str>,
@@ -205,11 +205,11 @@ fn primitive_volume(
     // box, the radius of a sphere (its three stored values are the diameter).
     let role = PrimitiveRole::of(base, primitive.shape);
     let shape = match (role, primitive.shape) {
-        (PrimitiveRole::Trigger, PrimitiveShape::Box) => {
+        (PrimitiveRole::TriggerCandidate, PrimitiveShape::Box) => {
             let half = Vec3::new(x, z, y) * size;
             SharedShape::cuboid(half.x, half.y, half.z)
         }
-        (PrimitiveRole::Trigger, PrimitiveShape::Sphere) => SharedShape::ball(x * size),
+        (PrimitiveRole::TriggerCandidate, PrimitiveShape::Sphere) => SharedShape::ball(x * size),
         (role, shape) => {
             crate::utils::debug_once(&format!("trigger-primitive:{role:?}:{shape:?}"), || {
                 format!("{key} has a {shape:?} primitive of role {role:?}; it is no trigger volume")

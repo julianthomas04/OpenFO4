@@ -42,8 +42,9 @@ pub const COLLISION_MARKER_BASE: &str = "000021:Fallout4.esm";
 pub enum PrimitiveRole {
     /// A static box the player stands on and walks into.
     Solid,
-    /// A volume the player sets off.
-    Trigger,
+    /// A volume the player may set off: the trigger builder makes it a trigger volume only for a
+    /// scripted reference whose layer the player sets off, which the shape and base do not tell.
+    TriggerCandidate,
     /// No role: the primitive gives neither a collider nor a trigger volume.
     Neither,
 }
@@ -56,7 +57,7 @@ impl PrimitiveRole {
     pub fn of(base: Option<&str>, shape: PrimitiveShape) -> Self {
         match (base == Some(COLLISION_MARKER_BASE), shape) {
             (true, PrimitiveShape::Box) => Self::Solid,
-            (false, PrimitiveShape::Box | PrimitiveShape::Sphere) => Self::Trigger,
+            (false, PrimitiveShape::Box | PrimitiveShape::Sphere) => Self::TriggerCandidate,
             _ => Self::Neither,
         }
     }
@@ -203,9 +204,12 @@ mod tests {
         for shape in [PrimitiveShape::Box, PrimitiveShape::Sphere] {
             assert_eq!(
                 PrimitiveRole::of(model_bearing_static, shape),
-                PrimitiveRole::Trigger
+                PrimitiveRole::TriggerCandidate
             );
-            assert_eq!(PrimitiveRole::of(None, shape), PrimitiveRole::Trigger);
+            assert_eq!(
+                PrimitiveRole::of(None, shape),
+                PrimitiveRole::TriggerCandidate
+            );
         }
         assert_eq!(
             PrimitiveRole::of(model_bearing_static, PrimitiveShape::Plane),
