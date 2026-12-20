@@ -130,6 +130,8 @@ use item_boxes::ItemBoxes;
 mod catwalk_carry_real_install_tests;
 mod load_pacing;
 #[cfg(test)]
+mod moving_cell_harness;
+#[cfg(test)]
 mod moving_collision_real_install_tests;
 mod physics_prebake;
 mod primitive_colliders;
