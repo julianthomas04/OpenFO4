@@ -78,6 +78,7 @@ pub struct PlacedPrimitive {
     /// Half-extents along the reference's local x, y and z, in game units and before the
     /// reference's scale. A sphere's radius is the x half-extent.
     pub half_extents: [f32; 3],
+    /// The collision layer of the reference's primitive (`XTRI`).
     pub collision_layer: PrimitiveLayer,
 }
 
