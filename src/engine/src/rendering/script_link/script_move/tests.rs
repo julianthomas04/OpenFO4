@@ -172,6 +172,10 @@ fn real_install_move_to_respec_marker_places_player_on_lowered_elevator() {
             "downward ray from {origin:?} hit a non-deck collider"
         );
         assert!(
+            origin.y - height > 0.0,
+            "the ray from {origin:?} reports distance 0: it starts inside the deck, not above it"
+        );
+        assert!(
             (-1.0..=0.0).contains(&(height - pos.y)),
             "deck hit at {height} is not within one unit below marker {pos:?}"
         );
