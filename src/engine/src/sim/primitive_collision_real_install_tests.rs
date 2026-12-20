@@ -8,7 +8,8 @@ use glam::Vec3;
 
 use super::commands::SimCommand;
 use super::player::{OFFSET, soles_below};
-use super::spawn_real_install_tests::{commonwealth_around, settle};
+use super::spawn_real_install_tests::{commonwealth_around, settle, settle_within};
+use super::test_world::tick;
 use super::{EyeHeights, PlayerMovement, SimWorld, WorldClock};
 use crate::bethesda_space::{self, UNITS_TO_ENGINE};
 use crate::rendering::world_streamer::real_install::interior_collision;
@@ -22,6 +23,11 @@ pub(crate) const LEDGE_MARKER: &str = "23223D:Fallout4.esm";
 const LEDGE_SPOT: [f32; 2] = [-4440.71, -282.0];
 /// Bethesda units above the box top the spawn's downward ray starts, as in the suite spawn.
 const SPAWN_ABOVE_TOP: f32 = 6.0;
+/// Fixed steps the interior's colliders may take to be inserted, and the player to fall onto the box.
+const MAX_COLLIDER_TICKS: u32 = 600;
+const MAX_FALL_TICKS: u32 = 120;
+/// A ray this long reaches every surface of the cell from any height inside it.
+const PROBE_REACH: f32 = 10_000.0;
 /// The feet heights the original game measured on the ledge (two captures).
 pub(crate) const ORIGINAL_LEDGE_FEET_Z: [f32; 2] = [6.04, 6.21];
 
@@ -51,6 +57,20 @@ pub(crate) fn marker_top(batch: &CellColliderBatch, key: &str) -> f32 {
     bethesda_space::position_from_engine(Vec3::new(0.0, marker.translation.y + reach, 0.0)).z
 }
 
+/// Ticks until the collision inserts below `above`, which the sim queues and inserts within its
+/// ticks; panics when it does not within `MAX_COLLIDER_TICKS`.
+fn wait_for_collision_below(sim: &mut SimWorld, above: Vec3) {
+    for _ in 0..MAX_COLLIDER_TICKS {
+        if sim
+            .static_ray_distance(above, Vec3::NEG_Y, PROBE_REACH)
+            .is_some()
+        {
+            return;
+        }
+        tick(sim, 1);
+    }
+    panic!("no collision below {above} after {MAX_COLLIDER_TICKS} steps");
+}
 #[test]
 #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn a_player_above_the_cryo_ledge_rests_on_its_marker_box() {
@@ -72,11 +92,11 @@ fn a_player_above_the_cryo_ledge_rests_on_its_marker_box() {
         radius: 1,
     });
     let [x, y] = LEDGE_SPOT;
-    sim.apply(SimCommand::SpawnPlayer {
-        pos: bethesda_space::position_to_engine(x, y, top + SPAWN_ABOVE_TOP),
-    });
+    let above_the_box = bethesda_space::position_to_engine(x, y, top + SPAWN_ABOVE_TOP);
+    wait_for_collision_below(&mut sim, above_the_box);
+    sim.apply(SimCommand::SpawnPlayer { pos: above_the_box });
 
-    settle(&mut sim);
+    settle_within(&mut sim, MAX_FALL_TICKS);
 
     let feet = feet_z(&sim);
     println!(
@@ -92,7 +112,6 @@ fn a_player_above_the_cryo_ledge_rests_on_its_marker_box() {
         controller_gap()
     );
 }
-
 #[test]
 #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn a_player_arriving_from_the_vault_door_rests_on_the_marker_04baee() {
