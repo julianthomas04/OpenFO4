@@ -5832,6 +5832,63 @@ mod alias_activation {
         assert_eq!(run(&mut link), [], "a name is delivered once");
     }
 
+    #[test]
+    fn frame_delivers_reference_markers_before_player_names() {
+        const TICKS: u32 = 90;
+        let steps = running_player(TICKS)
+            .drain_player_raised_names()
+            .iter()
+            .filter(|name| *name == "FootLeft")
+            .count();
+        assert_ne!(steps, 0);
+        let watcher = script("OrderWatcher")
+            .parent("ObjectReference")
+            .function(
+                func("OnInit")
+                    .local("player", "Actor")
+                    .global_call("Game", "GetPlayer", "player", vec![])
+                    .method(
+                        "RegisterForAnimationEvent",
+                        id("self"),
+                        "::nonevar",
+                        vec![id("self"), string("Marker")],
+                    )
+                    .method(
+                        "RegisterForAnimationEvent",
+                        id("self"),
+                        "::nonevar",
+                        vec![id("player"), string("FootLeft")],
+                    ),
+            )
+            .function(
+                func("OnAnimationEvent")
+                    .param("akSource", "ObjectReference")
+                    .param("asEventName", "String")
+                    .global_call(
+                        "Debug",
+                        "Notification",
+                        "::nonevar",
+                        vec![id("asEventName")],
+                    ),
+            );
+        let mut link = link_with(base_types().add(watcher));
+        load(&mut link, &cell(&["R"], &[("R", "OrderWatcher")]));
+        run(&mut link);
+        link.sim = running_player(TICKS);
+        link.link.follow_frame(
+            &mut link.sim,
+            Vec::new(),
+            vec![MarkerReached {
+                key: "R".to_owned(),
+                name: "Marker".to_owned(),
+            }],
+        );
+
+        let mut expected = vec![message("Marker")];
+        expected.extend((0..steps).map(|_| message("FootLeft")));
+        assert_eq!(run(&mut link), expected);
+    }
+
     fn door_collection() -> ObjectBuilder {
         script("DoorCollection")
             .parent("RefCollectionAlias")
