@@ -21,7 +21,7 @@ pub struct HostForm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SitState {
     NotSitting,
-    Sitting,
+    SittingDown,
     WantsToStand,
 }
 
@@ -30,7 +30,7 @@ impl SitState {
     pub fn papyrus_value(self) -> i32 {
         match self {
             Self::NotSitting => 0,
-            Self::Sitting => 3,
+            Self::SittingDown => 2,
             Self::WantsToStand => 4,
         }
     }

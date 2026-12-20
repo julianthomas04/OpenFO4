@@ -7703,7 +7703,7 @@ fn a_script_sees_the_sit_state_and_the_use_of_the_furniture_the_player_is_in() {
     assert_eq!(reported_with_player_in(None), [message("0")]);
     for (phase, state) in [
         (FurniturePhase::Entering, "0"),
-        (FurniturePhase::Seated, "3"),
+        (FurniturePhase::Seated, "2"),
         (FurniturePhase::Leaving, "4"),
     ] {
         assert_eq!(
@@ -7718,7 +7718,7 @@ fn a_script_sees_the_sit_state_and_the_use_of_the_furniture_the_player_is_in() {
 fn furniture_the_player_is_not_in_is_not_in_use() {
     assert_eq!(
         reported_with_player_in(Some(furniture(OTHER_SEAT, FurniturePhase::Seated))),
-        [message("3")]
+        [message("2")]
     );
 }
 
@@ -7728,7 +7728,7 @@ fn the_world_answers_the_sit_state_of_the_furniture_the_sim_last_reported() {
     let player = player_form().identity;
 
     link.set_player_furniture(Some(furniture(SEAT, FurniturePhase::Seated)));
-    assert_eq!(link.world.sit_state(&player), SitState::Sitting);
+    assert_eq!(link.world.sit_state(&player), SitState::SittingDown);
     assert!(link.world.is_furniture_in_use(&identity(SEAT)));
 
     link.set_player_furniture(None);

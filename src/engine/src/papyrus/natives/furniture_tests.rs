@@ -50,7 +50,7 @@ fn get_sit_state_is_zero_while_the_host_knows_no_furniture() {
 fn get_sit_state_answers_the_number_of_the_hosts_state() {
     for (state, expected) in [
         (SitState::NotSitting, 0),
-        (SitState::Sitting, 3),
+        (SitState::SittingDown, 2),
         (SitState::WantsToStand, 4),
     ] {
         assert_eq!(
@@ -75,7 +75,7 @@ fn get_sit_state_asks_about_the_actor_it_is_called_on() {
     harness
         .host
         .sit_states
-        .insert(PLAYER.to_owned(), SitState::Sitting);
+        .insert(PLAYER.to_owned(), SitState::SittingDown);
 
     assert_eq!(answer(&mut harness), Value::Int(0));
 }
