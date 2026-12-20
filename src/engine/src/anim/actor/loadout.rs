@@ -661,6 +661,7 @@ pub(super) fn timed_out(transition: &str, elapsed: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::test_support::SharedBuffer;
 
     #[test]
     fn failed_furniture_exit_keeps_the_furniture_slot_and_reports_failure() {
@@ -702,8 +703,16 @@ mod tests {
     #[test]
     fn entering_without_a_pending_request_does_not_change_the_slot() {
         let mut loadout = Loadout::unarmed();
+        let log = SharedBuffer::default();
+        let guard = log.capture("warn");
         assert_eq!(loadout.enter_furniture(&mut Vec::new()), None);
+        drop(guard);
         assert_eq!(loadout.slot, Slot::Unarmed);
         assert_eq!(loadout.furniture_phase(), FurniturePhase::Inactive);
+        assert!(
+            log.drain()
+                .contains("the pending furniture request is missing"),
+            "the refusal is not logged"
+        );
     }
 }
