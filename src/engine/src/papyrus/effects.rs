@@ -47,8 +47,7 @@ pub trait HostView {
     fn is_in_combat(&self, form: &HostIdentity) -> bool;
     fn is_destroyed(&self, form: &HostIdentity) -> bool;
     fn sit_state(&self, form: &HostIdentity) -> SitState;
-    /// Whether an actor is in the furniture `form`. `ignore_reserved` is the script's
-    /// `abIgnoreReserved`: whether a reservation does not count as use.
+    /// Whether an actor is in the furniture `form`.
     fn is_furniture_in_use(&self, form: &HostIdentity) -> bool;
     /// The base form of the reference `form`, typed as the scripts know it; `None` for a reference
     /// the host has no base for.
