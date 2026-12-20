@@ -73,6 +73,15 @@ pub(crate) struct KinematicBodies {
 }
 
 impl KinematicBodies {
+    #[cfg(test)]
+    pub fn body_for(&self, entity: EntityId, joint: u16) -> Option<RigidBodyHandle> {
+        self.by_entity
+            .get(&entity)?
+            .iter()
+            .find(|part| part.joint == joint)
+            .map(|part| part.handle)
+    }
+
     /// Builds the entity's bodies (one per distinct joint among `shapes`) at
     /// `refr_pose` and attaches every shape as a collider. Returns the number
     /// of bodies the entity now owns.

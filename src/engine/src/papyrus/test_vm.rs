@@ -160,6 +160,14 @@ fn base_types() -> Vec<ObjectBuilder> {
         script("ObjectReference")
             .parent("Form")
             .function(
+                native("MoveTo")
+                    .param("akTarget", "ObjectReference")
+                    .param("afXOffset", "Float")
+                    .param("afYOffset", "Float")
+                    .param("afZOffset", "Float")
+                    .param("abMatchRotation", "Bool"),
+            )
+            .function(
                 native("Activate")
                     .returns("Bool")
                     .param("akActivator", "ObjectReference")
@@ -257,6 +265,7 @@ fn base_types() -> Vec<ObjectBuilder> {
             ),
         script("Game")
             .function(native("GetPlayer").global().returns("Actor"))
+            .function(native("ForceFirstPerson").global())
             .function(
                 native("FadeOutGame")
                     .global()

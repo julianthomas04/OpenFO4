@@ -111,6 +111,12 @@ pub enum ScriptEffect {
         target: HostIdentity,
         open: bool,
     },
+    MoveReference {
+        subject: HostIdentity,
+        target: HostIdentity,
+        offset: [f32; 3],
+        match_rotation: bool,
+    },
 }
 
 /// The colour a scripted screen fade goes to.

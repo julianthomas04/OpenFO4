@@ -27,6 +27,7 @@ mod quest_events;
 mod quest_scripts;
 mod quests;
 mod script_doors;
+mod script_move;
 mod state_hooks;
 mod variables;
 
@@ -123,6 +124,7 @@ pub(crate) enum EngineAction {
         reference: String,
         open: bool,
     },
+    MoveReference(script_move::MoveReference),
 }
 
 /// What the machine is built from: `Send`, so it can travel with `State` and be turned into a
@@ -1281,6 +1283,17 @@ impl ScriptLink {
                         open,
                     });
                 }
+                ScriptEffect::MoveReference {
+                    subject,
+                    target,
+                    offset,
+                    match_rotation,
+                } => actions.push(EngineAction::MoveReference(script_move::MoveReference {
+                    subject: subject.key,
+                    target: target.key,
+                    offset,
+                    match_rotation,
+                })),
                 ScriptEffect::Activate {
                     target,
                     activator,

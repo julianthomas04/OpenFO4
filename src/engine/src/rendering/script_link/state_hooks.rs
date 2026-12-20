@@ -151,6 +151,7 @@ impl State {
             EngineAction::SetOpen { reference, open } => {
                 self.apply_script_door_target(&reference, open);
             }
+            EngineAction::MoveReference(request) => self.apply_script_move(&request),
         }
     }
 

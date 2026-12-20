@@ -25,9 +25,11 @@ mod script_object;
 mod utility;
 mod weather;
 
+mod game_perspective;
 mod game_pipboy;
 mod message;
 mod object_reference_doors;
+mod object_reference_move;
 mod scene;
 
 use std::collections::HashMap;
@@ -124,7 +126,7 @@ pub(crate) struct NativeTable {
     entries: HashMap<(Name, Name), NativeFn>,
 }
 
-const STANDARD: [&[NativeEntry]; 16] = [
+const STANDARD: [&[NativeEntry]; 18] = [
     actor::NATIVES,
     alias::NATIVES,
     debug::NATIVES,
@@ -141,6 +143,8 @@ const STANDARD: [&[NativeEntry]; 16] = [
     message::NATIVES,
     object_reference_doors::NATIVES,
     scene::NATIVES,
+    game_perspective::NATIVES,
+    object_reference_move::NATIVES,
 ];
 
 /// Every native the machine implements, across all files.

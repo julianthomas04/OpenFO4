@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use super::{ActivationMode, PhysicsContext};
+use super::{ActivationMode, PhysicsContext, cast_scene_ray, scene_query_filter};
 use crate::sim::bake::{BakedCellColliders, ShapeBakeCache};
 use crate::sim::collision::{
     CellColliderBatch, ColShape, ObjectColliderGroup, PartLocal, PartShape, Placement,
@@ -189,6 +189,39 @@ pub fn animated_body_pose(context: &PhysicsContext) -> (Vec3, Quat) {
     let (_, body) = animated.next().expect("an animated kinematic body exists");
     assert!(animated.next().is_none(), "exactly one animated body");
     (body.translation(), *body.rotation())
+}
+
+/// What the spawn's downward scene ray from `origin` meets, against the kinematic body of one
+/// joint of a placed reference.
+#[derive(Debug, PartialEq)]
+pub enum JointRay {
+    NoJointBody,
+    Miss,
+    Hit { on_joint: bool, height: f32 },
+}
+
+pub fn downward_ray_against_joint(
+    context: &PhysicsContext,
+    origin: Vec3,
+    entity: EntityId,
+    joint: u16,
+) -> JointRay {
+    let Some(body) = context.kinematic.body_for(entity, joint) else {
+        return JointRay::NoJointBody;
+    };
+    let Some((handle, distance)) = cast_scene_ray(
+        &context.world,
+        origin,
+        -Vec3::Y,
+        super::super::player::SPAWN_RAY_MAX,
+        scene_query_filter(),
+    ) else {
+        return JointRay::Miss;
+    };
+    JointRay::Hit {
+        on_joint: context.world.colliders[handle].parent() == Some(body),
+        height: origin.y - distance,
+    }
 }
 
 /// The current state of the dynamic body of `entity`.
