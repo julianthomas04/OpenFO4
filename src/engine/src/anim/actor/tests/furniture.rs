@@ -5,7 +5,8 @@ use super::{
     Actor, DT, FURNITURE, FURNITURE_ENTRY_SECONDS, FURNITURE_MIDPOINT, FURNITURE_POSE,
     FURNITURE_SECONDS, GUN, GUN_READY, PIPBOY, PIPBOY_UP, UNARMED, UNARMED_ENTRY_SECONDS,
     UNARMED_IDLE, WEAPON_ENTRY_SECONDS, WeaponDraws, actor_of, actor_with, assert_arm, count,
-    equip, furniture_clip, furniture_graph, gun_graph, pipboy_graph, standing, unarmed_graph,
+    equip, furniture_clip, furniture_graph, gun_graph, pipboy_graph, selector_of, standing,
+    unarmed_graph,
 };
 use crate::anim::actor::{ActorCommand, ActorEvent, FurniturePhase, TRANSITION_TIMEOUT_SECONDS};
 use crate::anim::behavior::AnnotationFilter;
@@ -309,6 +310,35 @@ fn a_furniture_graph_that_cannot_be_loaded_fails_the_same_way() {
     assert_arm(&actor, UNARMED_IDLE);
 }
 
+/// A failed swap back to the unarmed graph keeps the furniture; asking again once the graph is
+/// available succeeds and the Pip-Boy works again. The unarmed graph is unavailable while the
+/// selector knows no unarmed subgraph.
+#[test]
+fn a_failed_exit_keeps_the_furniture_and_a_later_leave_retries_it() {
+    let mut actor = furniture_actor();
+    actor.idle(0.5, &[enter()]);
+    actor.idle_until("the end", |actor| phase(actor) == FurniturePhase::Ended);
+
+    actor
+        .animator
+        .replace_selector(selector_of(&[Role::Furniture]));
+    actor.idle(DT, &[ActorCommand::LeaveFurniture]);
+    assert_eq!(phase(&actor), FurniturePhase::Failed);
+    assert_arm(&actor, FURNITURE_POSE);
+    let ignored = actor.idle(DT, &[ActorCommand::PipboyOpen]);
+    assert_eq!(ignored, [ActorEvent::PipboyCommandIgnored]);
+    assert_eq!(phase(&actor), FurniturePhase::Failed);
+
+    actor.animator.replace_selector(selector_of(&ROLES));
+    actor.idle(DT, &[ActorCommand::LeaveFurniture]);
+    assert_eq!(phase(&actor), FurniturePhase::Inactive);
+    assert_arm(&actor, UNARMED_IDLE);
+
+    let events = actor.idle(1.5, &[ActorCommand::PipboyOpen]);
+    assert!(events.contains(&ActorEvent::PipboyRaised), "{events:?}");
+    assert_eq!(count(&events, &ActorEvent::PipboyCommandIgnored), 0);
+    assert_arm(&actor, PIPBOY_UP);
+}
 #[test]
 fn a_furniture_graph_missing_its_start_event_fails_without_replacing_the_graph() {
     let mut furniture = furniture_graph("singlePlay");

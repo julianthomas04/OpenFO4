@@ -355,6 +355,24 @@ fn subgraph(ordinal: u32, role: Role, graph: &str) -> Subgraph {
     }
 }
 
+/// A selector that finds the test graph of each of `roles`, and nothing else.
+fn selector_of(roles: &[Role]) -> SubgraphSelector {
+    let subgraphs = roles
+        .iter()
+        .enumerate()
+        .map(|(ordinal, &role)| {
+            let graph = match role {
+                Role::Weapon => GUN,
+                Role::Pipboy => PIPBOY,
+                Role::Furniture => FURNITURE,
+                _ => UNARMED,
+            };
+            subgraph(ordinal as u32, role, graph)
+        })
+        .collect();
+    SubgraphSelector::new(subgraphs)
+}
+
 struct Actor {
     animator: ActorAnimator,
     events: Vec<ActorEvent>,
@@ -387,24 +405,11 @@ fn actor_seeded(
     behaviors: TestBehaviors,
     seed: u64,
 ) -> Result<Actor, AnimatorError> {
-    let subgraphs = roles
-        .iter()
-        .enumerate()
-        .map(|(ordinal, &role)| {
-            let graph = match role {
-                Role::Weapon => GUN,
-                Role::Pipboy => PIPBOY,
-                Role::Furniture => FURNITURE,
-                _ => UNARMED,
-            };
-            subgraph(ordinal as u32, role, graph)
-        })
-        .collect();
     let animator = ActorAnimator::new(
         compiled(&root_graph(), &mut TestBehaviors::default()),
         AnimatorAssets {
             seed,
-            selector: SubgraphSelector::new(subgraphs),
+            selector: selector_of(roles),
             perspective: Perspective::First,
             actor_keywords: Vec::new(),
             behaviors: Box::new(behaviors),

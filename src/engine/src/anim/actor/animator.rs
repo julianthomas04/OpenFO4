@@ -262,6 +262,12 @@ impl ActorAnimator {
             .collect()
     }
 
+    /// Replaces the graph selector, so a test can make the swaps that follow fail or succeed.
+    #[cfg(test)]
+    pub fn replace_selector(&mut self, selector: SubgraphSelector) {
+        self.assets.selector = selector;
+    }
+
     /// The active clip generators after the last tick, with their clip times.
     pub fn active_clip_states(&self) -> Vec<ActiveClip> {
         self.instance.active_clip_states()
