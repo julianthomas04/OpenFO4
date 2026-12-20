@@ -1556,6 +1556,37 @@ CREATE TABLE IF NOT EXISTS terminal_markers (
     PRIMARY KEY (terminal, ord)
 );
 
+-- The menu items (ISIZ and the item subrecords), in record order.
+CREATE TABLE IF NOT EXISTS terminal_menu_items (
+    terminal TEXT NOT NULL,             -- terminals.form_key
+    ord INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,           -- ITID; the fragment function of the item is Fragment_Terminal_<item_id>
+    item_type INTEGER NOT NULL,         -- ANAM: 4 submenu, 5 return to top, 6 force redraw, 8 display text, 16 display image
+    item_text TEXT,                     -- ITXT
+    response_text TEXT,                 -- RNAM
+    display_text TEXT,                  -- UNAM
+    image TEXT,                         -- VNAM
+    submenu TEXT,                       -- TNAM, terminals.form_key
+    PRIMARY KEY (terminal, ord)
+);
+
+-- The body texts (BSIZ and BTXT), in record order.
+CREATE TABLE IF NOT EXISTS terminal_body_texts (
+    terminal TEXT NOT NULL,             -- terminals.form_key
+    ord INTEGER NOT NULL,
+    text TEXT,                          -- BTXT
+    PRIMARY KEY (terminal, ord)
+);
+
+-- The holotapes a terminal holds (COCT and CNTO), in record order.
+CREATE TABLE IF NOT EXISTS terminal_holotapes (
+    terminal TEXT NOT NULL,             -- terminals.form_key
+    ord INTEGER NOT NULL,
+    holotape TEXT NOT NULL,             -- FormKey
+    count INTEGER NOT NULL,
+    PRIMARY KEY (terminal, ord)
+);
+
 -- ============================================
 -- NAVIGATION
 -- ============================================

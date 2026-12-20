@@ -5,11 +5,13 @@ using Mutagen.Bethesda.Fallout4;
 namespace AssetConverter
 {
     /// <summary>
-    /// TERM: the terminal's own texts and model, and its furniture markers.
+    /// TERM: the terminal's own texts and model, its furniture markers, its menu items and body texts, and the holotapes it holds.
     /// Texts arrive resolved in the installed language, because the loader reads the plugin through the extracted string tables.
     /// </summary>
     public class TerminalProcessor : BaseRecordProcessor<ITerminalGetter>
     {
+        private sealed record HolotapeRow(string Terminal, int Ord, string Holotape, int Count);
+
         protected override async Task ProcessSpecificRecordAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             await conn.ExecuteAsync(
@@ -27,6 +29,9 @@ namespace AssetConverter
                 }, transaction);
 
             await InsertMarkersAsync(record, formKey, conn, transaction);
+            await InsertMenuItemsAsync(record, formKey, conn, transaction);
+            await InsertBodyTextsAsync(record, formKey, conn, transaction);
+            await InsertHolotapesAsync(record, formKey, conn, transaction);
         }
 
         private static async Task InsertMarkersAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
@@ -49,6 +54,46 @@ namespace AssetConverter
             await conn.ExecuteAsync(
                 @"INSERT OR REPLACE INTO terminal_markers (terminal, ord, offset_x, offset_y, offset_z, rotation_z, keyword, entry_types)
                   VALUES (@Terminal, @Ord, @OffsetX, @OffsetY, @OffsetZ, @RotationZ, @Keyword, @EntryTypes)", rows, transaction);
+        }
+
+        private static async Task InsertMenuItemsAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
+        {
+            var rows = (record.MenuItems ?? []).Select((item, ord) => new
+            {
+                Terminal = formKey,
+                Ord = ord,
+                ItemId = (int)item.ItemId,
+                ItemType = (int)item.Type,
+                ItemText = item.ItemText.String,
+                ResponseText = NullWhenBlank(item.ResponseText?.String),
+                DisplayText = NullWhenBlank(item.DisplayText?.String),
+                Image = item.ImageFile,
+                Submenu = LinkKey.Text(item.Submenu),
+            }).ToList();
+            await conn.ExecuteAsync(
+                @"INSERT OR REPLACE INTO terminal_menu_items (terminal, ord, item_id, item_type, item_text, response_text, display_text, image, submenu)
+                  VALUES (@Terminal, @Ord, @ItemId, @ItemType, @ItemText, @ResponseText, @DisplayText, @Image, @Submenu)", rows, transaction);
+        }
+
+        private static async Task InsertBodyTextsAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
+        {
+            var rows = (record.BodyTexts ?? []).Select((body, ord) => new { Terminal = formKey, Ord = ord, Text = body.Text.String }).ToList();
+            await conn.ExecuteAsync("INSERT OR REPLACE INTO terminal_body_texts (terminal, ord, text) VALUES (@Terminal, @Ord, @Text)", rows, transaction);
+        }
+
+        private async Task InsertHolotapesAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
+        {
+            var rows = new List<HolotapeRow>();
+            foreach (var (entry, ord) in (record.Holotapes ?? []).Select((entry, ord) => (entry, ord)))
+            {
+                if (LinkKey.Text(entry.Holotape) is not { } holotape)
+                {
+                    WarnSkippedRow("terminal_holotapes", $"{formKey}#{ord}", "the holotape link is null");
+                    continue;
+                }
+                rows.Add(new HolotapeRow(formKey, ord, holotape, entry.Count));
+            }
+            await conn.ExecuteAsync("INSERT OR REPLACE INTO terminal_holotapes (terminal, ord, holotape, count) VALUES (@Terminal, @Ord, @Holotape, @Count)", rows, transaction);
         }
     }
 }

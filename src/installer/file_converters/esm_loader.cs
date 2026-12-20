@@ -991,6 +991,10 @@ namespace AssetConverter
         /// <summary>A display name that is empty or only whitespace is no name: SQL NULL.</summary>
         protected static string? NullWhenBlank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text;
 
+        /// <summary>One warning for a row the processor leaves out of <paramref name="table"/>; the rest of the record still loads.</summary>
+        protected void WarnSkippedRow(string table, string rowKey, string cause) =>
+            Console.Error.WriteLine($"  WARNING {table} {rowKey}: row skipped, {cause}");
+
         // Absent data is SQL NULL. A failed serialization is reported against the
         // record and column (the caller's argument expression) and also stored as
         // NULL, so a broken column is never mistaken for an empty "{}".
