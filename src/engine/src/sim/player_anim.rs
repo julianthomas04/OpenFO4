@@ -352,6 +352,7 @@ impl PlayerAnimation {
             self.presence = match event {
                 ActorEvent::PipboyRaised => self.presence.raised(),
                 ActorEvent::PipboyLowered => self.presence.lowered(),
+                ActorEvent::PipboyCommandIgnored => PipBoyPresence::Down,
                 _ => self.presence,
             };
         }
@@ -802,6 +803,24 @@ mod tests {
         )]))));
         tick(&mut sim, 2);
         sim
+    }
+
+    #[test]
+    fn ignored_pipboy_commands_keep_presence_down_through_furniture_exit() {
+        let mut sim = animated_player();
+        sim.begin_furniture_animation(&[]);
+        frames(&mut sim, 0.1);
+        assert_eq!(sim.player_furniture_phase(), FurniturePhase::Playing);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        frames(&mut sim, 0.1);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        frames(&mut sim, 0.1);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
+        sim.end_furniture_animation();
+        frames(&mut sim, 0.1);
+        assert_eq!(sim.player_furniture_phase(), FurniturePhase::Inactive);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
     }
 
     fn gun() -> InventoryItem {

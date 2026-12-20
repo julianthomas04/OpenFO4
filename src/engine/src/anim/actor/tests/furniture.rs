@@ -157,7 +157,7 @@ fn the_pipboy_and_the_weapon_wait_for_the_actor_to_leave() {
         0.3,
         &[ActorCommand::PipboyOpen, equip(), ActorCommand::PipboyClose],
     );
-    assert!(ignored.is_empty(), "{ignored:?}");
+    assert_eq!(ignored, [ActorEvent::PipboyCommandIgnored, ActorEvent::PipboyCommandIgnored]);
     assert_arm(&actor, FURNITURE_POSE);
     assert_eq!(phase(&actor), FurniturePhase::Playing);
 

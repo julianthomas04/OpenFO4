@@ -189,6 +189,7 @@ impl Loadout {
                 if self.slot == Slot::Furniture =>
             {
                 tracing::debug!("animation: {command:?} ignored while the actor uses furniture");
+                out.push(ActorEvent::PipboyCommandIgnored);
             }
             ActorCommand::PipboyOpen | ActorCommand::PipboyClose if self.pipboy_arm_moving() => {
                 tracing::debug!("animation: {command:?} ignored while the Pip-Boy arm moves");
@@ -456,6 +457,7 @@ impl Loadout {
 
     fn release_furniture(&mut self) {
         self.furniture_wanted = None;
+        self.furniture_exit_failed = false;
         if self.slot != Slot::Furniture {
             self.furniture = FurnitureProgress::Inactive;
         }
@@ -657,6 +659,7 @@ mod tests {
 
     #[test]
     fn failed_furniture_exit_keeps_the_furniture_slot_and_reports_failure() {
+        use super::super::first_person::FIRST_PERSON_BINDINGS;
         let mut loadout = Loadout::unarmed();
         loadout.slot = Slot::Furniture;
         loadout.furniture = FurnitureProgress::Ended;
@@ -664,6 +667,15 @@ mod tests {
         loadout.swap_failed(&SwapTarget::Unarmed, &mut Vec::new());
         assert_eq!(loadout.slot, Slot::Furniture);
         assert_eq!(loadout.furniture_phase(), FurniturePhase::Failed);
+        assert!(loadout.plan(&FIRST_PERSON_BINDINGS, &mut Vec::new()).is_none());
+        loadout.command(&ActorCommand::LeaveFurniture, &mut Vec::new());
+        assert!(matches!(
+            loadout.plan(&FIRST_PERSON_BINDINGS, &mut Vec::new()),
+            Some(SlotAction::Swap(SwapRequest { target: SwapTarget::Unarmed, .. }))
+        ));
+        loadout.swap_succeeded();
+        assert_eq!(loadout.furniture_phase(), FurniturePhase::Inactive);
+        assert_eq!(loadout.slot, Slot::Unarmed);
     }
 
     #[test]

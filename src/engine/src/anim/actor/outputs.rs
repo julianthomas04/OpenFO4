@@ -39,6 +39,8 @@ pub enum ActorEvent {
     EquipComplete,
     PipboyRaised,
     PipboyLowered,
+    /// A Pip-Boy command was refused because furniture occupies the slot.
+    PipboyCommandIgnored,
 }
 
 /// The foot marks and sounds of this tick's annotations and graph events. An annotation crossed by
