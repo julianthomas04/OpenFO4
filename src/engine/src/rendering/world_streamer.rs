@@ -1086,6 +1086,20 @@ impl CellResources {
             .map(|primitive| refr_entity_id(&primitive.ref_key));
         self.ref_rows.keys().copied().chain(primitives)
     }
+
+    /// Records grid as the cell of every placed reference the cell holds.
+    fn index_references(&self, grid: (i32, i32), entity_cell: &mut HashMap<EntityId, (i32, i32)>) {
+        for entity in self.reference_entities() {
+            entity_cell.insert(entity, grid);
+        }
+    }
+
+    /// Forgets the cell of every placed reference the cell holds.
+    fn forget_references(&self, entity_cell: &mut HashMap<EntityId, (i32, i32)>) {
+        for entity in self.reference_entities() {
+            entity_cell.remove(&entity);
+        }
+    }
 }
 
 /// Per-frame time budget for releasing cells that left the rings.
@@ -2588,9 +2602,7 @@ impl WorldStreamer {
         Self::add_cell_grass(&mut res, &result.grass, &result.grass_models, targets);
         // Index the REFRs now: dynamic bodies simulate while the cell is staged, and the pose
         // readback keeps their rows where the bodies are by the time it is drawn.
-        for entity in res.reference_entities() {
-            self.entity_cell.insert(entity, grid);
-        }
+        res.index_references(grid, &mut self.entity_cell);
         self.container_cells.register(grid, res.containers.keys());
         let spawn = DeferredSpawn {
             mesh_groups: result.meshes.len(),
@@ -2847,9 +2859,7 @@ impl WorldStreamer {
     /// so it holds no slab ranges or navigation meshes and is not in the tallies.
     fn drop_staged(&mut self, res: &CellResources, targets: &mut StreamTargets) {
         self.demand_stale = true;
-        for entity in res.reference_entities() {
-            self.entity_cell.remove(&entity);
-        }
+        res.forget_references(&mut self.entity_cell);
         self.container_cells.forget(res.containers.keys());
         if res.has_grass {
             with_grass_gpu(targets, |grass, gpu| grass.remove_cell(res.residency, gpu));
@@ -3263,9 +3273,7 @@ impl WorldStreamer {
 
     fn forget_cell_entities(&mut self, res: &CellResources) {
         self.nav.retire(&res.nav_meshes);
-        for entity in res.reference_entities() {
-            self.entity_cell.remove(&entity);
-        }
+        res.forget_references(&mut self.entity_cell);
         self.container_cells.forget(res.containers.keys());
         self.animated_events.extend(
             res.animated_entities
