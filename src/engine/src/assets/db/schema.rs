@@ -126,6 +126,8 @@ const NPC_KEYWORD_COLUMNS: &[&str] = &["keywords"];
 const PLACED_LINKED_REF_COLUMNS: &[&str] = &["ref", "ord", "keyword", "target"];
 /// `placed_primitives`: the XPRM volume of placed references, the columns the trigger volumes read.
 const PLACED_PRIMITIVE_COLUMNS: &[&str] = &["ref", "type", "bounds_x", "bounds_y", "bounds_z"];
+/// `placed_primitives.collision_layer`: the XTRI collision layer of the primitive.
+const PLACED_PRIMITIVE_LAYER_COLUMNS: &[&str] = &["collision_layer"];
 const WEAPON_DEFAULT_MODS_COLUMNS: &[&str] = &["default_mods"];
 const OBJECT_MOD_MODEL_COLUMNS: &[&str] = &["model_path", "attach_point_name", "properties"];
 const LOAD_SCREEN_COLUMNS: &[&str] = &[
@@ -484,6 +486,7 @@ pub enum ColumnGroup {
     NpcKeywords,
     PlacedLinkedRefs,
     PlacedPrimitives,
+    PlacedPrimitiveLayer,
     ScriptAttachment,
     ScriptFragment,
     LinkedRef,
@@ -546,6 +549,7 @@ impl std::fmt::Display for ColumnGroup {
             Self::NpcKeywords => "NPC keywords",
             Self::PlacedLinkedRefs => "placed linked references",
             Self::PlacedPrimitives => "placed primitives",
+            Self::PlacedPrimitiveLayer => "placed primitive layer",
             Self::ScriptAttachment => "script attachment",
             Self::ScriptFragment => "script fragment",
             Self::LinkedRef => "linked reference",
@@ -829,6 +833,8 @@ pub struct DbSchema {
     pub placed_linked_refs_table_present: bool,
     /// `placed_primitives`.
     pub placed_primitives_table_present: bool,
+    /// `placed_primitives.collision_layer`.
+    pub placed_primitive_layer_column_present: bool,
     /// The script attachment, script fragment, linked reference and form keyword tables, all or
     /// none. Without them scripts stay off.
     pub script_tables_present: bool,
@@ -1119,6 +1125,12 @@ impl DbSchema {
                 "placed_primitives",
                 PLACED_PRIMITIVE_COLUMNS,
             )?,
+            placed_primitive_layer_column_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedPrimitiveLayer,
+                "placed_primitives",
+                PLACED_PRIMITIVE_LAYER_COLUMNS,
+            )?,
             script_tables_present: script_tables_present(conn)?,
         })
     }
@@ -1321,6 +1333,10 @@ impl DbSchema {
                 tracing::warn!(
                     "placed_primitives table missing (database predates the placed primitive export); no primitive is a trigger volume. Fix: run the installer with `{PLACED_PRIMITIVES_TABLES_FIX}`"
                 );
+            } else if !self.placed_primitive_layer_column_present {
+                tracing::warn!(
+                    "placed_primitives.collision_layer column missing (database predates the primitive collision layer export); every collision marker box is solid, whatever its layer. Fix: run the installer with `{PLACED_PRIMITIVES_TABLES_FIX}`"
+                );
             }
         });
     }
@@ -1340,6 +1356,14 @@ fn select_list(columns: &[&str], present: bool, prefix: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+pub fn placed_primitive_layer_select_list(schema: DbSchema) -> String {
+    select_list(
+        PLACED_PRIMITIVE_LAYER_COLUMNS,
+        schema.placed_primitive_layer_column_present,
+        "",
+    )
 }
 
 pub fn light_select_list(schema: DbSchema) -> String {
@@ -1737,6 +1761,26 @@ mod tests {
         let schema = DbSchema::detect(&db.conn).unwrap();
 
         assert!(!schema.placed_primitives_table_present);
+    }
+
+    #[test]
+    fn the_installer_schema_has_the_placed_primitive_layer_column() {
+        let db = database_with("");
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(schema.placed_primitive_layer_column_present);
+    }
+
+    #[test]
+    fn a_database_converted_before_the_primitive_layer_reports_the_column_missing_and_still_opens()
+    {
+        let db = database_with("ALTER TABLE placed_primitives DROP COLUMN collision_layer;");
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(schema.placed_primitives_table_present);
+        assert!(!schema.placed_primitive_layer_column_present);
     }
 
     #[test]

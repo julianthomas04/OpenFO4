@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, params_from_iter};
 
 use super::rows::{KEYS_PER_QUERY, narrow, placeholders, real32};
+use super::schema::{DbSchema, placed_primitive_layer_select_list};
 
 /// XPRM type, by the code the installer stores (`placed_primitives.type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,24 +84,13 @@ pub struct PlacedPrimitive {
     pub collision_layer: Option<u8>,
 }
 
-const LAYER_COLUMN: &str = "collision_layer";
-
-/// The expression that reads the layer: its column, or `NULL` where the database lacks it.
-fn layer_expression(conn: &Connection) -> anyhow::Result<&'static str> {
-    let present: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('placed_primitives') WHERE name = ?1)",
-        [LAYER_COLUMN],
-        |row| row.get(0),
-    )?;
-    Ok(if present { LAYER_COLUMN } else { "NULL" })
-}
-
 /// The primitives of `refs`, by reference key; a reference without a row carries none.
 pub(super) fn of_refs(
     conn: &Connection,
+    schema: DbSchema,
     refs: &[&str],
 ) -> anyhow::Result<HashMap<String, PlacedPrimitive>> {
-    let layer = layer_expression(conn)?;
+    let layer = placed_primitive_layer_select_list(schema);
     let mut primitives = HashMap::new();
     for chunk in refs.chunks(KEYS_PER_QUERY) {
         let sql = format!(
@@ -118,7 +108,7 @@ pub(super) fn of_refs(
                 half_extents: bounds.map(|full| real32(full) / STORED_BOUNDS_PER_HALF_EXTENT),
                 collision_layer: row
                     .get::<_, Option<i64>>(5)?
-                    .map(|layer| narrow(layer, LAYER_COLUMN, &name))
+                    .map(|layer| narrow(layer, "collision_layer", &name))
                     .transpose()?,
             };
             primitives.insert(reference, primitive);
@@ -181,7 +171,7 @@ mod tests {
                ('A', 1, 240.0, 161.0, 80.0, 0, 0, 0, 0.0, NULL), ('B', 2, 50.0, 50.0, 50.0, 0, 0, 0, 0.0, NULL);",
         );
 
-        let primitives = of_refs(&db.conn, &["A", "C"]).unwrap();
+        let primitives = of_refs(&db.conn, db.schema, &["A", "C"]).unwrap();
 
         assert_eq!(
             primitives,
@@ -203,7 +193,7 @@ mod tests {
     fn a_primitive_reads_the_collision_layer_it_is_on_and_none_without_one() {
         let db = database_with(LAYERED_ROWS);
 
-        let primitives = of_refs(&db.conn, &["CUT", "SOLID", "BARE"]).unwrap();
+        let primitives = of_refs(&db.conn, db.schema, &["CUT", "SOLID", "BARE"]).unwrap();
 
         let layers = ["CUT", "SOLID", "BARE"].map(|key| primitives[key].collision_layer);
         assert_eq!(layers, [Some(49), Some(1), None]);
@@ -211,12 +201,11 @@ mod tests {
 
     #[test]
     fn a_database_converted_before_the_layer_column_reads_every_primitive_without_a_layer() {
-        let db = database_with(LAYERED_ROWS);
-        db.conn
-            .execute_batch("ALTER TABLE placed_primitives DROP COLUMN collision_layer;")
-            .unwrap();
+        let db = database_with(&format!(
+            "{LAYERED_ROWS} ALTER TABLE placed_primitives DROP COLUMN collision_layer;"
+        ));
 
-        let primitives = of_refs(&db.conn, &["CUT", "SOLID"]).unwrap();
+        let primitives = of_refs(&db.conn, db.schema, &["CUT", "SOLID"]).unwrap();
 
         assert_eq!(primitives.len(), 2);
         assert!(primitives.values().all(|p| p.collision_layer.is_none()));
@@ -228,7 +217,7 @@ mod tests {
             "INSERT INTO placed_primitives VALUES ('A', 1, 2, 2, 2, 0, 0, 0, 0.0, 256);",
         );
 
-        let message = format!("{:#}", of_refs(&db.conn, &["A"]).unwrap_err());
+        let message = format!("{:#}", of_refs(&db.conn, db.schema, &["A"]).unwrap_err());
 
         assert!(
             message.contains("placed primitive of A") && message.contains("256"),
@@ -285,7 +274,7 @@ mod tests {
             "INSERT INTO placed_primitives VALUES ('A', 9, 1, 1, 1, 0, 0, 0, 0, NULL);",
         );
 
-        let message = format!("{:#}", of_refs(&db.conn, &["A"]).unwrap_err());
+        let message = format!("{:#}", of_refs(&db.conn, db.schema, &["A"]).unwrap_err());
 
         assert!(message.contains("placed primitive of A"), "{message}");
     }
@@ -294,7 +283,7 @@ mod tests {
     fn a_database_without_the_table_is_an_error() {
         let db = database_with("DROP TABLE placed_primitives;");
 
-        assert!(of_refs(&db.conn, &["A"]).is_err());
+        assert!(of_refs(&db.conn, db.schema, &["A"]).is_err());
     }
 
     #[test]

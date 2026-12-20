@@ -679,7 +679,7 @@ impl DbClient {
         &self,
         refs: &[&str],
     ) -> anyhow::Result<std::collections::HashMap<String, placed_primitives::PlacedPrimitive>> {
-        placed_primitives::of_refs(&self.conn, refs)
+        placed_primitives::of_refs(&self.conn, self.schema, refs)
     }
 
     /// The model path of every base form of `bases` that has one, by form key.
