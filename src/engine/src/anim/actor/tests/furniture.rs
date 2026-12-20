@@ -104,6 +104,44 @@ fn the_clip_plays_once_and_the_end_is_reported_when_it_has_played_out_and_held()
     );
 }
 
+/// Seconds the furniture's single-play clip still plays; `None` while no such clip is active.
+fn single_play_left(actor: &Actor) -> Option<f32> {
+    actor
+        .animator
+        .active_clip_states()
+        .iter()
+        .find_map(|clip| clip.single_play_left)
+}
+
+#[test]
+fn the_end_is_reported_on_the_very_tick_the_clip_has_played_out() {
+    let mut actor = furniture_actor();
+    actor.idle(0.5, &[]);
+    actor.idle(DT, &[enter()]);
+
+    let mut ticks = 1;
+    while phase(&actor) == FurniturePhase::Playing {
+        assert!(
+            single_play_left(&actor).is_some_and(|left| left > 0.0),
+            "the end was not reported on the tick the clip played out, tick {ticks}: {:?}",
+            single_play_left(&actor)
+        );
+        actor.idle(DT, &[]);
+        ticks += 1;
+        assert!(
+            ticks as f32 * DT <= 2.0 * FURNITURE_SECONDS,
+            "the end never came"
+        );
+    }
+
+    assert_eq!(phase(&actor), FurniturePhase::Ended);
+    assert!(
+        single_play_left(&actor).is_some_and(|left| left <= 0.0),
+        "the end was reported before the clip played out, tick {ticks}: {:?}",
+        single_play_left(&actor)
+    );
+}
+
 #[test]
 fn leaving_shows_the_unarmed_graphs_own_pose_at_once_and_clears_the_phase() {
     let mut actor = furniture_actor();
