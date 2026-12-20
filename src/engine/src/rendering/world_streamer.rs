@@ -133,6 +133,8 @@ mod load_pacing;
 mod moving_cell_harness;
 #[cfg(test)]
 mod moving_collision_real_install_tests;
+#[cfg(test)]
+mod persistent_marker_boxes_real_install_tests;
 mod physics_prebake;
 mod primitive_colliders;
 #[cfg(test)]
