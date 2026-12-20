@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::game_text::non_blank;
 use super::quest_sounds;
 use crate::assets::db::DbClient;
-use crate::audio::HudSoundEvent;
+use crate::audio::{AudioBackend, AudioSystem, HudSoundEvent};
 use crate::sim::{ObjectiveFlags, QuestKey, QuestNotice, SimWorld};
 use crate::utils::warn_once;
 
@@ -167,8 +167,30 @@ impl QuestFeedback {
         release_held(&mut self.held, produced, world_shown)
     }
 
+    /// Shows the lines and plays the sounds of the notices of a frame, both held while the world
+    /// is hidden and released together. Without `audio` the sounds are dropped.
+    pub(super) fn dispatch<B: AudioBackend>(
+        &mut self,
+        notices: &[QuestNotice],
+        source: &dyn QuestTextSource,
+        world_shown: bool,
+        show_line: impl FnMut(Arc<str>),
+        audio: Option<&mut AudioSystem<B>>,
+    ) {
+        let produced = self.produce(notices.to_vec(), source);
+        self.release(produced.lines, world_shown)
+            .into_iter()
+            .for_each(show_line);
+        let released = self.release_sounds(produced.sounds, world_shown);
+        if let Some(audio) = audio {
+            for event in released {
+                audio.play_hud_event(event);
+            }
+        }
+    }
+
     /// The sounds to play this frame, held and released like the lines.
-    pub(super) fn release_sounds(
+    fn release_sounds(
         &mut self,
         produced: Vec<HudSoundEvent>,
         world_shown: bool,
@@ -333,6 +355,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::audio::hud_rig::{peak_over, rig};
 
     const Q: &str = "000801:Test.esm";
 
@@ -697,6 +720,73 @@ mod tests {
             sounds_of(&hidden, vec![started(), log_updated()]),
             [] as [&str; 0]
         );
+    }
+
+    fn shown_objective_notices() -> [QuestNotice; 2] {
+        [started(), objective(1, true, false, false)]
+    }
+
+    #[test]
+    fn a_frame_with_the_world_shown_shows_the_lines_and_plays_the_sounds_of_its_notices() {
+        let mut feedback = QuestFeedback::new(texts());
+        let mut rig = rig(&["UIQuestNew"]);
+        let mut shown = Vec::new();
+
+        feedback.dispatch(
+            &shown_objective_notices(),
+            &visible_fake(),
+            true,
+            |line| shown.push(line),
+            Some(&mut rig.audio),
+        );
+
+        assert_eq!(as_text(&shown), ["Find the key"]);
+        assert!(peak_over(&mut rig) > 0.0);
+    }
+
+    #[test]
+    fn a_frame_with_the_world_hidden_holds_the_lines_and_the_sounds_until_it_is_shown() {
+        let mut feedback = QuestFeedback::new(texts());
+        let mut rig = rig(&["UIQuestNew"]);
+        let mut shown = Vec::new();
+        let source = visible_fake();
+
+        feedback.dispatch(
+            &shown_objective_notices(),
+            &source,
+            false,
+            |line| shown.push(line),
+            Some(&mut rig.audio),
+        );
+        assert_eq!(as_text(&shown), Vec::<String>::new());
+        assert_eq!(peak_over(&mut rig), 0.0);
+
+        feedback.dispatch(
+            &[],
+            &source,
+            true,
+            |line| shown.push(line),
+            Some(&mut rig.audio),
+        );
+
+        assert_eq!(as_text(&shown), ["Find the key"]);
+        assert!(peak_over(&mut rig) > 0.0);
+    }
+
+    #[test]
+    fn a_frame_without_audio_still_shows_its_lines() {
+        let mut feedback = QuestFeedback::new(texts());
+        let mut shown = Vec::new();
+
+        feedback.dispatch::<kira::backend::mock::MockBackend>(
+            &shown_objective_notices(),
+            &visible_fake(),
+            true,
+            |line| shown.push(line),
+            None,
+        );
+
+        assert_eq!(as_text(&shown), ["Find the key"]);
     }
 
     #[test]

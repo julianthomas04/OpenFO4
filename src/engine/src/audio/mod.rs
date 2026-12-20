@@ -42,6 +42,8 @@ mod world_playback;
 #[cfg(test)]
 mod event_tests;
 #[cfg(test)]
+pub(crate) mod hud_rig;
+#[cfg(test)]
 mod hud_tests;
 #[cfg(test)]
 mod open_tests;
