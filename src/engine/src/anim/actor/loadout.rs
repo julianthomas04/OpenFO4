@@ -236,7 +236,7 @@ impl Loadout {
                 .then(|| self.leave_furniture());
         }
         if self.furniture_wanted.is_some() && self.can_enter_furniture() {
-            return Some(self.enter_furniture(out));
+            return self.enter_furniture(out);
         }
         if self.pipboy_wanted && self.pipboy_available {
             return self.raise_pipboy(bindings, out);
@@ -471,8 +471,11 @@ impl Loadout {
             && !(self.pipboy_wanted && self.pipboy_available)
     }
 
-    fn enter_furniture(&mut self, out: &mut Vec<ActorEvent>) -> SlotAction {
-        let keywords = self.furniture_wanted.clone().unwrap_or_default();
+    fn enter_furniture(&mut self, out: &mut Vec<ActorEvent>) -> Option<SlotAction> {
+        let Some(keywords) = self.furniture_wanted.clone() else {
+            tracing::warn!("animation: cannot enter furniture: the pending furniture request is missing");
+            return None;
+        };
         self.begin_overlay(Slot::Furniture, out);
         self.furniture = FurnitureProgress::Starting { elapsed: 0.0 };
         let mut action = swap(
@@ -483,7 +486,7 @@ impl Loadout {
         if let SlotAction::Swap(request) = &mut action {
             request.start_order = StartOrder::BeforeFirstAdvance;
         }
-        action
+        Some(action)
     }
 
     /// The unarmed graph replaces the furniture's at once; a weapon that is wanted meanwhile is
@@ -685,5 +688,13 @@ mod tests {
         loadout.want_furniture(&["second".to_owned()]);
         assert_eq!(loadout.furniture_wanted, Some(vec!["first".to_owned()]));
         assert_eq!(loadout.furniture_phase(), FurniturePhase::Starting);
+    }
+
+    #[test]
+    fn entering_without_a_pending_request_does_not_change_the_slot() {
+        let mut loadout = Loadout::unarmed();
+        assert_eq!(loadout.enter_furniture(&mut Vec::new()), None);
+        assert_eq!(loadout.slot, Slot::Unarmed);
+        assert_eq!(loadout.furniture_phase(), FurniturePhase::Inactive);
     }
 }
