@@ -90,6 +90,14 @@ job fills all four.
 `topic_infos` pairs each `dialog_responseses` row with the topic it sits under. `packages.owner_quest` is the quest a package
 belongs to, NULL when it names none. `globals.constant` is 1 for a global with the constant record flag.
 
+The `SCEN` job writes a scene with its keywords, conditions, actors, phases and actions, each action's type-specific fields in
+`scene_actions` and its lists in the `scene_action_*` tables. `scene_actions` is keyed by an action's place in the record,
+`ord`, because its `INAM` index repeats within some scenes; the `scene_action_*` tables refer to it by `action_ord`. The `SCQS`
+stages of a scene, a phase and a timer action are NULL where the record stores -1. `topic_infos.ord` is an INFO's place under its topic and `topic_infos.flags` its `ENAM` flags.
+`info_responses` holds one row per response, with the INFO's speaker and output model on every row and the response's `WZMD`
+Stop on Scene End mark in `stop_on_scene_end`, and `topic_info_conditions`
+the INFO's conditions.
+
 The story manager's `story_manager_nodes` holds one row per event, branch and quest node, told apart by `kind`; its
 `story_manager_node_quests` and `story_manager_node_conditions` hold a quest node's quests and every node's conditions.
 Both `hours_until_reset` columns hold the float as the file stores it, whereas Mutagen hands out the per-quest value divided by 24.
