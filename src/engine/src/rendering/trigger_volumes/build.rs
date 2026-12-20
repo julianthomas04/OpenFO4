@@ -12,7 +12,7 @@ use super::{TriggerVolume, VolumeSource};
 use crate::assets::db::DbClient;
 use crate::assets::db::collision_layers::PlayerCollisionLayers;
 use crate::assets::db::placed_objects::PlacedObject;
-use crate::assets::db::placed_primitives::{PlacedPrimitive, PrimitiveShape};
+use crate::assets::db::placed_primitives::{PlacedPrimitive, PrimitiveRole, PrimitiveShape};
 use crate::assets::types::glb_key::glb_key;
 use crate::bethesda_space::{UNITS_TO_ENGINE, position_to_engine, rotation_to_engine};
 use crate::papyrus::LOG_TARGET;
@@ -64,7 +64,12 @@ impl TriggerShapes {
                 continue;
             };
             if let Some(primitive) = primitives.get(key) {
-                volumes.extend(primitive_volume(key, primitive, &placement));
+                volumes.extend(primitive_volume(
+                    key,
+                    obj.base_object.as_deref(),
+                    primitive,
+                    &placement,
+                ));
             }
             if let Some(model) = obj.base_object.as_deref().and_then(|base| models.get(base)) {
                 volumes.extend(self.model_volumes(key, &glb_key(model), &placement));
@@ -171,11 +176,13 @@ impl Placement {
     }
 }
 
-/// The primitive's volume, centred on its reference. Only boxes and spheres are volumes; the other
-/// types (planes, lines, ellipsoids) mark no trigger of a scripted reference in the game's data and
-/// give none.
+/// The primitive's volume, centred on its reference. Only a trigger candidate (see
+/// [`PrimitiveRole`]) is a volume: a collision marker's box collides instead, and the types other
+/// than boxes and spheres (planes, lines, ellipsoids) mark no trigger of a scripted reference in
+/// the game's data and give none. The caller passes scripted references only.
 fn primitive_volume(
     key: &str,
+    base: Option<&str>,
     primitive: &PlacedPrimitive,
     placement: &Placement,
 ) -> Option<TriggerVolume> {
@@ -196,15 +203,16 @@ fn primitive_volume(
     let size = UNITS_TO_ENGINE * placement.scale;
     // The half-extents are the stored bounds halved (see `STORED_BOUNDS_PER_HALF_EXTENT`): half the edge of a
     // box, the radius of a sphere (its three stored values are the diameter).
-    let shape = match primitive.shape {
-        PrimitiveShape::Box => {
+    let role = PrimitiveRole::of(base, primitive.shape);
+    let shape = match (role, primitive.shape) {
+        (PrimitiveRole::TriggerCandidate, PrimitiveShape::Box) => {
             let half = Vec3::new(x, z, y) * size;
             SharedShape::cuboid(half.x, half.y, half.z)
         }
-        PrimitiveShape::Sphere => SharedShape::ball(x * size),
-        other => {
-            crate::utils::debug_once(&format!("trigger-primitive:{other:?}"), || {
-                format!("{key} has a {other:?} primitive; it is no trigger volume")
+        (PrimitiveRole::TriggerCandidate, PrimitiveShape::Sphere) => SharedShape::ball(x * size),
+        (role, shape) => {
+            crate::utils::debug_once(&format!("trigger-primitive:{role:?}:{shape:?}"), || {
+                format!("{key} has a {shape:?} primitive of role {role:?}; it is no trigger volume")
             });
             return None;
         }

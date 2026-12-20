@@ -226,10 +226,34 @@ impl TerrainCollision {
     }
 }
 
+/// A static box a placed reference's primitive makes (a collision marker), in engine space with
+/// the reference's scale already applied: it has no mesh, so it is not an [`ObjectColliderGroup`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrimitiveCollider {
+    /// Form key of the reference, the key its colliders are removed and added back by.
+    pub ref_key: String,
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub half_extents: Vec3,
+}
+
+impl PrimitiveCollider {
+    /// Whether every number the collider is built from is finite and the box has volume; parry
+    /// builds a collider with a NaN pose into a NaN broad-phase centre (see [`Placement::is_finite`]).
+    pub fn is_valid(&self) -> bool {
+        self.translation.is_finite()
+            && self.rotation.is_finite()
+            && self.half_extents.is_finite()
+            && self.half_extents.min_element() > 0.0
+    }
+}
+
 #[derive(Default)]
 pub struct CellColliderBatch {
     pub terrain: TerrainCollision,
     pub objects: Vec<ObjectColliderGroup>,
+    /// Static boxes of placed primitives, built next to `objects` and removed with them.
+    pub primitives: Vec<PrimitiveCollider>,
 }
 
 /// Parsed `.col.json`: just the shapes. The Havok `dynamic`/`mass` body metadata
@@ -1162,6 +1186,74 @@ mod tests {
             let converted = convert(shape);
             if let Some(ColShape::Trimesh { vertices, indices }) = converted {
                 proptest::prop_assert!(indices.iter().flatten().all(|&i| (i as usize) < vertices.len()));
+            }
+        }
+    }
+
+    mod primitive_collider_validity {
+        use super::*;
+
+        fn box_at_rest() -> PrimitiveCollider {
+            PrimitiveCollider {
+                ref_key: "0A7001:Fallout4.esm".to_owned(),
+                translation: Vec3::new(1.0, 2.0, 3.0),
+                rotation: Quat::from_rotation_y(0.5),
+                half_extents: Vec3::new(4.0, 2.0, 3.0),
+            }
+        }
+
+        #[test]
+        fn a_finite_box_with_volume_is_valid() {
+            assert!(box_at_rest().is_valid());
+        }
+
+        #[test]
+        fn a_non_finite_translation_is_invalid() {
+            let collider = PrimitiveCollider {
+                translation: Vec3::new(1.0, f32::NAN, 3.0),
+                ..box_at_rest()
+            };
+
+            assert!(!collider.is_valid());
+        }
+
+        #[test]
+        fn a_non_finite_rotation_is_invalid() {
+            let collider = PrimitiveCollider {
+                rotation: Quat::from_xyzw(0.0, f32::NAN, 0.0, 1.0),
+                ..box_at_rest()
+            };
+
+            assert!(!collider.is_valid());
+        }
+
+        #[test]
+        fn a_non_finite_half_extent_is_invalid_whichever_axis_holds_it() {
+            for axis in 0..3 {
+                for bad in [f32::NAN, f32::INFINITY] {
+                    let mut half_extents = Vec3::new(4.0, 2.0, 3.0);
+                    half_extents[axis] = bad;
+                    let collider = PrimitiveCollider {
+                        half_extents,
+                        ..box_at_rest()
+                    };
+
+                    assert!(!collider.is_valid(), "axis {axis}, {bad}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_box_with_no_extent_on_any_axis_is_invalid() {
+            for axis in 0..3 {
+                let mut half_extents = Vec3::new(4.0, 2.0, 3.0);
+                half_extents[axis] = 0.0;
+                let collider = PrimitiveCollider {
+                    half_extents,
+                    ..box_at_rest()
+                };
+
+                assert!(!collider.is_valid(), "axis {axis}");
             }
         }
     }

@@ -35,7 +35,7 @@ const REST_JITTER: f32 = 0.05;
 /// A sim holding the collision of the cell at `at` and its eight neighbours, the cells whose
 /// colliders a capsule at `at` can touch. The cell at `at` must have collision; a neighbour may
 /// have none (no collider in it).
-fn commonwealth_around(at: Vec3) -> SimWorld {
+pub(super) fn commonwealth_around(at: Vec3) -> SimWorld {
     let (cx, cy) = world_to_grid(at);
     let grids: Vec<_> = (-1..=1)
         .flat_map(|dx| (-1..=1).map(move |dy| (cx + dx, cy + dy)))
@@ -68,9 +68,14 @@ fn commonwealth_around(at: Vec3) -> SimWorld {
 
 /// Ticks until the player stands on the ground and moves no further than contact jitter
 /// (`REST_JITTER`) between two steps; panics when that takes more than `MAX_SETTLE_TICKS`.
-fn settle(sim: &mut SimWorld) {
+pub(super) fn settle(sim: &mut SimWorld) {
+    settle_within(sim, MAX_SETTLE_TICKS);
+}
+
+/// [`settle`] with a bound of `max_ticks` fixed steps, for a placement that falls further.
+pub(super) fn settle_within(sim: &mut SimWorld, max_ticks: u32) {
     let mut previous = sim.player_debug().pos;
-    for _ in 0..MAX_SETTLE_TICKS {
+    for _ in 0..max_ticks {
         tick(sim, 1);
         let player = sim.player_debug();
         if player.grounded && player.pos.distance(previous) <= REST_JITTER {
@@ -78,7 +83,7 @@ fn settle(sim: &mut SimWorld) {
         }
         previous = player.pos;
     }
-    panic!("the player did not come to rest on the ground within {MAX_SETTLE_TICKS} steps");
+    panic!("the player did not come to rest on the ground within {max_ticks} steps");
 }
 
 #[test]

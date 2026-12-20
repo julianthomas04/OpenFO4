@@ -257,6 +257,17 @@ mod built {
     }
 
     #[test]
+    fn the_primitive_of_a_collision_marker_is_no_volume_whatever_its_scripts() {
+        let marker = TURNED_BOX.replace("'BASE'", "'000021:Fallout4.esm'");
+        let db = database_with(&marker);
+        let root = tempfile::tempdir().unwrap();
+
+        let volumes = build(&db, root.path(), trigger_layers());
+
+        assert!(volumes.is_empty());
+    }
+
+    #[test]
     fn primitives_give_no_volume_when_their_layer_ignores_the_player() {
         let db = database_with(TURNED_BOX);
         let root = tempfile::tempdir().unwrap();

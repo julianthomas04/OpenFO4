@@ -32,6 +32,37 @@ impl PrimitiveShape {
     }
 }
 
+/// The base static of the editor's collision markers (`CollisionMarker`, STAT `000021`): it has no
+/// model, so its placed references' primitives are the only geometry it has.
+pub const COLLISION_MARKER_BASE: &str = "000021:Fallout4.esm";
+
+/// What the primitive of a placed reference is to the player. One decision for every consumer, so
+/// no primitive is both a collider and a trigger volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimitiveRole {
+    /// A static box the player stands on and walks into.
+    Solid,
+    /// A volume the player may set off: the trigger builder makes it a trigger volume only for a
+    /// scripted reference whose layer the player sets off, which the shape and base do not tell.
+    TriggerCandidate,
+    /// No role: the primitive gives neither a collider nor a trigger volume.
+    Neither,
+}
+
+impl PrimitiveRole {
+    /// The role of a primitive of `shape` on a reference of base `base`. A collision marker's box
+    /// is solid; its other types and every collision marker are never a trigger. Any other base's
+    /// box or sphere is a trigger candidate (the boxes of model-bearing references are occlusion
+    /// data next to a normal model and never solid).
+    pub fn of(base: Option<&str>, shape: PrimitiveShape) -> Self {
+        match (base == Some(COLLISION_MARKER_BASE), shape) {
+            (true, PrimitiveShape::Box) => Self::Solid,
+            (false, PrimitiveShape::Box | PrimitiveShape::Sphere) => Self::TriggerCandidate,
+            _ => Self::Neither,
+        }
+    }
+}
+
 /// How many times the half-extent the stored bounds are. The database stores twice the raw `XPRM`
 /// value on every axis (the doubling is in the plugin reader library), so the stored value is the
 /// full edge length of a box and, as all three axes hold the same value, the diameter of a sphere.
@@ -140,6 +171,49 @@ mod tests {
                     half_extents: [120.0, 80.5, 40.0],
                 }
             )])
+        );
+    }
+
+    #[test]
+    fn a_collision_marker_box_is_solid_and_never_a_trigger() {
+        let marker = Some(COLLISION_MARKER_BASE);
+
+        assert_eq!(
+            PrimitiveRole::of(marker, PrimitiveShape::Box),
+            PrimitiveRole::Solid
+        );
+        for shape in [
+            PrimitiveShape::Sphere,
+            PrimitiveShape::Plane,
+            PrimitiveShape::Line,
+            PrimitiveShape::Ellipsoid,
+            PrimitiveShape::None,
+        ] {
+            assert_eq!(
+                PrimitiveRole::of(marker, shape),
+                PrimitiveRole::Neither,
+                "{shape:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_box_or_sphere_of_any_other_base_is_a_trigger_and_never_solid() {
+        let model_bearing_static = Some("0A1B2C:Fallout4.esm");
+
+        for shape in [PrimitiveShape::Box, PrimitiveShape::Sphere] {
+            assert_eq!(
+                PrimitiveRole::of(model_bearing_static, shape),
+                PrimitiveRole::TriggerCandidate
+            );
+            assert_eq!(
+                PrimitiveRole::of(None, shape),
+                PrimitiveRole::TriggerCandidate
+            );
+        }
+        assert_eq!(
+            PrimitiveRole::of(model_bearing_static, PrimitiveShape::Plane),
+            PrimitiveRole::Neither
         );
     }
 

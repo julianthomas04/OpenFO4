@@ -97,6 +97,7 @@ containers, actors, terminals, flora) are activation targets.
 Trigger volumes come from the reference's `XPRM` primitive (`placed_primitives`)
 and from shapes of its model on a collision layer flagged as trigger volume that
 the player sets off. The cell worker builds them in world space.
+A collision marker's box is solid, not a trigger.
 A database without the `placed_primitives` table logs a warning naming it when the database opens, and no primitive becomes a
 trigger volume; the volumes of model shapes are unaffected.
 

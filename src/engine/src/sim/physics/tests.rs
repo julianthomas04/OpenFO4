@@ -727,6 +727,7 @@ fn a_cell_without_terrain_is_ready_once_installed() {
     let landless = CellColliderBatch {
         terrain: TerrainCollision::Absent,
         objects: Vec::new(),
+        primitives: Vec::new(),
     };
     context.add_cell(GROUND_CELL, &landless, None);
     assert!(context.spawn_ready(GROUND_CELL));
@@ -739,6 +740,7 @@ fn a_cell_whose_terrain_failed_to_build_is_never_ready() {
     let failed = CellColliderBatch {
         terrain: TerrainCollision::Failed,
         objects: Vec::new(),
+        primitives: Vec::new(),
     };
     context.add_cell(GROUND_CELL, &failed, None);
     assert!(!context.spawn_ready(GROUND_CELL));
@@ -2267,6 +2269,7 @@ mod scene_rays {
                     heights: hills(grid),
                 }),
                 objects: Vec::new(),
+                primitives: Vec::new(),
             };
             context.add_cell(grid, &batch, None);
         }
@@ -2419,6 +2422,7 @@ mod scene_rays {
         let batch = CellColliderBatch {
             terrain: TerrainCollision::Present(TerrainColliderSpec { heights }),
             objects: Vec::new(),
+            primitives: Vec::new(),
         };
         let mut context = wake_context();
         context.add_cell(GROUND_CELL, &batch, None);
@@ -2547,6 +2551,7 @@ mod activation_contact_pass {
                     false,
                     None,
                 )],
+                primitives: Vec::new(),
             },
         }
     }
@@ -3488,6 +3493,7 @@ mod script_visibility_attack {
         let shown = CellColliderBatch {
             terrain: TerrainCollision::Absent,
             objects: vec![ragdoll_group()],
+            primitives: Vec::new(),
         };
 
         context.remove_ref_colliders(GROUND_CELL, WIDGET_REF);
@@ -3571,6 +3577,7 @@ mod script_visibility_attack {
         let shown = CellColliderBatch {
             terrain: TerrainCollision::Absent,
             objects: vec![group],
+            primitives: Vec::new(),
         };
         let baked = bake(&shown, &[(WIDGET_PATH, vec![box_shape(1.0)])]);
         let mut bare = bare_cell();
@@ -3685,5 +3692,190 @@ mod script_visibility_attack {
                 );
             }
         }
+    }
+}
+
+mod primitive_colliders {
+    use super::*;
+    use crate::sim::collider_user_data::unpack_grid;
+    use crate::sim::collision::PrimitiveCollider;
+
+    const MARKER_REF: &str = "0A7001:Fallout4.esm";
+    const BOX_CENTRE: Vec3 = Vec3::new(100.0, 5.0, -100.0);
+    const BOX_HALF: Vec3 = Vec3::new(4.0, 2.0, 3.0);
+
+    fn marker_box() -> PrimitiveCollider {
+        PrimitiveCollider {
+            ref_key: MARKER_REF.to_owned(),
+            translation: BOX_CENTRE,
+            rotation: Quat::IDENTITY,
+            half_extents: BOX_HALF,
+        }
+    }
+
+    fn marker_only() -> CellColliderBatch {
+        CellColliderBatch {
+            terrain: TerrainCollision::Absent,
+            primitives: vec![marker_box()],
+            ..CellColliderBatch::default()
+        }
+    }
+
+    fn cell_with_marker() -> PhysicsContext {
+        let batch = marker_only();
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&bake(&batch, &[])));
+        context.set_physics_center(GROUND_CELL, 2);
+        context.step();
+        context
+    }
+
+    fn distance_down_onto_the_box(context: &PhysicsContext) -> Option<f32> {
+        let above = BOX_CENTRE + Vec3::Y * 20.0;
+        context.static_ray_distance(above, -Vec3::Y, 100.0)
+    }
+
+    #[test]
+    fn a_marker_box_is_a_static_collider_a_ray_stops_on() {
+        let context = cell_with_marker();
+
+        let distance = distance_down_onto_the_box(&context).expect("the ray hits the box");
+
+        assert!((distance - (20.0 - BOX_HALF.y)).abs() < 1e-3, "{distance}");
+    }
+
+    #[test]
+    fn a_disabled_marker_loses_its_collider_and_an_enable_adds_it_back() {
+        let mut context = cell_with_marker();
+        let batch = marker_only();
+
+        assert!(context.remove_ref_colliders(GROUND_CELL, MARKER_REF));
+        context.step();
+        let while_disabled = distance_down_onto_the_box(&context);
+        context
+            .add_objects(
+                GROUND_CELL,
+                &batch,
+                Some(&bake(&batch, &[])),
+                &HashSet::new(),
+            )
+            .unwrap();
+        context.step();
+
+        assert_eq!(while_disabled, None);
+        assert!(distance_down_onto_the_box(&context).is_some());
+        assert!(!context.remove_ref_colliders(GROUND_CELL, "0A7002:Fallout4.esm"));
+    }
+
+    #[test]
+    fn a_marker_in_the_skip_set_is_not_built() {
+        let batch = marker_only();
+        let mut context = sleeping_context();
+
+        context.add_cell_skipping(
+            GROUND_CELL,
+            &batch,
+            Some(&bake(&batch, &[])),
+            &HashSet::from([refr_entity_id(MARKER_REF)]),
+        );
+        context.step();
+
+        assert_eq!(distance_down_onto_the_box(&context), None);
+    }
+
+    #[test]
+    fn a_box_with_a_non_finite_pose_is_skipped_without_aborting_the_cell() {
+        let mut batch = marker_only();
+        batch.primitives[0].translation = Vec3::NAN;
+        let mut context = sleeping_context();
+
+        context.add_cell(GROUND_CELL, &batch, Some(&bake(&batch, &[])));
+
+        assert_eq!(context.collider_count(), 0);
+    }
+
+    fn turned_marker() -> CellColliderBatch {
+        let mut batch = marker_only();
+        batch.primitives[0].rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        batch
+    }
+
+    fn ray_down_beside_the_box(context: &PhysicsContext, offset: Vec3) -> Option<f32> {
+        context.static_ray_distance(BOX_CENTRE + offset + Vec3::Y * 20.0, -Vec3::Y, 100.0)
+    }
+
+    #[test]
+    fn a_turned_marker_box_is_solid_where_it_was_turned_to_and_not_where_it_was() {
+        let batch = turned_marker();
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&bake(&batch, &[])));
+        context.set_physics_center(GROUND_CELL, 2);
+        context.step();
+        let along_unturned_x = Vec3::new(BOX_HALF.x - 0.5, 0.0, 0.0);
+        let along_unturned_z = Vec3::new(0.0, 0.0, BOX_HALF.z + 0.5);
+
+        assert_eq!(ray_down_beside_the_box(&context, along_unturned_x), None);
+        assert!(ray_down_beside_the_box(&context, along_unturned_z).is_some());
+    }
+
+    #[test]
+    fn a_marker_box_is_attributed_to_its_cell_and_its_reference() {
+        let batch = marker_only();
+        let mut context = sleeping_context();
+        context.add_cell(NEIGHBOUR_CELL, &batch, Some(&bake(&batch, &[])));
+
+        let (_, collider) = context
+            .world
+            .colliders
+            .iter()
+            .next()
+            .expect("the marker box is the only collider");
+
+        assert_eq!(unpack_grid(collider.user_data), NEIGHBOUR_CELL);
+        assert_eq!(unpack_ref(collider.user_data).0, 0x0A_7001);
+    }
+
+    #[test]
+    fn a_cells_marker_box_leaves_with_its_cell_and_another_cells_box_of_the_same_key_stays() {
+        let mut other = marker_only();
+        other.primitives[0].translation += Vec3::new(50.0, 0.0, 0.0);
+        let batch = marker_only();
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&bake(&batch, &[])));
+        context.add_cell(NEIGHBOUR_CELL, &other, Some(&bake(&other, &[])));
+        context.set_physics_center(GROUND_CELL, 2);
+        let beside_other = Vec3::new(50.0, 0.0, 0.0);
+
+        context.remove_cell(GROUND_CELL);
+        context.step();
+
+        assert_eq!(distance_down_onto_the_box(&context), None);
+        assert!(ray_down_beside_the_box(&context, beside_other).is_some());
+    }
+
+    #[test]
+    fn disabling_a_reference_in_one_cell_leaves_the_box_of_the_same_key_in_another() {
+        let mut other = marker_only();
+        other.primitives[0].translation += Vec3::new(50.0, 0.0, 0.0);
+        let batch = marker_only();
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&bake(&batch, &[])));
+        context.add_cell(NEIGHBOUR_CELL, &other, Some(&bake(&other, &[])));
+        context.set_physics_center(GROUND_CELL, 2);
+
+        assert!(context.remove_ref_colliders(GROUND_CELL, MARKER_REF));
+        context.step();
+
+        assert_eq!(distance_down_onto_the_box(&context), None);
+        assert!(ray_down_beside_the_box(&context, Vec3::new(50.0, 0.0, 0.0)).is_some());
+    }
+
+    #[test]
+    fn unloading_the_cell_removes_the_marker_box() {
+        let mut context = cell_with_marker();
+
+        context.remove_cell(GROUND_CELL);
+
+        assert_eq!(context.collider_count(), 0);
     }
 }
