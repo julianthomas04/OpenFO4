@@ -157,4 +157,41 @@ mod tests {
         assert!(set_door_target(&mut objects, &mut waits, DOOR, false).unwrap());
         assert_eq!(waits.take_completed(), [(queued, false)]);
     }
+
+    #[test]
+    fn changing_target_cancels_started_wait_but_preserves_simultaneously_queued_wait() {
+        let mut objects = objects();
+        let mut waits = AnimationWaits::default();
+        let started = LatentToken(1);
+        let queued = LatentToken(2);
+        let other = LatentToken(3);
+        waits.begin(started, DOOR, "Open", "Done", "Door.OnActivate");
+        waits.started(
+            started,
+            WaitStart::Playing {
+                clip_length: Some(1.0),
+            },
+        );
+        waits.begin(queued, DOOR, "Open", "Done", "Door.OnActivate");
+        waits.begin(other, "switch", "Open", "Done", "Switch.OnActivate");
+        waits.started(
+            other,
+            WaitStart::Playing {
+                clip_length: Some(1.0),
+            },
+        );
+
+        assert!(set_door_target(&mut objects, &mut waits, DOOR, true).unwrap());
+        assert_eq!(waits.take_completed(), [(started, false)]);
+        assert!(waits.is_waiting(queued));
+        assert!(waits.is_waiting(other));
+        waits.started(
+            queued,
+            WaitStart::Playing {
+                clip_length: Some(1.0),
+            },
+        );
+        waits.marker(DOOR, "Done");
+        assert_eq!(waits.take_completed(), [(queued, true)]);
+    }
 }
