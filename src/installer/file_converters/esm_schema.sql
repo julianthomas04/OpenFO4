@@ -1530,8 +1530,10 @@ CREATE TABLE IF NOT EXISTS messages (
     flags TEXT                          -- JSON
 );
 
--- Terminal texts are resolved in the installed language. The record's MNAM flags (the same value on every vanilla
--- terminal) and PNAM/FNAM/WBDT (unknown, constant) are not stored.
+-- Terminal texts are resolved in the installed language. Not stored: the record's MNAM flags (the same value on every vanilla
+-- terminal), PNAM/FNAM/WBDT (unknown, constant), the looping sound (SNAM), keywords (KWDA), properties (PRPS) and
+-- the conditions of the body texts and menu items. A consumer of any of these needs a later installer change.
+-- model_path and the menu item image are stored as authored; marker_model is lower-cased.
 CREATE TABLE IF NOT EXISTS terminals (
     form_key TEXT PRIMARY KEY REFERENCES records(form_key),
     editor_id TEXT,
