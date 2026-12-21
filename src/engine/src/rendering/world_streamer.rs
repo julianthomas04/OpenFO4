@@ -156,7 +156,7 @@ mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
 use placeholders::{Placeholders, ROLL_SEED_VAR, RollState, read_leveled_lists, session_roll_seed};
 use ref_model::{MeshRef, RefModel, Rolls, spawns, walk_refs};
-use reference_lights::RefLights;
+use reference_lights::{LightWrite, RefLights};
 use weapons::{
     BodyKind, WeaponAssemblies, WeaponBase, WeaponRecords, WeaponRefr, WeaponSinks,
     add_weapon_parts, trace_enabled,
@@ -1466,6 +1466,8 @@ pub struct WorldStreamer {
     pending_hides: PendingHides,
     /// References scripts hid or showed whose slab rows `apply_pending_hides` has not written yet.
     slot_writes: Vec<script_visibility::SlotWrite>,
+    /// Lights scripts switched whose slab copy [`WorldStreamer::apply_light_writes`] has not written yet.
+    light_writes: Vec<LightWrite>,
     /// Allocates the reference keys of dropped items.
     runtime_ref_keys: RuntimeRefKeys,
     /// Dropped items whose payload the workers are building, by entity.
@@ -1701,6 +1703,7 @@ impl WorldStreamer {
             pose_run: Vec::new(),
             pending_hides: PendingHides::default(),
             slot_writes: Vec::new(),
+            light_writes: Vec::new(),
             runtime_ref_keys: RuntimeRefKeys::new(),
             pending_drops: HashMap::new(),
             buffered_runtime: VecDeque::new(),
@@ -4474,6 +4477,7 @@ impl WorldStreamer {
         self.container_cells.clear();
         self.pending_hides.clear();
         self.slot_writes.clear();
+        self.light_writes.clear();
         self.buffered_runtime.clear();
         for (_, PendingDrop { spec, .. }) in std::mem::take(&mut self.pending_drops) {
             self.abandon_drop(spec, "the world was torn down");

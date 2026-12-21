@@ -5048,6 +5048,11 @@ impl State {
         let stream = self.with_stream_targets(asset_server, |streamer, targets| {
             streamer.update_gpu_driven(eye, targets)
         })?;
+        if self.streamer.has_pending_light_writes() {
+            self.with_stream_targets(asset_server, |streamer, targets| {
+                streamer.apply_light_writes(targets);
+            });
+        }
         self.update_fire_effects(dt);
 
         let full_ring_complete = stream.full_ring_complete;

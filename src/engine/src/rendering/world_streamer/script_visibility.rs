@@ -1,8 +1,9 @@
 //! Scripts hiding and showing placed references of drawn cells (`Disable`/`Enable`): the rows
 //! collapse to a point and come back as they were, the reference's bodies and colliders leave the
-//! physics world and are built again, an item stops being one and becomes one again. Every
-//! reference of a full-detail cell has its rows indexed (`CellResources::ref_rows`), so any of
-//! them can be hidden; one hidden reference belongs to its cell and is forgotten with it.
+//! physics world and are built again, an item stops being one and becomes one again, and the
+//! lights it placed switch off and on (see [`super::reference_lights`]). Every reference of a
+//! full-detail cell has its rows indexed (`CellResources::ref_rows`), so any of them can be
+//! hidden; one hidden reference belongs to its cell and is forgotten with it.
 
 use std::sync::Arc;
 
@@ -42,6 +43,17 @@ pub(super) struct SlotWrite {
     touched: Option<Aabb>,
 }
 
+/// What one hide or show changed in a cell, with the cell it was changed in.
+struct Switched {
+    rows: RowChange,
+    /// The indices of the lights whose flag changed.
+    lights: Vec<u32>,
+    residency: u64,
+    /// The cell is drawn, so its light slab copy has to follow; a staged cell uploads at
+    /// promotion.
+    drawn: bool,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(crate) enum VisibilityError {
     #[error("{0} is in no drawn cell; it is drawn as scripts left it when its cell loads again")]
@@ -51,8 +63,9 @@ pub(crate) enum VisibilityError {
 impl WorldStreamer {
     /// Hides the placed reference `key` of a drawn or staged full-detail cell, as a script's
     /// `Disable` asks (see [`hide_in_cell`]); the slab copy of its rows follows in
-    /// `apply_pending_hides`. Returns the command that takes its bodies and colliders out of the
-    /// physics world when the cell's colliders are registered; a later registration builds none.
+    /// `apply_pending_hides` and that of its lights in `apply_light_writes`. Returns the command
+    /// that takes its bodies and colliders out of the physics world when the cell's colliders are
+    /// registered; a later registration builds none.
     pub(crate) fn hide_placed_ref(
         &mut self,
         key: &str,
@@ -60,14 +73,10 @@ impl WorldStreamer {
         let entity = refr_entity_id(key);
         let grid = self.drawn_cell_of(key, entity)?;
         let registered = self.collision_registered.contains(&grid);
-        let res = self
-            .full_cell_mut(grid)
-            .ok_or_else(|| VisibilityError::NotDrawn(key.to_owned()))?;
-        let Some(change) = hide_in_cell(res, entity) else {
+        let Some(switched) = self.switch_in_cell(grid, entity, false) else {
             return Ok(None);
         };
-        let residency = res.residency;
-        self.slot_writes.push(change.into_write(grid, residency));
+        self.queue_switched(grid, switched);
         Ok(registered.then(|| SimCommand::RemoveRefColliders {
             grid,
             ref_key: key.to_owned(),
@@ -84,26 +93,24 @@ impl WorldStreamer {
         let entity = refr_entity_id(key);
         let grid = self.drawn_cell_of(key, entity)?;
         let registered = self.collision_registered.contains(&grid);
-        let res = self
-            .full_cell_mut(grid)
-            .ok_or_else(|| VisibilityError::NotDrawn(key.to_owned()))?;
-        let Some(change) = show_in_cell(res, entity) else {
+        let Some(res) = self.full_cell(grid) else {
+            tracing::error!(key, ?grid, "the cell of a reference to show is gone");
             return Ok(None);
         };
         let colliders = res
             .collider_payload
             .as_ref()
+            .filter(|_| registered)
             .and_then(|(batch, baked)| Some((colliders_of(batch, key)?, baked.clone())));
-        let residency = res.residency;
-        self.slot_writes.push(change.into_write(grid, residency));
-        Ok(registered
-            .then_some(colliders)
-            .flatten()
-            .map(|(batch, baked)| SimCommand::AddWorldObjects {
-                grid,
-                batch: Arc::new(batch),
-                baked,
-            }))
+        let Some(switched) = self.switch_in_cell(grid, entity, true) else {
+            return Ok(None);
+        };
+        self.queue_switched(grid, switched);
+        Ok(colliders.map(|(batch, baked)| SimCommand::AddWorldObjects {
+            grid,
+            batch: Arc::new(batch),
+            baked,
+        }))
     }
 
     /// The full-detail cell holding the reference, drawn or staged.
@@ -113,6 +120,44 @@ impl WorldStreamer {
             .copied()
             .filter(|&grid| self.full_cell(grid).is_some())
             .ok_or_else(|| VisibilityError::NotDrawn(key.to_owned()))
+    }
+
+    /// Hides or shows `entity` in the cell's mirror, its rows and its lights; `None` when
+    /// nothing changed (hidden or shown already, or a taken item that stays out).
+    fn switch_in_cell(&mut self, grid: (i32, i32), entity: EntityId, on: bool) -> Option<Switched> {
+        if let Some(res) = self.loaded.get_mut(&grid) {
+            let rows = switch_rows(res, entity, on)?;
+            let lights = res.ref_lights.switch(&mut res.lights, entity, on);
+            return Some(Switched {
+                rows,
+                lights,
+                residency: res.residency,
+                drawn: true,
+            });
+        }
+        let staged = self.staging.get_mut(Ring::Full, grid)?;
+        let rows = switch_rows(&mut staged.res, entity, on)?;
+        let lights = staged
+            .res
+            .ref_lights
+            .switch(&mut staged.spawn.lights, entity, on);
+        Some(Switched {
+            rows,
+            lights,
+            residency: staged.res.residency,
+            drawn: false,
+        })
+    }
+
+    fn queue_switched(&mut self, grid: (i32, i32), switched: Switched) {
+        let Switched {
+            rows,
+            lights,
+            residency,
+            drawn,
+        } = switched;
+        self.slot_writes.push(rows.into_write(grid, residency));
+        self.queue_light_writes(grid, residency, drawn, lights);
     }
 
     /// Writes the rows hidden or shown since the last call into the slabs of their cells. A cell
@@ -168,6 +213,14 @@ impl RowChange {
             slots: self.slots,
             touched: self.touched,
         }
+    }
+}
+
+fn switch_rows(res: &mut CellResources, entity: EntityId, on: bool) -> Option<RowChange> {
+    if on {
+        show_in_cell(res, entity)
+    } else {
+        hide_in_cell(res, entity)
     }
 }
 
