@@ -4789,6 +4789,43 @@ mod quest_events {
         );
     }
 
+    #[test]
+    fn an_event_a_resumed_script_raises_is_handled_in_the_frame_it_resumed() {
+        let stops_after_waiting = script("StopsAfterWaiting")
+            .parent("Quest")
+            .function(
+                func("OnQuestInit")
+                    .global_call(
+                        "Utility",
+                        "Wait",
+                        "::nonevar",
+                        vec![crate::papyrus::test_pex::float(1.0)],
+                    )
+                    .method("Stop", id("self"), "::nonevar", Vec::new()),
+            )
+            .function(handler("OnQuestShutdown", "shutdown"));
+        let link = ScriptLink::new(
+            base_types().add(stops_after_waiting).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![attachment(
+            "quest",
+            None,
+            "StopsAfterWaiting",
+        )]));
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![quest(QUEST)]);
+        run(&mut linked);
+        start_quest(&mut linked);
+        assert_eq!(run(&mut linked), []);
+
+        let actions = linked.tick_with_budget(2.0, &mut InstructionBudget::new(100_000));
+
+        assert_eq!(actions, [message("shutdown")]);
+    }
+
     mod attack {
         //! Defects in how the quest system's events reach the scripts.
 
