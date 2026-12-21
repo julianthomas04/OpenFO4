@@ -5,18 +5,22 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use bytemuck::Zeroable;
+use glam::{Quat, Vec3};
 
 use super::physics_prebake::headless_workers;
 use super::physics_prebake::test_install::{PLAYER_LAYERS, TestInstall};
 use super::{
-    CellLoadResult, CellRequest, CellResources, WorkerResponse, WorldStreamer, process_request,
+    CellLoadResult, CellObjectGroup, CellRequest, CellResources, PlacedItem, WorkerResponse,
+    WorldStreamer, process_request,
 };
 use crate::assets::db::DbClient;
 use crate::assets::world_settings::test_support::grid_of_side;
 use crate::audio::test_support::SharedBuffer;
 use crate::bethesda_space::position_to_engine;
+use crate::rendering::gpu_driven::GpuInstance;
 use crate::rendering::placed_light::GpuPlacedLight;
 use crate::rendering::texture_streaming::policy::ResidencyPolicy;
+use crate::sim::collision::{CellColliderBatch, PrimitiveCollider};
 use crate::sim::{EntityId, refr_entity_id};
 
 const WORLDSPACE: &str = "000001:T.esm";
@@ -24,6 +28,8 @@ const GRID: (i32, i32) = (0, 0);
 const RESIDENCY: u64 = 7;
 
 const LAMP: &str = "000700:T.esm";
+const MARKER: &str = "000702:T.esm";
+const NEIGHBOUR: &str = "000703:T.esm";
 /// A streamer over an empty install, holding the cells a test hands it.
 struct Fixture {
     streamer: WorldStreamer,
@@ -90,6 +96,98 @@ fn a_retired_cell_forgets_the_references_it_held_only_as_lights() {
     fixture.streamer.defer_retire(res);
 
     assert!(!fixture.streamer.entity_cell.contains_key(&entity));
+}
+
+fn marker_box(key: &str) -> PrimitiveCollider {
+    PrimitiveCollider {
+        ref_key: key.to_owned(),
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        half_extents: Vec3::ONE,
+    }
+}
+
+fn with_marker_box(res: &mut CellResources, key: &str) {
+    res.collider_payload = Some((
+        Arc::new(CellColliderBatch {
+            primitives: vec![marker_box(key)],
+            ..CellColliderBatch::default()
+        }),
+        None,
+    ));
+}
+
+fn with_a_row(res: &mut CellResources, key: &str) {
+    res.object_groups.push(CellObjectGroup {
+        mega_key: "rock".into(),
+        instances: vec![GpuInstance::zeroed()],
+    });
+    res.ref_rows.insert(refr_entity_id(key), vec![(0, 0)]);
+}
+
+fn taken(res: &mut CellResources, key: &str) {
+    let entity = refr_entity_id(key);
+    res.items.insert(
+        entity,
+        PlacedItem {
+            entity,
+            base: "BASE".into(),
+            count: 1,
+            owner: None,
+            position: Vec3::ZERO,
+        },
+    );
+    super::world_edits::take_item(&mut res.items, &mut res.edits, entity).unwrap();
+}
+
+#[test]
+fn a_taken_item_keeps_its_lookup_for_its_marker_primitive() {
+    let mut fixture = Fixture::new();
+    let (mut res, lights) = fixture.cell(&[], 0);
+    with_marker_box(&mut res, MARKER);
+    res.index_references(GRID, &mut fixture.streamer.entity_cell);
+    taken(&mut res, MARKER);
+    fixture.load((res, lights));
+    let entity = refr_entity_id(MARKER);
+
+    fixture.streamer.forget_taken_lookup(GRID, entity);
+
+    assert_eq!(fixture.streamer.entity_cell.get(&entity), Some(&GRID));
+}
+
+#[test]
+fn a_taken_item_with_neither_light_nor_primitive_loses_its_lookup() {
+    let mut fixture = Fixture::new();
+    let (mut res, lights) = fixture.cell(&[(LAMP, &[0])], 1);
+    with_a_row(&mut res, NEIGHBOUR);
+    res.index_references(GRID, &mut fixture.streamer.entity_cell);
+    taken(&mut res, NEIGHBOUR);
+    fixture.load((res, lights));
+    let neighbour = refr_entity_id(NEIGHBOUR);
+
+    fixture.streamer.forget_taken_lookup(GRID, neighbour);
+
+    assert!(!fixture.streamer.entity_cell.contains_key(&neighbour));
+    assert!(
+        fixture
+            .streamer
+            .entity_cell
+            .contains_key(&refr_entity_id(LAMP))
+    );
+}
+
+#[test]
+fn a_taken_lookup_of_another_grid_is_left_alone() {
+    let mut fixture = Fixture::new();
+    let (mut res, lights) = fixture.cell(&[], 0);
+    with_a_row(&mut res, NEIGHBOUR);
+    res.index_references(GRID, &mut fixture.streamer.entity_cell);
+    fixture.load((res, lights));
+    let neighbour = refr_entity_id(NEIGHBOUR);
+
+    fixture.streamer.forget_taken_lookup((9, 9), neighbour);
+
+    assert_eq!(fixture.streamer.entity_cell.get(&neighbour), Some(&GRID));
 }
 
 #[test]

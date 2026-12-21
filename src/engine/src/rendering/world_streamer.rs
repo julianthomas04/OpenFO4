@@ -1096,6 +1096,15 @@ struct CellResources {
 }
 
 impl CellResources {
+    fn retains_reference_after_take(&self, entity: EntityId) -> bool {
+        self.ref_lights.by_ref.contains_key(&entity)
+            || self
+                .collider_payload
+                .iter()
+                .flat_map(|(batch, _)| &batch.primitives)
+                .any(|primitive| refr_entity_id(&primitive.ref_key) == entity)
+    }
+
     /// The placed references the cell holds: those with instance rows and those that are only a
     /// primitive collider, which scripts hide and show all the same.
     fn reference_entities(&self) -> impl Iterator<Item = EntityId> + '_ {
