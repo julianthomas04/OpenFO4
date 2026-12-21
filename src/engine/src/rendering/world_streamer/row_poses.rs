@@ -13,7 +13,7 @@ use super::{
 };
 use crate::rendering::gpu_driven::GpuInstance;
 use crate::rendering::row_pose::{PoseSource, RowPose};
-use crate::sim::DynamicPose;
+use crate::sim::{DynamicPose, EntityId};
 
 /// The row's world matrix under `pose`, or `None` when the pose cannot place
 /// the row (a joint outside the pose, or a row without a joint under a
@@ -150,9 +150,7 @@ impl WorldStreamer {
                 );
                 continue;
             };
-            if self.entity_cell.get(&hide.entity) == Some(&hide.grid) {
-                self.entity_cell.remove(&hide.entity);
-            }
+            self.forget_taken_lookup(hide.grid, hide.entity);
             if let Some((slab_offset, _)) = slab {
                 self.flush_pose_writes(slab_offset, targets);
             }
@@ -160,6 +158,18 @@ impl WorldStreamer {
         hides.clear();
         self.pending_hides = hides;
         self.apply_slot_writes(targets);
+    }
+
+    /// A taken item no longer draws, but a light or a marker primitive it still holds is reached
+    /// by a later `Disable`, so only a reference with neither loses its cell lookup.
+    pub(super) fn forget_taken_lookup(&mut self, grid: (i32, i32), entity: EntityId) {
+        if self.entity_cell.get(&entity) == Some(&grid)
+            && !self
+                .full_cell(grid)
+                .is_some_and(|res| res.retains_reference_after_take(entity))
+        {
+            self.entity_cell.remove(&entity);
+        }
     }
 
     /// Coalesce the queued row writes into contiguous runs, one slab write each.

@@ -67,9 +67,11 @@ use quest_scripts::QuestAttachPass;
 pub(crate) use quest_scripts::QuestScripts;
 use quests::{QuestSeam, resolve_properties};
 
-/// The engine's quest wiring and the installed quest world, for the machine's real-install runs.
+/// The engine's quest wiring, the installed quest world and the enable state scripts keep, for
+/// tests outside the machine.
 #[cfg(test)]
 pub(crate) mod test_access {
+    pub(crate) use super::host::ScriptWorld;
     pub(crate) use super::quests::{QuestSeam, resolve_properties};
     pub(crate) use super::tests::installed_new_game_world;
 }

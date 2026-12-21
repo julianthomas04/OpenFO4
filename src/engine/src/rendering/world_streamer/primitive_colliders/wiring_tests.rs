@@ -207,7 +207,7 @@ fn a_retired_cell_leaves_no_trace_of_the_references_it_held_only_as_primitives()
     )
     .unwrap();
     let marker = refr_entity_id(EXTERIOR_MARKER);
-    let cell = CellResources {
+    let mut cell = CellResources {
         collider_payload: Some((
             Arc::new(CellColliderBatch {
                 primitives: vec![PrimitiveCollider {

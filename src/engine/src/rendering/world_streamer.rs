@@ -145,6 +145,9 @@ pub(crate) use physics_prebake::{PrebakeProgress, prebake_install};
 use primitive_colliders::{MarkerColliders, read_marker_primitives};
 mod placeholders;
 mod ref_model;
+mod reference_lights;
+#[cfg(test)]
+mod reference_lights_tests;
 mod row_poses;
 mod script_placement_pose;
 mod script_visibility;
@@ -153,6 +156,7 @@ mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
 use placeholders::{Placeholders, ROLL_SEED_VAR, RollState, read_leveled_lists, session_roll_seed};
 use ref_model::{MeshRef, RefModel, Rolls, spawns, walk_refs};
+use reference_lights::{LightWrite, RefLights};
 use weapons::{
     BodyKind, WeaponAssemblies, WeaponBase, WeaponRecords, WeaponRefr, WeaponSinks,
     add_weapon_parts, trace_enabled,
@@ -723,6 +727,8 @@ struct CellLoadResult {
     grass_models: GrassModels,
     /// Placed lights of the cell, empty for LOD cells.
     lights: Vec<GpuPlacedLight>,
+    /// The indices into lights of the lights each reference placed.
+    ref_lights: RefLights,
     /// The shadow-type lights among `lights`.
     shadow_lamps: Vec<ShadowLampSource>,
     /// The lights among `lights` whose record names a light model.
@@ -775,6 +781,7 @@ impl CellLoadResult {
             grass: Vec::new(),
             grass_models: GrassModels::new(),
             lights: Vec::new(),
+            ref_lights: RefLights::default(),
             shadow_lamps: Vec::new(),
             light_models: Vec::new(),
             addon_lights: 0,
@@ -999,6 +1006,11 @@ struct CellResources {
     /// CPU mirror of the cell's placed lights, kept so a light-slab repack can
     /// rebuild the slab. Empty for LOD cells.
     lights: Vec<GpuPlacedLight>,
+    /// The indices into lights of the lights each reference placed.
+    ref_lights: RefLights,
+    /// The grid this cell registered its references under in `WorldStreamer::entity_cell`, so
+    /// retiring it never forgets a reference another grid owns.
+    reference_grid: Option<(i32, i32)>,
     /// This cell's (offset, count) slab range in the placed-light buffer. None
     /// for cells without lights or whose allocation failed (the scheduled
     /// light repack assigns those a range).
@@ -1084,6 +1096,15 @@ struct CellResources {
 }
 
 impl CellResources {
+    fn retains_reference_after_take(&self, entity: EntityId) -> bool {
+        self.ref_lights.by_ref.contains_key(&entity)
+            || self
+                .collider_payload
+                .iter()
+                .flat_map(|(batch, _)| &batch.primitives)
+                .any(|primitive| refr_entity_id(&primitive.ref_key) == entity)
+    }
+
     /// The placed references the cell holds: those with instance rows and those that are only a
     /// primitive collider, which scripts hide and show all the same.
     fn reference_entities(&self) -> impl Iterator<Item = EntityId> + '_ {
@@ -1092,20 +1113,56 @@ impl CellResources {
             .iter()
             .flat_map(|(batch, _)| &batch.primitives)
             .map(|primitive| refr_entity_id(&primitive.ref_key));
-        self.ref_rows.keys().copied().chain(primitives)
+        self.ref_rows
+            .keys()
+            .copied()
+            .chain(primitives)
+            .chain(self.ref_lights.by_ref.keys().copied())
     }
 
     /// Records grid as the cell of every placed reference the cell holds.
-    fn index_references(&self, grid: (i32, i32), entity_cell: &mut HashMap<EntityId, (i32, i32)>) {
+    fn index_references(
+        &mut self,
+        grid: (i32, i32),
+        entity_cell: &mut HashMap<EntityId, (i32, i32)>,
+    ) {
+        self.reference_grid = Some(grid);
+        let mut conflicts = Vec::new();
         for entity in self.reference_entities() {
-            entity_cell.insert(entity, grid);
+            match entity_cell.entry(entity) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(grid);
+                }
+                std::collections::hash_map::Entry::Occupied(entry) if *entry.get() != grid => {
+                    conflicts.push((entity, *entry.get()));
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {}
+            }
+        }
+        if let Some(&(first, owner)) = conflicts.first() {
+            let key = self
+                .scripts
+                .iter()
+                .flat_map(|scripts| &scripts.placements)
+                .map(|placement| placement.key.as_str())
+                .find(|key| refr_entity_id(key) == first);
+            tracing::warn!(
+                ?grid,
+                ?owner,
+                count = conflicts.len(),
+                first = key.unwrap_or("a reference without script data"),
+                first_entity = ?first,
+                "references belong to more than one full cell; the first owner keeps them"
+            );
         }
     }
 
     /// Forgets the cell of every placed reference the cell holds.
     fn forget_references(&self, entity_cell: &mut HashMap<EntityId, (i32, i32)>) {
         for entity in self.reference_entities() {
-            entity_cell.remove(&entity);
+            if entity_cell.get(&entity).copied() == self.reference_grid {
+                entity_cell.remove(&entity);
+            }
         }
     }
 }
@@ -1409,6 +1466,8 @@ pub struct WorldStreamer {
     pending_hides: PendingHides,
     /// References scripts hid or showed whose slab rows `apply_pending_hides` has not written yet.
     slot_writes: Vec<script_visibility::SlotWrite>,
+    /// Lights scripts switched whose slab copy [`WorldStreamer::apply_light_writes`] has not written yet.
+    light_writes: Vec<LightWrite>,
     /// Allocates the reference keys of dropped items.
     runtime_ref_keys: RuntimeRefKeys,
     /// Dropped items whose payload the workers are building, by entity.
@@ -1644,6 +1703,7 @@ impl WorldStreamer {
             pose_run: Vec::new(),
             pending_hides: PendingHides::default(),
             slot_writes: Vec::new(),
+            light_writes: Vec::new(),
             runtime_ref_keys: RuntimeRefKeys::new(),
             pending_drops: HashMap::new(),
             buffered_runtime: VecDeque::new(),
@@ -2563,6 +2623,31 @@ impl WorldStreamer {
         }
     }
 
+    /// The resources of a full-detail cell that come from the worker's result as they are,
+    /// taken out of it; the GPU parts are built on top.
+    fn cell_resources_from(&mut self, result: &mut CellLoadResult) -> CellResources {
+        CellResources {
+            residency: self.new_residency(),
+            ref_lights: std::mem::take(&mut result.ref_lights),
+            collider_payload: result
+                .colliders
+                .take()
+                .map(|batch| (batch, result.baked_colliders.take())),
+            items: result
+                .items
+                .drain(..)
+                .map(|item| (item.entity, item))
+                .collect(),
+            scripts: result.scripts.take(),
+            containers: result
+                .containers
+                .drain(..)
+                .map(|container| (container.entity, container))
+                .collect(),
+            ..CellResources::default()
+        }
+    }
+
     /// Stage a full-detail cell result: build its geometry, take its textures and keep it hidden
     /// until `promote_ready_cells` finds them ready. Gated: drops responses whose request marker
     /// was pruned, that left the ring, or that are already resident or staged (double-response
@@ -2581,25 +2666,7 @@ impl WorldStreamer {
 
         // Held, not registered: sync_collision_ring registers it once the
         // collision ring covers this grid (often this same frame).
-        let mut res = CellResources {
-            residency: self.new_residency(),
-            collider_payload: result
-                .colliders
-                .take()
-                .map(|batch| (batch, result.baked_colliders.take())),
-            items: result
-                .items
-                .drain(..)
-                .map(|item| (item.entity, item))
-                .collect(),
-            scripts: result.scripts.take(),
-            containers: result
-                .containers
-                .drain(..)
-                .map(|container| (container.entity, container))
-                .collect(),
-            ..CellResources::default()
-        };
+        let mut res = self.cell_resources_from(result);
 
         if let Some(cpu) = result.terrain.take() {
             self.build_terrain_instance(&cpu, false, &result.textures, &mut res, targets);
@@ -4410,6 +4477,7 @@ impl WorldStreamer {
         self.container_cells.clear();
         self.pending_hides.clear();
         self.slot_writes.clear();
+        self.light_writes.clear();
         self.buffered_runtime.clear();
         for (_, PendingDrop { spec, .. }) in std::mem::take(&mut self.pending_drops) {
             self.abandon_drop(spec, "the world was torn down");
@@ -6539,13 +6607,21 @@ fn assemble_cell_payload<'a>(
             && let Some(light) = shared.light_lookup.get(base_key)
         {
             let light_index = result.lights.len() as u32;
-            if place_light(
+            let placed = place_light(
                 light.place(obj),
                 base_key,
                 &mut result.lights,
                 &mut result.shadow_lamps,
-            ) && let Some(model) = shared.light_models.get(base_key)
-            {
+            );
+            if placed && let Some(key) = obj.form_key.as_deref() {
+                result
+                    .ref_lights
+                    .by_ref
+                    .entry(refr_entity_id(key))
+                    .or_default()
+                    .push(light_index);
+            }
+            if placed && let Some(model) = shared.light_models.get(base_key) {
                 result.light_models.push(LightModelRef {
                     light_index,
                     model: Arc::clone(model),
