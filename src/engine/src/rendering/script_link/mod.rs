@@ -805,7 +805,7 @@ impl ScriptLink {
         let mut step = dt;
         let mut minimum = MIN_TRANSLATED_PER_FRAME;
         loop {
-            let drained = self.queue_quest_events(budget, sim, minimum);
+            let translated = self.queue_quest_events(budget, sim, minimum);
             minimum = 0;
             let fed = self.feed(vm, budget, Lane::Foreground, sim);
             effects.extend(vm.run_with_host(step, budget, &self.world, &mut QuestSeam::new(sim)));
@@ -815,7 +815,7 @@ impl ScriptLink {
                 reset.waited += step;
             }
             step = 0.0;
-            if !(drained || fed || self.quest_events.has_new(sim)) {
+            if !(translated || fed || sim.has_queued_quest_script_events()) {
                 break;
             }
         }

@@ -3864,6 +3864,39 @@ mod quest_seam {
         sim.install_quests(Arc::new(catalog), RefTypes::default());
     }
 
+    #[test]
+    fn a_fresh_link_ticks_a_world_whose_quest_events_were_already_drained() {
+        use crate::sim::quests::ScriptContext;
+
+        struct TickLimit(u32);
+
+        impl Budget for TickLimit {
+            fn take(&mut self) -> bool {
+                self.take_step()
+            }
+
+            fn take_step(&mut self) -> bool {
+                self.0 = self
+                    .0
+                    .checked_sub(1)
+                    .expect("tick spun on an empty quest event queue");
+                true
+            }
+        }
+
+        let mut sim = flat_world();
+        install(&mut sim, vec![quest(QUEST)]);
+        sim.set_quest_script_events(true);
+        sim.quest_start(&QuestKey::new(QUEST), &ScriptContext::without_scripts())
+            .unwrap();
+        assert_ne!(sim.drain_quest_events(), []);
+
+        let mut link = link_with(base_types());
+        link.sim = sim;
+
+        assert_eq!(link.tick_with_budget(0.016, &mut TickLimit(32)), []);
+    }
+
     fn object_property(name: &str, form: &str) -> PropertyInput {
         PropertyInput {
             name: name.to_owned(),
@@ -4754,6 +4787,43 @@ mod quest_events {
             actions[..3],
             [message("shutdown"), message("attached"), message("reset")]
         );
+    }
+
+    #[test]
+    fn an_event_a_resumed_script_raises_is_handled_in_the_frame_it_resumed() {
+        let stops_after_waiting = script("StopsAfterWaiting")
+            .parent("Quest")
+            .function(
+                func("OnQuestInit")
+                    .global_call(
+                        "Utility",
+                        "Wait",
+                        "::nonevar",
+                        vec![crate::papyrus::test_pex::float(1.0)],
+                    )
+                    .method("Stop", id("self"), "::nonevar", Vec::new()),
+            )
+            .function(handler("OnQuestShutdown", "shutdown"));
+        let link = ScriptLink::new(
+            base_types().add(stops_after_waiting).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![attachment(
+            "quest",
+            None,
+            "StopsAfterWaiting",
+        )]));
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![quest(QUEST)]);
+        run(&mut linked);
+        start_quest(&mut linked);
+        assert_eq!(run(&mut linked), []);
+
+        let actions = linked.tick_with_budget(2.0, &mut InstructionBudget::new(100_000));
+
+        assert_eq!(actions, [message("shutdown")]);
     }
 
     mod attack {
