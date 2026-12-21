@@ -164,8 +164,14 @@ impl SimWorld {
     }
 
     /// The sequence number the next recorded event will get.
+    #[cfg(test)]
     pub fn next_quest_event_seq(&self) -> u64 {
         self.quests.sink().next_seq()
+    }
+
+    /// Whether there are recorded script events waiting to be drained.
+    pub(crate) fn has_queued_quest_script_events(&self) -> bool {
+        self.quests.sink().has_script_events()
     }
 
     /// Every recorded script event since the last drain, oldest first.

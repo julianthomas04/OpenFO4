@@ -101,8 +101,6 @@ pub(super) struct QuestEvents {
     /// The aliases that lost a target and were not filled again since: the ones a stop of their
     /// quest shuts down.
     emptied: Vec<AliasKey>,
-    /// The sequence number after the last event drained.
-    next_seq: u64,
     /// The drained events not translated yet, oldest first: a frame translates as many as its
     /// budget lets it.
     pending: VecDeque<QuestEventRecord>,
@@ -122,11 +120,6 @@ impl QuestEvents {
             fragments,
             ..Self::default()
         }
-    }
-
-    /// Whether the quest system recorded events that were not translated yet.
-    pub(super) fn has_new(&self, sim: &SimWorld) -> bool {
-        sim.next_quest_event_seq() > self.next_seq
     }
 
     /// The aliases holding the reference, as of the events translated so far.
@@ -184,9 +177,6 @@ impl QuestEvents {
     /// its records over misordered.
     fn receive(&mut self, mut records: Vec<QuestEventRecord>) {
         records.sort_by_key(|record| record.seq);
-        if let Some(newest) = records.last() {
-            self.next_seq = self.next_seq.max(newest.seq + 1);
-        }
         self.pending.extend(records);
     }
 
@@ -430,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn a_misordered_batch_is_translated_in_order_and_the_next_sequence_follows_the_newest() {
+    fn a_misordered_batch_is_translated_in_order() {
         let mut sim = crate::sim::test_world::flat_world();
         let mut events = QuestEvents::default();
         events.receive(vec![stopped(5, "C"), stopped(3, "A"), stopped(4, "B")]);
@@ -438,7 +428,6 @@ mod tests {
         let work = events.drain(&mut sim, &mut InstructionBudget::new(1), 0);
 
         assert_eq!(shut_quests(&work), ["A", "B", "C"]);
-        assert_eq!(events.next_seq, 6);
     }
 
     #[test]
@@ -458,7 +447,6 @@ mod tests {
         assert_eq!(shut_quests(&third), Vec::<&str>::new());
         assert_eq!(shut_quests(&rest), ["E", "F"]);
         assert!(events.pending.is_empty());
-        assert_eq!(events.next_seq, 7);
     }
 
     #[test]
@@ -473,12 +461,14 @@ mod tests {
     }
 
     #[test]
-    fn a_later_batch_of_older_events_does_not_move_the_next_sequence_back() {
+    fn a_later_batch_of_older_events_stays_behind_pending_events() {
+        let mut sim = crate::sim::test_world::flat_world();
         let mut events = QuestEvents::default();
         events.receive(vec![stopped(5, "A")]);
-
         events.receive(vec![stopped(2, "B")]);
 
-        assert_eq!(events.next_seq, 6);
+        let work = events.drain(&mut sim, &mut InstructionBudget::new(1), 0);
+
+        assert_eq!(shut_quests(&work), ["A", "B"]);
     }
 }

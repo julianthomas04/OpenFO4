@@ -3864,6 +3864,39 @@ mod quest_seam {
         sim.install_quests(Arc::new(catalog), RefTypes::default());
     }
 
+    #[test]
+    fn a_fresh_link_ticks_a_world_whose_quest_events_were_already_drained() {
+        use crate::sim::quests::ScriptContext;
+
+        struct TickLimit(u32);
+
+        impl Budget for TickLimit {
+            fn take(&mut self) -> bool {
+                self.take_step()
+            }
+
+            fn take_step(&mut self) -> bool {
+                self.0 = self
+                    .0
+                    .checked_sub(1)
+                    .expect("tick spun on an empty quest event queue");
+                true
+            }
+        }
+
+        let mut sim = flat_world();
+        install(&mut sim, vec![quest(QUEST)]);
+        sim.set_quest_script_events(true);
+        sim.quest_start(&QuestKey::new(QUEST), &ScriptContext::without_scripts())
+            .unwrap();
+        assert_ne!(sim.drain_quest_events(), []);
+
+        let mut link = link_with(base_types());
+        link.sim = sim;
+
+        assert_eq!(link.tick_with_budget(0.016, &mut TickLimit(32)), []);
+    }
+
     fn object_property(name: &str, form: &str) -> PropertyInput {
         PropertyInput {
             name: name.to_owned(),

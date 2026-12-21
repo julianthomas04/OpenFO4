@@ -225,8 +225,13 @@ impl EventSink {
         self.recording = enabled;
     }
 
+    #[cfg(test)]
     pub(crate) fn next_seq(&self) -> u64 {
         self.next_seq
+    }
+
+    pub(crate) fn has_script_events(&self) -> bool {
+        !self.script_events.is_empty()
     }
 
     pub(crate) fn drain_script_events(&mut self) -> Vec<QuestEventRecord> {
