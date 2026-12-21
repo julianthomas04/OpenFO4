@@ -84,6 +84,25 @@ namespace InstallerTests
         }
 
         [Fact]
+        public async Task Initialize_DatabaseWithTheOldTerminalsTable_GainsTheTextAndModelColumnsAndTheNewTables()
+        {
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
+            {
+                legacy.Open();
+                legacy.Execute("CREATE TABLE terminals (form_key TEXT PRIMARY KEY, editor_id TEXT, name TEXT, description TEXT, flags TEXT)");
+                legacy.Execute("INSERT INTO terminals (form_key, editor_id, name) VALUES ('000001:A.esm', 'OldTerminal', 'Old Name')");
+            }
+            using var manager = new DatabaseManager(DatabasePath);
+
+            await manager.InitializeAsync(bulkLoad: false);
+
+            Assert.All(new[] { "header_text", "welcome_text", "model_path", "marker_model" }, column => Assert.Contains(column, Columns(manager.Connection, "terminals")));
+            Assert.All(new[] { "terminal_markers", "terminal_menu_items", "terminal_body_texts", "terminal_holotapes" },
+                table => Assert.NotEmpty(Columns(manager.Connection, table)));
+            Assert.Equal(("OldTerminal", "Old Name"), manager.Connection.QuerySingle<(string, string)>("SELECT editor_id, name FROM terminals"));
+        }
+
+        [Fact]
         public async Task Initialize_DatabaseWithoutTheWeaponAssemblyColumns_GainsThemWithoutLosingRows()
         {
             using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
