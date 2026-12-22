@@ -39,14 +39,15 @@ namespace AssetConverter
             var rows = (record.MarkerParameters ?? []).Select((parameters, ord) =>
             {
                 var marker = FurnitureMarker.Of(parameters);
+                string subject = $"TERM {formKey} ({record.EditorID}) marker {ord}";
                 return new
                 {
                     Terminal = formKey,
                     Ord = ord,
-                    OffsetX = marker.Offset.X,
-                    OffsetY = marker.Offset.Y,
-                    OffsetZ = marker.Offset.Z,
-                    marker.RotationZ,
+                    OffsetX = RequireFinite(marker.Offset.X, subject, "offset X"),
+                    OffsetY = RequireFinite(marker.Offset.Y, subject, "offset Y"),
+                    OffsetZ = RequireFinite(marker.Offset.Z, subject, "offset Z"),
+                    RotationZ = RequireFinite(marker.RotationZ, subject, "rotation Z"),
                     marker.Keyword,
                     marker.EntryTypes,
                 };
@@ -55,6 +56,9 @@ namespace AssetConverter
                 @"INSERT OR REPLACE INTO terminal_markers (terminal, ord, offset_x, offset_y, offset_z, rotation_z, keyword, entry_types)
                   VALUES (@Terminal, @Ord, @OffsetX, @OffsetY, @OffsetZ, @RotationZ, @Keyword, @EntryTypes)", rows, transaction);
         }
+
+        private static float RequireFinite(float value, string subject, string field) =>
+            float.IsFinite(value) ? value : throw new UnsupportedEsmDataException($"{subject}: the {field} is {value}, which the database cannot store.");
 
         private static async Task InsertMenuItemsAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {

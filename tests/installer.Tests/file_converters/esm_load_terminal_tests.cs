@@ -105,6 +105,26 @@ namespace InstallerTests
                 rows);
         }
 
+        public static TheoryData<string, FurnitureMarkerParameters> NonFiniteMarkers() => new()
+        {
+            { "offset X", new FurnitureMarkerParameters { Offset = new P3Float(float.NaN, 0f, 0f) } },
+            { "offset Y", new FurnitureMarkerParameters { Offset = new P3Float(0f, float.PositiveInfinity, 0f) } },
+            { "offset Z", new FurnitureMarkerParameters { Offset = new P3Float(0f, 0f, float.NegativeInfinity) } },
+            { "rotation Z", new FurnitureMarkerParameters { RotationZ = float.NaN } },
+        };
+
+        [Theory]
+        [MemberData(nameof(NonFiniteMarkers))]
+        public async Task Marker_WithANonFiniteValue_FailsNamingTheRecordMarkerAndField(string field, FurnitureMarkerParameters marker)
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddTerminal("Desk", terminal => terminal.MarkerParameters = [new FurnitureMarkerParameters(), marker]);
+
+            var failure = await Assert.ThrowsAsync<UnsupportedEsmDataException>(() => _database.LoadAsync(plugin));
+
+            Assert.Contains($"TERM {plugin["Desk"]} (Desk) marker 1: the {field} is ", failure.Message);
+        }
+
         [Fact]
         public async Task MenuItems_StoreEveryFieldInRecordOrder()
         {
