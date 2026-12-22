@@ -353,6 +353,8 @@ pub(crate) struct ScriptLink {
     /// `false` when the install has no script data: scripts stay off.
     enabled: bool,
     gate: Gate,
+    /// Game seconds ticked while the scripts were not released (see `watch_the_hold`).
+    unreleased_for: f32,
     /// Taken by the platform app, which builds the machine from it.
     setup: Option<ScriptSetup>,
     world: ScriptWorld,
@@ -407,6 +409,7 @@ impl ScriptLink {
         Self {
             enabled: true,
             gate: Gate::NotBegun,
+            unreleased_for: 0.0,
             setup: Some(ScriptSetup {
                 source: Box::new(source),
                 random,
@@ -438,6 +441,7 @@ impl ScriptLink {
         Self {
             enabled: false,
             gate: Gate::Released,
+            unreleased_for: 0.0,
             setup: None,
             world: ScriptWorld::new(overlay, EnableIndex::default()),
             triggers: TriggerOccupancy::default(),
@@ -858,7 +862,11 @@ impl ScriptLink {
         sim: &mut SimWorld,
         sounds: &mut dyn SoundHost,
     ) -> Vec<EngineAction> {
-        let Some(vm) = vm.filter(|_| self.enabled) else {
+        if !self.enabled {
+            return Vec::new();
+        }
+        self.watch_the_hold(vm.as_deref(), dt);
+        let Some(vm) = vm else {
             return Vec::new();
         };
         sim.set_quest_script_events(true);

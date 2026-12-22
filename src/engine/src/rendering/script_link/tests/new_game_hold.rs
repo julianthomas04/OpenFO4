@@ -735,3 +735,66 @@ mod trigger {
         assert_eq!(heard_by("timer"), ["timer"]);
     }
 }
+mod watchdog {
+    //! A new game that is not released is named in the log at every multiple of the patience.
+
+    use super::*;
+    use crate::audio::test_support::SharedBuffer;
+    use crate::rendering::script_link::quest_scripts::INIT_PATIENCE;
+    use crate::rendering::world_streamer::QuestScriptsRead;
+
+    const TICK: f32 = 0.25;
+
+    fn not_released_errors(logs: &str) -> Vec<&str> {
+        logs.lines()
+            .filter(|line| line.contains("ERROR") && line.contains("the scripts are not released"))
+            .collect()
+    }
+
+    #[test]
+    fn a_pass_that_never_ends_reports_by_name_and_keeps_holding() {
+        let link = ScriptLink::new(
+            base_types()
+                .add(script("StartScript").parent("Quest"))
+                .add(crossing_script("A", "ObjectReference"))
+                .source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![quest_attachment(
+            START_GAME_QUEST,
+            "quest",
+            "StartScript",
+        )]))
+        .with_quest_scripts_read(QuestScriptsRead::default());
+        let mut link = closed(link);
+        super::super::quest_seam::install(&mut link.sim, vec![start_game_quest()]);
+        load(
+            &mut link,
+            &trigger_cell(&[("A", Vec3::ZERO, attached("A"))]),
+        );
+        let logs = SharedBuffer::default();
+        let guard = logs.capture("openfo4::papyrus=error");
+
+        let mut served = messages_of_ticks(&mut link, TICK, 1);
+        link.detect_triggers(&player_at(Vec3::ZERO));
+        let ticks = (2.0 * INIT_PATIENCE / TICK) as u32;
+        served.extend(messages_of_ticks(&mut link, TICK, ticks));
+        drop(guard);
+        let logs = logs.drain();
+        let errors = not_released_errors(&logs);
+
+        assert_eq!(errors.len(), 2, "{logs}");
+        assert!(
+            errors
+                .iter()
+                .all(|line| line.contains("the quest scripts are not read yet")
+                    && line.contains("events held: 1")),
+            "{errors:?}"
+        );
+        assert_eq!(served, []);
+        assert_eq!(link.link.held.len(), 1);
+        assert!(!link.quests_ready());
+    }
+}

@@ -65,8 +65,9 @@ fn object_key(attachment: &QuestAttachment) -> Option<String> {
 /// How long the pass waits for the `OnInit` of the attached scripts, in game seconds, before it
 /// lets the quest system read their variables anyway. ASSUMED: the original begins the game
 /// whatever its scripts still run, so a script that waits for good must not hold the new game;
-/// the value is a guess, long enough for an `OnInit` that waits a few seconds.
-const INIT_PATIENCE: f32 = 30.0;
+/// the value is a guess, long enough for an `OnInit` that waits a few seconds. A watchdog choice
+/// reuses it: the period of the error that names a new game not released yet.
+pub(super) const INIT_PATIENCE: f32 = 30.0;
 
 enum Progress {
     /// The quest system's listing is not taken yet.
@@ -176,6 +177,33 @@ impl QuestAttachPass {
             self.scripted.len()
         );
         self.progress = Progress::Attached { waited: 0.0 };
+    }
+
+    /// Where the pass stands, for a report that names what holds the new game.
+    pub(super) fn describe(&self, vm: &ScriptVm) -> String {
+        match &self.progress {
+            Progress::Waiting => "the attach pass has not listed the quests yet".to_owned(),
+            Progress::Running(left) => {
+                format!(
+                    "the attach pass runs, {} objects left to attach",
+                    left.len()
+                )
+            }
+            Progress::Attached { waited } => {
+                let busy: Vec<String> = self
+                    .scripted
+                    .iter()
+                    .filter(|form| vm.is_busy(form))
+                    .map(|form| format!("{} ({})", form.key, vm.describe_busy(form).join("; ")))
+                    .collect();
+                format!(
+                    "the attach pass waited {waited:.1} s for the OnInit of {}",
+                    busy.join(", ")
+                )
+            }
+            Progress::Initialised => "the attach pass is done".to_owned(),
+            Progress::GaveUp => "the attach pass gave up waiting".to_owned(),
+        }
     }
 
     /// The objects that got at least one script so far: the forms the pass waits for.

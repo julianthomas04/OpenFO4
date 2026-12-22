@@ -2,6 +2,7 @@
 //! the events of its begin are translated, what the engine raises for scripts is not served.
 
 use super::ScriptLink;
+use super::quest_scripts::INIT_PATIENCE;
 use crate::papyrus::{InstructionBudget, LOG_TARGET, ScriptVm};
 use crate::sim::SimWorld;
 
@@ -86,6 +87,53 @@ impl ScriptLink {
     pub(super) fn scope_the_clock(&self, vm: &mut ScriptVm) {
         let scope = (!self.is_released()).then(|| self.quest_pass.scripted());
         vm.set_clock_scope(scope);
+    }
+
+    /// Counts the game time the scripts are not released and logs an error at every multiple of
+    /// `INIT_PATIENCE` that names what holds them: a black screen that does not end is named.
+    pub(super) fn watch_the_hold(&mut self, vm: Option<&ScriptVm>, dt: f32) {
+        if self.is_released() {
+            return;
+        }
+        let periods = |seconds: f32| (seconds / INIT_PATIENCE).floor();
+        let before = periods(self.unreleased_for);
+        self.unreleased_for += dt;
+        if periods(self.unreleased_for) <= before {
+            return;
+        }
+        let holder = self.what_holds_the_release(vm);
+        let timers = vm.map_or(0, ScriptVm::timer_count);
+        tracing::error!(
+            target: LOG_TARGET,
+            "new game: the scripts are not released after {:.0} s: {holder}; timers waiting: {timers}, events held: {}, work queued: {}",
+            self.unreleased_for,
+            self.held.len(),
+            self.queue.len()
+        );
+    }
+
+    fn what_holds_the_release(&self, vm: Option<&ScriptVm>) -> String {
+        let Some(vm) = vm else {
+            return "there is no script machine".to_owned();
+        };
+        if self
+            .quest_scripts_read
+            .as_ref()
+            .is_some_and(|read| read.get().is_none())
+        {
+            return "the quest scripts are not read yet".to_owned();
+        }
+        match self.gate {
+            Gate::NotBegun if self.quests_ready() => {
+                format!(
+                    "{}, the new game has not begun",
+                    self.quest_pass.describe(vm)
+                )
+            }
+            Gate::NotBegun => self.quest_pass.describe(vm),
+            Gate::Begun => "the new game began, its quest events are not all translated".to_owned(),
+            Gate::Released => "nothing".to_owned(),
+        }
     }
 
     /// Releases the scripts once the new game has begun and every quest event of the begin is

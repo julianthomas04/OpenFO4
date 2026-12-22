@@ -174,6 +174,21 @@ impl ScriptVm {
             .is_some_and(|handle| self.machine.is_busy(handle))
     }
 
+    /// What keeps the form busy (see [`Machine::describe_busy`]); nothing for a form the machine
+    /// never saw.
+    pub fn describe_busy(&self, form: &HostIdentity) -> Vec<String> {
+        self.machine
+            .world
+            .forms
+            .find(form)
+            .map_or_else(Vec::new, |handle| self.machine.describe_busy(handle))
+    }
+
+    /// How many timers are started and not expired.
+    pub fn timer_count(&self) -> usize {
+        self.machine.timer_count()
+    }
+
     /// Whether a script attached to the form handles `event` in its current state; a form the
     /// machine never saw handles nothing.
     pub fn handles_event(&self, form: &HostIdentity, event: &str) -> bool {

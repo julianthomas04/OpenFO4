@@ -343,6 +343,46 @@ impl Machine {
         })
     }
 
+    /// What keeps `form` busy, a line per stack and per instance whose events wait for its
+    /// `OnInit`: the script, the stack's state, and whether the stack keeps the clock by its mark,
+    /// by its instance, or not at all.
+    pub fn describe_busy(&self, form: FormHandle) -> Vec<String> {
+        let mut lines = Vec::new();
+        for &instance in &self.world.forms.get(form).attached {
+            let Some(found) = self.world.instances.get(instance) else {
+                continue;
+            };
+            let script = &found.class.name;
+            for id in self.stacks_in(instance) {
+                let stack = &self.stacks[&id];
+                let clock = if stack.start {
+                    "in the start set by its mark"
+                } else if self.in_start_set(stack) {
+                    "in the start set by its instance"
+                } else {
+                    "outside the start set"
+                };
+                lines.push(format!("{script}: {}, {clock}", stack.state.describe()));
+            }
+            if !found.deferred.is_empty() {
+                lines.push(format!(
+                    "{script}: {} events wait for its OnInit",
+                    found.deferred.len()
+                ));
+            }
+        }
+        lines
+    }
+
+    /// How many timers are started and not expired.
+    pub fn timer_count(&self) -> usize {
+        self.world
+            .instances
+            .values()
+            .map(|instance| instance.timers.len())
+            .sum()
+    }
+
     /// Whether a script attached to `form` has a handler for `event` in its current state.
     pub fn handles_event(&self, form: FormHandle, event: &Name) -> bool {
         self.world.forms.get(form).attached.iter().any(|&instance| {

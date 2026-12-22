@@ -121,6 +121,17 @@ impl Budget for TimeBudget {
     }
 }
 
+impl StackState {
+    pub(super) fn describe(&self) -> String {
+        match self {
+            Self::Ready => "ready to run".to_owned(),
+            Self::WaitingForLock(_) => "waiting for the lock of an instance".to_owned(),
+            Self::Sleeping { remaining } => format!("sleeping, {remaining:.2} s left"),
+            Self::WaitingForHost(token) => format!("waiting for the engine (latent {})", token.0),
+        }
+    }
+}
+
 pub(crate) struct Stack {
     pub id: StackId,
     pub frames: Vec<Frame>,
