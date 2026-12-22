@@ -54,7 +54,7 @@ variables of scripts that ran `OnInit`.
 
 `QuestState` (`sim/quests/state.rs`) holds one quest's run state (running or
 stopped), whether it ever started, its completed, failed and tracked flags, the
-current stage, the stages done, the log entry each stage shows, the objective
+stages done, the log entry each stage shows, the objective
 flags, the alias contents and the snapshots of globals its text reads.
 
 Each operation checks everything before it changes anything, so an operation
