@@ -1,6 +1,8 @@
+using System.Text.RegularExpressions;
 using AssetConverter;
 using AssetConverter.Pipeline;
 using Dapper;
+using InstallerTests.Support;
 using Microsoft.Data.Sqlite;
 using Mutagen.Bethesda;
 using Mutagen.Bethesda.Fallout4;
@@ -15,6 +17,7 @@ namespace InstallerTests
     public sealed class EsmLocalizedStringsTests : IDisposable
     {
         const string ItemName = "Localized Stimpak";
+        const string TerminalName = "Localized Terminal Name";
         const string TerminalHeader = "Localized Header";
         const string TerminalWelcome = "Localized Welcome";
         const string TerminalBody = "Localized Body";
@@ -49,6 +52,7 @@ namespace InstallerTests
             stimpak.Name = new TranslatedString(Language.English, ItemName);
             var terminal = mod.Terminals.AddNew("LocalizedTerminal");
             terminal.ObjectBounds = new ObjectBounds();
+            terminal.Name = new TranslatedString(Language.English, TerminalName);
             terminal.HeaderText = new TranslatedString(Language.English, TerminalHeader);
             terminal.WelcomeText = new TranslatedString(Language.English, TerminalWelcome);
             terminal.BodyTexts = [new TerminalBodyText { Text = new TranslatedString(Language.English, TerminalBody) }];
@@ -68,19 +72,27 @@ namespace InstallerTests
 
         string DatabasePath => Path.Combine(_directory.Path, "data.db");
 
-        Task Load(string? stringsFolder, string table = "items")
+        async Task<string> Load(string? stringsFolder, string table = "items", string? esmPath = null)
         {
             File.Create(DatabasePath).Dispose();
-            return new ESMLoader(DatabasePath) { Memory = MemoryBudget.Unlimited(), Strings = stringsFolder is null ? null : new StringTableSet(stringsFolder, "en") }
-                .ReloadTablesAsync(_esmPath, TableReloadPlan.Create([table]), TestContext.Current.CancellationToken);
+            var output = new StringWriter();
+            using (FlowConsole.RedirectOut(output))
+            {
+                await new ESMLoader(DatabasePath) { Memory = MemoryBudget.Unlimited(), Strings = stringsFolder is null ? null : new StringTableSet(stringsFolder, "en") }
+                    .ReloadTablesAsync(esmPath ?? _esmPath, TableReloadPlan.Create([table]), TestContext.Current.CancellationToken);
+            }
+            return output.ToString();
         }
+
+        static string[] Warnings(string output) => output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries).Where(line => line.Contains("WARNING")).ToArray();
 
         [Fact]
         public async Task Load_LocalizedTerminal_ResolvesEveryTextFromTheStringTables()
         {
-            await Load(_stringsFolder, "terminals");
+            string output = await Load(_stringsFolder, "terminals");
 
-            Assert.Equal([TerminalHeader, TerminalWelcome, TerminalBody, TerminalItem, TerminalResponse, TerminalDisplay], StoredTerminalTexts());
+            Assert.Equal([TerminalName, TerminalHeader, TerminalWelcome, TerminalBody, TerminalItem, TerminalResponse, TerminalDisplay], StoredTerminalTexts());
+            Assert.Empty(Warnings(output));
         }
 
         [Fact]
@@ -91,9 +103,45 @@ namespace InstallerTests
             foreach (string table in Directory.GetFiles(_stringsFolder))
                 File.WriteAllBytes(Path.Combine(tablesWithoutEntries, Path.GetFileName(table)), new byte[EmptyStringTableLength]);
 
-            await Load(tablesWithoutEntries, "terminals");
+            string output = await Load(tablesWithoutEntries, "terminals");
 
-            Assert.Equal<string?>([null, null, null, null, null, null], StoredTerminalTexts());
+            Assert.Equal<string?>([null, null, null, null, null, null, null], StoredTerminalTexts());
+            string terminal = ConnectionQuery<string>("SELECT form_key FROM terminals");
+            var warnings = Warnings(output);
+            Assert.Equal(7, warnings.Length);
+            foreach (string field in new[] { "terminals.name", "terminals.header_text", "terminals.welcome_text", "terminal_body_texts[0].text", "terminal_menu_items[0].item_text", "terminal_menu_items[0].response_text", "terminal_menu_items[0].display_text" })
+                Assert.Matches($@"^  WARNING: {Regex.Escape(terminal)} {Regex.Escape(field)}: string id 0x[0-9A-F]{{8}} has no entry in the string tables, stored as NULL$", Assert.Single(warnings, warning => warning.Contains($" {field}:")));
+            Assert.DoesNotContain(warnings, warning => warning.Contains("string id 0x00000000"));
+        }
+
+        [Fact]
+        public async Task Load_LocalizedTerminalWithoutTexts_StoresNullAndWarnsOfNothing()
+        {
+            string directory = Path.Combine(_directory.Path, "without-texts");
+            Directory.CreateDirectory(directory);
+            string esmPath = Path.Combine(directory, "Fallout4.esm");
+            var mod = new Fallout4Mod(ModKey.FromNameAndExtension("Fallout4.esm"), Fallout4Release.Fallout4);
+            mod.ModHeader.Flags |= Fallout4ModHeader.HeaderFlag.Localized;
+            var terminal = mod.Terminals.AddNew("BareTerminal");
+            terminal.ObjectBounds = new ObjectBounds();
+            terminal.BodyTexts = [new TerminalBodyText { Text = new TranslatedString(Language.English, (string?)null) }];
+            mod.WriteToBinary(esmPath);
+
+            string noTables = Path.Combine(directory, "tables");
+            Directory.CreateDirectory(noTables);
+            foreach (string table in Directory.GetFiles(_stringsFolder))
+                File.WriteAllBytes(Path.Combine(noTables, Path.GetFileName(table)), new byte[EmptyStringTableLength]);
+
+            string output = await Load(noTables, "terminals", esmPath);
+
+            Assert.Null(ConnectionQuery<string?>("SELECT text FROM terminal_body_texts"));
+            Assert.Empty(Warnings(output));
+        }
+
+        T ConnectionQuery<T>(string sql)
+        {
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString());
+            return connection.QuerySingle<T>(sql);
         }
 
         string?[] StoredTerminalTexts()
@@ -101,6 +149,7 @@ namespace InstallerTests
             using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString());
             return
             [
+                connection.QuerySingle<string?>("SELECT name FROM terminals"),
                 connection.QuerySingle<string?>("SELECT header_text FROM terminals"),
                 connection.QuerySingle<string?>("SELECT welcome_text FROM terminals"),
                 connection.QuerySingle<string?>("SELECT text FROM terminal_body_texts"),

@@ -1,6 +1,7 @@
 using Dapper;
 using Microsoft.Data.Sqlite;
 using Mutagen.Bethesda.Fallout4;
+using Mutagen.Bethesda.Strings;
 
 namespace AssetConverter
 {
@@ -21,9 +22,9 @@ namespace AssetConverter
                 {
                     FormKey = formKey,
                     EditorId = record.EditorID,
-                    Name = record.Name?.String,
-                    HeaderText = record.HeaderText?.String,
-                    WelcomeText = record.WelcomeText?.String,
+                    Name = ReadText(record.Name, formKey, "terminals.name"),
+                    HeaderText = ReadText(record.HeaderText, formKey, "terminals.header_text"),
+                    WelcomeText = ReadText(record.WelcomeText, formKey, "terminals.welcome_text"),
                     ModelPath = record.Model?.File,
                     MarkerModel = ModelPaths.Lower(record.MarkerModel),
                 }, transaction);
@@ -34,6 +35,18 @@ namespace AssetConverter
             await InsertHolotapesAsync(record, formKey, conn, transaction);
         }
 
+        /// <summary>
+        /// The text as read. A localized text whose string id is not zero but resolves to nothing is stored as NULL like an absent one,
+        /// and named in a warning, because the string resolver stays silent about it. An id of 0 means the record has no text, and an
+        /// inline text has no id: neither warns.
+        /// </summary>
+        private static string? ReadText(ITranslatedStringGetter? text, string formKey, string field)
+        {
+            string? value = text?.String;
+            if (value is null && text is IOptionalStringsKeyGetter { StringsKey: { } stringId and not 0 })
+                Console.WriteLine($"  WARNING: {formKey} {field}: string id 0x{stringId:X8} has no entry in the string tables, stored as NULL");
+            return value;
+        }
         private static async Task InsertMarkersAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             var rows = (record.MarkerParameters ?? []).Select((parameters, ord) =>
@@ -68,9 +81,9 @@ namespace AssetConverter
                 Ord = ord,
                 ItemId = (int)item.ItemId,
                 ItemType = (int)item.Type,
-                ItemText = item.ItemText.String,
-                ResponseText = item.ResponseText?.String,
-                DisplayText = item.DisplayText?.String,
+                ItemText = ReadText(item.ItemText, formKey, $"terminal_menu_items[{ord}].item_text"),
+                ResponseText = ReadText(item.ResponseText, formKey, $"terminal_menu_items[{ord}].response_text"),
+                DisplayText = ReadText(item.DisplayText, formKey, $"terminal_menu_items[{ord}].display_text"),
                 Image = item.ImageFile,
                 Submenu = LinkKey.Text(item.Submenu),
             }).ToList();
@@ -81,7 +94,7 @@ namespace AssetConverter
 
         private static async Task InsertBodyTextsAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            var rows = (record.BodyTexts ?? []).Select((body, ord) => new { Terminal = formKey, Ord = ord, Text = body.Text.String }).ToList();
+            var rows = (record.BodyTexts ?? []).Select((body, ord) => new { Terminal = formKey, Ord = ord, Text = ReadText(body.Text, formKey, $"terminal_body_texts[{ord}].text") }).ToList();
             await conn.ExecuteAsync("INSERT OR REPLACE INTO terminal_body_texts (terminal, ord, text) VALUES (@Terminal, @Ord, @Text)", rows, transaction);
         }
 
