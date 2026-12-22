@@ -993,7 +993,7 @@ namespace AssetConverter
 
         /// <summary>One warning for a row the processor leaves out of <paramref name="table"/>; the rest of the record still loads.</summary>
         protected void WarnSkippedRow(string table, string rowKey, string cause) =>
-            Console.Error.WriteLine($"  WARNING {table} {rowKey}: row skipped, {cause}");
+            Console.WriteLine($"  WARNING: {table} {rowKey}: row skipped, {cause}");
 
         // Absent data is SQL NULL. A failed serialization is reported against the
         // record and column (the caller's argument expression) and also stored as

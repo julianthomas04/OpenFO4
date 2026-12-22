@@ -200,14 +200,14 @@ namespace InstallerTests
                 terminal.Holotapes = [new TerminalHolotapeEntry { Count = 2 }, new TerminalHolotapeEntry { Holotape = { FormKey = tape }, Count = 1 }];
             });
             var warnings = new StringWriter();
-            using (FlowConsole.RedirectError(warnings))
+            using (FlowConsole.RedirectOut(warnings))
                 await _database.LoadAsync(plugin);
 
             var rows = Rows<HolotapeRow>("terminal_holotapes", plugin["Archive"], "ord, holotape, count");
 
             Assert.Equal([new HolotapeRow(1, tape.ToString(), 1)], rows);
             var warning = Assert.Single(warnings.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries), line => line.Contains("terminal_holotapes"));
-            Assert.Equal($"  WARNING terminal_holotapes {plugin["Archive"]}#0: row skipped, the holotape link is null", warning);
+            Assert.Equal($"  WARNING: terminal_holotapes {plugin["Archive"]}#0: row skipped, the holotape link is null", warning);
         }
 
         [Fact]
