@@ -54,8 +54,8 @@ variables of scripts that ran `OnInit`.
 
 `QuestState` (`sim/quests/state.rs`) holds one quest's run state (running or
 stopped), whether it ever started, its completed, failed and tracked flags, the
-stages done, the log entry each stage shows, the objective
-flags, the alias contents and the snapshots of globals its text reads.
+stages done, the log entry each stage shows, the objective flags, the alias
+contents and the snapshots of globals its text reads.
 
 Each operation checks everything before it changes anything, so an operation
 that returns an error leaves the state and both queues as they were.
@@ -70,10 +70,12 @@ enabled; any other quest stays stopped. A run-once quest that ran does not start
 
 ### Stages and log entries
 
-Setting a stage marks it done and makes it current. The stage's log entries are
-the ones whose conditions pass; the first of them is the one shown, and its
-flags can complete or fail the quest. Setting a stage that is done is refused
-unless the quest allows repeated stages.
+Setting a stage marks it done. The current stage, which `GetStage` and
+`GetCurrentStageID` answer, is the highest stage done, so setting a lower stage
+later does not change it. The stage's log entries are the ones whose conditions
+pass; the first of them is the one shown, and its flags can complete or fail the
+quest. Setting a stage that is done is refused unless the quest allows repeated
+stages.
 
 Most log entries have no text, and many of those carry the complete or fail
 flag, so an entry without text is the shown entry like any other. Every shown
