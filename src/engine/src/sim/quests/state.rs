@@ -16,7 +16,6 @@ pub(crate) struct QuestState {
     pub(crate) failed: bool,
     /// The tracked flag.
     pub(crate) active: bool,
-    pub(crate) current_stage: u16,
     pub(crate) stages_done: BTreeSet<u16>,
     /// Stage to the index of the log entry it shows.
     pub(crate) shown_entries: BTreeMap<u16, u32>,
@@ -43,11 +42,16 @@ impl QuestState {
         }
     }
 
+    /// The highest stage done, 0 when none is: what `GetStage` and `GetCurrentStageID` answer
+    /// (the shipped `Quest.psc` calls it "the highest completed stage").
+    pub(crate) fn current_stage(&self) -> u16 {
+        self.stages_done.last().copied().unwrap_or(0)
+    }
+
     /// Everything a reset or a restart clears; the run state and the alias contents stay.
     pub(crate) fn clear_progress(&mut self) {
         self.completed = false;
         self.failed = false;
-        self.current_stage = 0;
         self.stages_done.clear();
         self.shown_entries.clear();
         self.objectives.clear();

@@ -180,7 +180,7 @@ impl QuestSystem {
             completed: state.completed,
             failed: state.failed,
             active: state.active,
-            current_stage: state.current_stage,
+            current_stage: state.current_stage(),
             stages_done: &state.stages_done,
             shown_entries: &state.shown_entries,
             objectives: &state.objectives,

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::assets::db::globals::GlobalTable;
-use crate::assets::db::quests::AliasFill;
+use crate::assets::db::quests::{AliasFill, Quest};
 use crate::sim::globals::GlobalStore;
 use crate::sim::quests::errors::{
     AliasError, GlobalError, InstanceGlobalError, ObjectiveError, OwnerLookupError, QuestError,
@@ -19,11 +19,6 @@ use crate::sim::{EyeHeights, PlayerMovement, SimCommand, SimWorld, WorldClock};
 const UNKNOWN: &str = "FFFFFF:Test.esm";
 
 fn sim() -> SimWorld {
-    let mut sim = SimWorld::new(
-        PlayerMovement::default(),
-        EyeHeights::default(),
-        WorldClock::fixture(),
-    );
     let mut record = with_alias(
         with_alias(
             with_alias(
@@ -55,6 +50,16 @@ fn sim() -> SimWorld {
     );
     record.editor_id = Some("NativeQuest".into());
     record.text_globals = vec![COUNTER.into()];
+    sim_with(record)
+}
+
+/// A world with the one quest installed and the counter and hour globals.
+fn sim_with(record: Quest) -> SimWorld {
+    let mut sim = SimWorld::new(
+        PlayerMovement::default(),
+        EyeHeights::default(),
+        WorldClock::fixture(),
+    );
     sim.install_globals(GlobalStore::new(GlobalTable {
         values: HashMap::from([(COUNTER.to_owned(), 1.0), (GAME_HOUR.to_owned(), 0.0)]),
         form_keys: HashMap::from([("GameHour".to_owned(), GAME_HOUR.to_owned())]),
@@ -177,6 +182,45 @@ fn the_stage_wrappers_set_and_read_stages() {
         sim.quest_is_stage_done(&qk(UNKNOWN), 5),
         Err(QuestError::UnknownQuest(qk(UNKNOWN)))
     );
+}
+
+/// The vault elevator trigger's `GetStage() >= 9` after the control panel set stage 9 and then
+/// stage 8: the native and the condition function (here the log entry of stage 8) give the same answer.
+#[test]
+fn the_native_and_the_condition_function_both_answer_the_highest_done_stage_after_stage_9_then_8() {
+    let record = with_stage(
+        with_stage(
+            quest(Q1, 0),
+            8,
+            0,
+            vec![entry(0, 0, vec![stage_at_least(Q1, 9.0)])],
+        ),
+        9,
+        0,
+        vec![],
+    );
+    let mut sim = sim_with(record);
+    sim.set_quest_script_events(true);
+    sim.quest_start(&qk(Q1), &scripts()).unwrap();
+    sim.drain_quest_events();
+
+    sim.quest_set_current_stage_id(&qk(Q1), 9, &scripts())
+        .unwrap();
+    sim.quest_set_current_stage_id(&qk(Q1), 8, &scripts())
+        .unwrap();
+
+    assert_eq!(sim.quest_get_current_stage_id(&qk(Q1)), Ok(9));
+    let passing_entries_of_stage_8: Vec<Vec<u32>> = sim
+        .drain_quest_events()
+        .into_iter()
+        .filter_map(|record| match record.event {
+            QuestEvent::StageSet {
+                stage: 8, entries, ..
+            } => Some(entries),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(passing_entries_of_stage_8, [vec![0]]);
 }
 
 #[test]

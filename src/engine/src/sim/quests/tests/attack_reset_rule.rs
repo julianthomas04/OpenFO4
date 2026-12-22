@@ -60,7 +60,7 @@ fn a_reset_clears_stages_objectives_and_the_stage_marker_whatever_the_flag() {
 
         let state = harness.state(Q1);
         assert!(state.stages_done.is_empty(), "flags {flags:#x}");
-        assert_eq!(state.current_stage, 0, "flags {flags:#x}");
+        assert_eq!(state.current_stage(), 0, "flags {flags:#x}");
         assert_eq!(
             harness.system.objective_flags(&qk(Q1), OBJECTIVE),
             Ok(ObjectiveFlags::default()),

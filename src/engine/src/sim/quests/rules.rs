@@ -98,12 +98,6 @@ pub(crate) fn stage_repeat_refused(quest: &Quest, done: bool) -> bool {
     done && !quest.allow_repeated_stages()
 }
 
-/// To measure: whether a stage set below the current one becomes current. First reading: the
-/// last set stage is current.
-pub(crate) fn current_stage_after_set(_current: u16, set: u16) -> u16 {
-    set
-}
-
 /// To measure: which passing log entry is shown and gives the complete or fail flag. First
 /// reading: the first one in record order.
 pub(crate) fn shown_log_entry<'a>(passed: &[&'a LogEntry]) -> Option<&'a LogEntry> {

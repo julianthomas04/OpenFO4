@@ -20,7 +20,7 @@ use crate::assets::db::quests::{
 use crate::conditions::test_support::{
     condition, number_param, record_param, text_param, with_params,
 };
-use crate::conditions::{GET_GLOBAL_VALUE, GET_STAGE_DONE, GET_VM_QUEST_VARIABLE};
+use crate::conditions::{GET_GLOBAL_VALUE, GET_STAGE, GET_STAGE_DONE, GET_VM_QUEST_VARIABLE};
 use crate::sim::globals::GlobalStore;
 use crate::sim::world_clock::WorldClock;
 
@@ -187,6 +187,19 @@ pub(super) fn stage_done_is(quest: &str, stage: i64, done: bool) -> Condition {
         ),
         record_param(quest),
         number_param(stage),
+    )
+}
+
+/// `GetStage quest >= stage`.
+pub(super) fn stage_at_least(quest: &str, stage: f32) -> Condition {
+    with_params(
+        condition(
+            GET_STAGE,
+            CompareOp::GreaterOrEqual,
+            Comparand::Value(stage),
+        ),
+        record_param(quest),
+        ConditionParam::default(),
     )
 }
 

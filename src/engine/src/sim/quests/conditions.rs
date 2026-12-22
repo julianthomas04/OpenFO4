@@ -60,7 +60,7 @@ impl ConditionContext for QuestConditionView<'_> {
 
     fn quest_stage(&self, quest: &str) -> i32 {
         self.state(quest)
-            .map_or(0, |state| i32::from(state.current_stage))
+            .map_or(0, |state| i32::from(state.current_stage()))
     }
 
     fn stage_done(&self, quest: &str, stage: i32) -> bool {
