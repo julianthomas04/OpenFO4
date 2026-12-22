@@ -27,7 +27,7 @@ fn running(harness: &mut Harness, quest: &str) {
 }
 
 #[test]
-fn setting_a_stage_marks_it_done_makes_it_current_and_reports_the_passing_entries_in_order() {
+fn setting_the_first_stage_marks_it_done_and_current_and_reports_the_passing_entries_in_order() {
     let record = with_stage(
         quest(Q1, 0),
         10,
@@ -169,8 +169,6 @@ fn the_highest_of_three_done_stages_is_current_whatever_the_order_of_the_sets() 
     assert_eq!(state.current_stage(), 30);
 }
 
-/// What the code answers for a condition on a quest the system holds no state for, not what the
-/// original game answers: stage 0.
 #[test]
 fn a_get_stage_condition_on_a_quest_without_state_reads_stage_zero_not_measured() {
     let record = with_stage(
@@ -189,6 +187,7 @@ fn a_get_stage_condition_on_a_quest_without_state_reads_stage_zero_not_measured(
 
     assert_eq!(harness.events(), [stage_set(Q1, 10, &[1])]);
 }
+
 fn variable_entry_quest() -> Quest {
     with_stage(
         quest(Q1, 0),
