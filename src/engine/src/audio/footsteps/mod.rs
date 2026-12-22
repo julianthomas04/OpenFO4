@@ -13,12 +13,12 @@ pub mod resolve;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 pub use resolve::{Resolution, ResolveError, SilentReason, resolve};
 
-use super::file_probe::{ProbeError, probe_sounds};
+use super::file_probe::{SoundFiles, SoundProbeError, probe_sounds};
 pub use super::sound_mix::{LayerMix, MixError};
 pub use super::sound_resolve::LayerPlay;
 use crate::assets::db::footsteps::FootstepCatalog;
@@ -34,14 +34,14 @@ pub enum FootstepError {
     #[error(transparent)]
     Resolve(#[from] ResolveError),
     #[error(transparent)]
-    Probe(#[from] ProbeError),
+    Probe(#[from] SoundProbeError),
 }
 
 pub struct Footsteps {
     catalog: FootstepCatalog,
     context: FreshWorldContext,
     rng: SplitMix64,
-    missing_files: HashSet<String>,
+    files: SoundFiles,
     reported: HashSet<SilentReason>,
 }
 
@@ -55,19 +55,24 @@ impl Footsteps {
         seed: u64,
     ) -> Result<Self, FootstepError> {
         let sounds = resolve::reachable_sounds(&catalog)?;
-        let missing_files = probe_sounds("footstep sound", &sounds, audio_dir)?;
+        let files = probe_sounds("footstep sound", &sounds, audio_dir)?;
         Ok(Self {
             catalog,
             context: FreshWorldContext::new(0.0, []),
             rng: SplitMix64::new(seed),
-            missing_files,
+            files,
             reported: HashSet::new(),
         })
     }
 
     /// The file keys known to be absent from the install.
-    pub fn missing_files(&self) -> &HashSet<String> {
-        &self.missing_files
+    pub fn missing_files(&self) -> BTreeSet<&str> {
+        self.files.missing()
+    }
+
+    /// What the startup probe found for every file a step can reach.
+    pub fn sound_files(&self) -> &SoundFiles {
+        &self.files
     }
 
     /// The sounds one step starts; empty when the step finds none, which is logged once per cause
@@ -82,7 +87,7 @@ impl Footsteps {
             &self.context,
             event,
             material,
-            &self.missing_files,
+            &self.files,
             &mut self.rng,
         )?;
         let surface = self.surface_label(material);

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::animation_play::{self, AwaitedEvent};
-use super::{Activation, EngineAction, LOG_TARGET, player_form};
+use super::{Activation, EngineAction, LOG_TARGET, SoundSeam, player_form};
 use crate::papyrus::{HostIdentity, ScriptVm};
 use crate::rendering::State;
 use crate::rendering::activation::Activation as DefaultAction;
@@ -55,7 +55,25 @@ impl State {
         let lost = self.animated_objects.take_lost();
         let markers = self.animated_objects.take_markers();
         self.scripts.follow_frame(&mut self.sim, lost, markers);
-        let actions = self.scripts.tick(vm, world_dt, started, &mut self.sim);
+        let streamer = &self.streamer;
+        let placed_positions = &self.placed_positions;
+        let position = |key: &str| {
+            streamer
+                .placed_ref_position(key)
+                .map(crate::bethesda_space::position_from_engine)
+                .or_else(|| placed_positions.position_of(key))
+        };
+        let player = player_form();
+        let mut sounds = SoundSeam::new(
+            self.audio.as_mut(),
+            self.sound_timing.as_mut(),
+            &position,
+            &player.identity.key,
+            crate::bethesda_space::position_from_engine(self.camera.eye),
+        );
+        let actions = self
+            .scripts
+            .tick(vm, world_dt, started, &mut self.sim, &mut sounds);
         for action in actions {
             self.apply_engine_action(action);
         }

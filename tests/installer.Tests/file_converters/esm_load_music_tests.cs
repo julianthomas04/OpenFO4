@@ -102,6 +102,25 @@ namespace InstallerTests
             Assert.Equal([(0L, plugin["TrackA"]), (1L, plugin["TrackB"]), (2L, plugin["TrackA"])], rows);
         }
 
+        [Fact]
+        public async Task Track_StoresItsLoopPointsAndNullWhenThereAreNone()
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddMusicTrack("Looping", track =>
+            {
+                track.Type = MusicTrack.TypeEnum.SilentTrack;
+                track.LoopData = new MusicTrackLoopData { Begins = 0.5f, Ends = 59.25f, Count = 50 };
+            });
+            plugin.AddMusicTrack("Plain", track => track.Type = MusicTrack.TypeEnum.SilentTrack);
+
+            using var connection = await LoadAsync(plugin);
+            var looping = connection.QuerySingle("SELECT loop_begin, loop_end, loop_count FROM music_tracks WHERE form_key = @key", new { key = plugin["Looping"] });
+            var plain = connection.QuerySingle("SELECT loop_begin, loop_end, loop_count FROM music_tracks WHERE form_key = @key", new { key = plugin["Plain"] });
+
+            Assert.Equal((0.5, 59.25, 50L), (looping.loop_begin, looping.loop_end, looping.loop_count));
+            Assert.Equal((null, null, null), (plain.loop_begin, plain.loop_end, plain.loop_count));
+        }
+
         [Theory]
         [InlineData(AnamWithLowercasePrefix)]
         [InlineData(AnamWithLeadingSeparator)]

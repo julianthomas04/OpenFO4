@@ -863,7 +863,10 @@ CREATE TABLE IF NOT EXISTS music_tracks (
     duration REAL,                      -- FLTV seconds
     fade_out REAL,                      -- DNAM seconds
     file_key TEXT,                      -- audio output key of ANAM (Single only), below assets/audio
-    anam_path TEXT                      -- ANAM exactly as the record spells it
+    anam_path TEXT,                     -- ANAM exactly as the record spells it
+    loop_begin REAL,                    -- LNAM loop begin, seconds; the three loop columns are NULL when LNAM is absent
+    loop_end REAL,                      -- LNAM loop end, seconds
+    loop_count INTEGER                  -- LNAM loop count
 );
 
 CREATE TABLE IF NOT EXISTS music_track_layers (
@@ -1452,18 +1455,36 @@ CREATE TABLE IF NOT EXISTS packages (
 CREATE TABLE IF NOT EXISTS sound_categories (
     form_key TEXT PRIMARY KEY REFERENCES records(form_key),
     editor_id TEXT,
-    flags TEXT,                         -- JSON
+    flags TEXT,                         -- FNAM u32 as decimal integer text (for example '8'), not JSON
     parent TEXT,                        -- FormKey (parent category)
     static_attenuation REAL,            -- VNAM static volume multiplier, 0..1 (stored u16 / 65535); NULL when absent
-    default_menu_volume REAL            -- UNAM default menu value, 0..1 (stored u16 / 65535); NULL when absent
+    default_menu_volume REAL,           -- UNAM default menu value, 0..1 (stored u16 / 65535); NULL when absent
+    menu_slider TEXT,                   -- ONAM, the category whose menu slider drives this one; NULL when absent
+    min_frequency_multiplier REAL,      -- MNAM; NULL when absent
+    sidechain_target_multiplier REAL    -- CNAM; NULL when absent
 );
 
 CREATE TABLE IF NOT EXISTS sound_output_models (
     form_key TEXT PRIMARY KEY REFERENCES records(form_key),
     editor_id TEXT,
-    data TEXT,                          -- JSON, unused
+    data TEXT,                          -- always NULL: a placeholder of the generic schema, superseded by the typed columns below
     output_type INTEGER,                -- MNAM
-    static_attenuation_db REAL          -- VNAM / 100
+    static_attenuation_db REAL,         -- VNAM / 100
+    flags INTEGER,                      -- NAM1 flags byte: 0x01 attenuates with distance, 0x02 allows rumble, 0x04 applies Doppler, 0x08 applies distance delay, 0x10 player output model, 0x20 try play on controller, 0x40 causes ducking, 0x80 avoids ducking; NULL when NAM1 is absent
+    reverb_send_percent INTEGER,        -- NAM1 reverb send, raw byte 0..100; NULL when NAM1 is absent
+    effect_chain TEXT,                  -- ENAM, FormKey of the audio effect chain; NULL when absent
+    fade_in_start REAL,                 -- ATTN distances; the twelve ATTN columns are all NULL when ATTN is absent
+    fade_in_end REAL,
+    fade_out_start REAL,
+    fade_out_end REAL,
+    fade_in_curve_1 INTEGER,            -- ATTN fade-in curve bytes, percent
+    fade_in_curve_2 INTEGER,
+    fade_in_curve_3 INTEGER,
+    fade_in_curve_4 INTEGER,
+    fade_out_curve_1 INTEGER,           -- ATTN fade-out curve bytes, percent
+    fade_out_curve_2 INTEGER,
+    fade_out_curve_3 INTEGER,
+    fade_out_curve_4 INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS sound_output_channels (
@@ -1472,6 +1493,15 @@ CREATE TABLE IF NOT EXISTS sound_output_channels (
     speaker TEXT NOT NULL,              -- L, R, C, LFE, RL, RR, BL, BR
     percent INTEGER NOT NULL,           -- share of the input channel sent to the speaker
     PRIMARY KEY (model, ord, speaker)
+);
+
+-- Filled from the game's sound archives by the sound file loops step, not by the ESM load.
+CREATE TABLE IF NOT EXISTS sound_file_loops (
+    file_key TEXT PRIMARY KEY,          -- audio output key of the WAV, below assets/audio (for example sound/fx/obj/x.flac)
+    loop_start INTEGER NOT NULL,        -- smpl loop start, in frames at sample_rate
+    loop_end INTEGER NOT NULL,          -- smpl loop end, in frames, inclusive as smpl spells it
+    play_count INTEGER NOT NULL,        -- smpl play count; 0 plays endlessly
+    sample_rate INTEGER NOT NULL        -- of the file; the FLAC keeps it
 );
 
 -- ============================================
@@ -1542,7 +1572,18 @@ CREATE TABLE IF NOT EXISTS animation_sound_tag_sets  (form_key TEXT PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS art_objects               (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS association_types         (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS attraction_rules          (form_key TEXT PRIMARY KEY, editor_id TEXT);
-CREATE TABLE IF NOT EXISTS audio_category_snapshots  (form_key TEXT PRIMARY KEY, editor_id TEXT);
+CREATE TABLE IF NOT EXISTS audio_category_snapshots (
+    form_key TEXT PRIMARY KEY REFERENCES records(form_key),
+    editor_id TEXT,
+    priority INTEGER                    -- PNAM; NULL when absent
+);
+CREATE TABLE IF NOT EXISTS audio_category_snapshot_multipliers (
+    snapshot TEXT NOT NULL,             -- audio_category_snapshots.form_key
+    ord INTEGER NOT NULL,               -- CNAM position in the record
+    category TEXT NOT NULL,             -- sound_categories.form_key
+    multiplier REAL NOT NULL,
+    PRIMARY KEY (snapshot, ord)
+);
 CREATE TABLE IF NOT EXISTS audio_effect_chains       (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS bendable_splines          (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS body_part_datas           (form_key TEXT PRIMARY KEY, editor_id TEXT);

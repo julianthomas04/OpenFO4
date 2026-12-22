@@ -732,6 +732,11 @@ pub enum SchemaError {
         table: &'static str,
         missing: Vec<&'static str>,
     },
+    #[error("table `{table}` lacks the sound file loop columns {}; the database predates the loop points of sound files, re-run the installer", missing.join(", "))]
+    SoundFileLoopsMissing {
+        table: &'static str,
+        missing: Vec<&'static str>,
+    },
     #[error("table `{table}` lacks the ambient music columns {}; the database predates music extraction, re-run the installer", missing.join(", "))]
     MusicColumnsMissing {
         table: &'static str,
@@ -1514,6 +1519,23 @@ pub fn require_weather_sound_tables(conn: &Connection) -> anyhow::Result<()> {
         None => Ok(()),
     }
 }
+
+/// The loop points of the sound files; errors when the database predates their extraction.
+pub fn require_sound_file_loops(conn: &Connection) -> anyhow::Result<()> {
+    match first_table_with_missing_columns(conn, &[("sound_file_loops", SOUND_FILE_LOOPS_COLUMNS)])?
+    {
+        Some((table, missing)) => Err(SchemaError::SoundFileLoopsMissing { table, missing }.into()),
+        None => Ok(()),
+    }
+}
+
+const SOUND_FILE_LOOPS_COLUMNS: &[&str] = &[
+    "file_key",
+    "loop_start",
+    "loop_end",
+    "play_count",
+    "sample_rate",
+];
 
 /// The first of `tables` that lacks columns, with the columns it lacks.
 fn first_table_with_missing_columns<'a>(

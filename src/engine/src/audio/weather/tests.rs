@@ -6,7 +6,7 @@ use super::thunder::FAINTEST_THUNDER_DB;
 use super::*;
 use crate::assets::db::conditions::{Comparand, CompareOp, Condition};
 use crate::assets::db::sound_catalog::{COMPOUND_DESCRIPTOR, SoundDescriptor};
-use crate::audio::file_probe::ProbeError;
+use crate::audio::file_probe::{ProbeError, SoundProbeError};
 use crate::audio::sound_resolve::SoundError;
 use crate::audio::test_support::weather::{
     CLEAR, GUSTS, GUSTS_FILE, ONLY_THUNDER, RAIN, RAIN_BED, RAIN_FILES, STORM, STORM_BED,
@@ -526,7 +526,7 @@ mod startup {
 
         let audio = weather_audio(root.path());
 
-        assert_eq!(audio.missing_files(), &HashSet::new());
+        assert_eq!(audio.missing_files(), BTreeSet::new());
     }
 
     #[test]
@@ -538,7 +538,7 @@ mod startup {
         assert!(
             matches!(
                 error,
-                WeatherAudioError::Probe(ProbeError::DirectoryMissing(_))
+                WeatherAudioError::Probe(SoundProbeError::Probe(ProbeError::DirectoryMissing(_)))
             ),
             "{error:?}"
         );
@@ -560,10 +560,7 @@ mod startup {
             .collect();
         assert_eq!(missing_lines.len(), 1, "{logged}");
         assert!(missing_lines[0].contains(RAIN_FILES[0]), "{logged}");
-        assert_eq!(
-            audio.missing_files(),
-            &HashSet::from([RAIN_FILES[0].to_string()])
-        );
+        assert_eq!(audio.missing_files(), BTreeSet::from([RAIN_FILES[0]]));
         for seed in 0..10 {
             let mut audio = weather_audio_with(root.path(), sound_catalog(), seed).unwrap();
             let play = now_playing(&mut audio, &settled(RAIN));
@@ -597,7 +594,10 @@ mod startup {
         let error = startup_error(root.path(), sound_catalog());
 
         assert!(
-            matches!(error, WeatherAudioError::Probe(ProbeError::Open { .. })),
+            matches!(
+                error,
+                WeatherAudioError::Probe(SoundProbeError::Probe(ProbeError::Open { .. }))
+            ),
             "{error:?}"
         );
     }
@@ -770,6 +770,8 @@ fn frame(phase: Phase, dt: Duration, weather: Option<WeatherAudioInput>) -> Audi
         time: GameTime::at_hour(GAME_HOUR),
         place: None,
         weather,
+        listener: None,
+        menu_open: false,
     }
 }
 

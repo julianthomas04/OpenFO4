@@ -488,6 +488,7 @@ namespace AssetConverter.Pipeline
                 ("LOD water", () => LodWaterStage.WriteTable(_paths.DatabasePath, lodWater)),
                 ("LOD backfill", () => LodBackfill.Run(_paths.DatabasePath, _paths.MeshesOut)),
                 ("door trigger bounds", () => DoorTriggerBounds.RunOnGame(_paths.DatabasePath, _paths.GameDataDirectory)),
+                ("sound file loops", () => SoundFileLoops.RunOnGame(_paths.DatabasePath, _paths.GameDataDirectory)),
                 ("model path normalization", () => ModelPathNormalizer.Run(_paths.DatabasePath)),
             ];
             int phase = InstallProgress.BeginPhase(InstallSteps.FinalizeDatabase, steps.Length);

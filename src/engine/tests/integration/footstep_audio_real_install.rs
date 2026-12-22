@@ -6,16 +6,13 @@
 
 use crate::common;
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 use openfo4::assets::db::DbClient;
 use openfo4::assets::db::footsteps::FootstepCatalog;
 use openfo4::assets::layout::audio_dir;
-use openfo4::audio::footsteps::{Footsteps, Resolution, resolve};
-use openfo4::conditions::FreshWorldContext;
+use openfo4::audio::footsteps::Footsteps;
 use openfo4::footsteps::{FootTag, FootstepEvent, Gait, SurfaceMaterial};
-use openfo4::random::SplitMix64;
 
 const DIRT_MATERIAL: &str = "012F38:Fallout4.esm";
 const STONE_IMPACT_NAME: &str = "Stone";
@@ -72,7 +69,6 @@ fn stone_material(catalog: &FootstepCatalog) -> u32 {
 fn dirt_and_stone_resolve_to_existing_files_for_every_gait() {
     let catalog = catalog();
     let audio = audio_folder();
-    let context = FreshWorldContext::new(0.0, []);
     let materials = [
         ("dirt", catalog.material_hashes[DIRT_MATERIAL]),
         ("stone", stone_material(&catalog)),
@@ -85,7 +81,7 @@ fn dirt_and_stone_resolve_to_existing_files_for_every_gait() {
         (Gait::Sneak, FootTag::FootRight),
         (Gait::Sneak, FootTag::FootLeft),
     ];
-    let mut rng = SplitMix64::new(SEED);
+    let mut footsteps = Footsteps::new(catalog, &audio, SEED).unwrap();
     for (name, material) in materials {
         for (gait, tag) in steps {
             let event = FootstepEvent {
@@ -93,18 +89,10 @@ fn dirt_and_stone_resolve_to_existing_files_for_every_gait() {
                 gait,
                 surface: SurfaceMaterial::Hash(material),
             };
-            let resolution = resolve(
-                &catalog,
-                &context,
-                event,
-                Some(material),
-                &HashSet::new(),
-                &mut rng,
-            )
-            .unwrap_or_else(|error| panic!("{name} {gait:?} {tag:?}: {error}"));
-            let Resolution::Play(layers) = resolution else {
-                panic!("{name} {gait:?} {tag:?} is silent: {resolution:?}");
-            };
+            let layers = footsteps
+                .step(event, Some(material))
+                .unwrap_or_else(|error| panic!("{name} {gait:?} {tag:?}: {error}"));
+            assert!(!layers.is_empty(), "{name} {gait:?} {tag:?} is silent");
             for layer in &layers {
                 let path = audio.join(&layer.file_key);
                 assert!(
@@ -125,7 +113,7 @@ fn dirt_and_stone_resolve_to_existing_files_for_every_gait() {
 fn the_default_set_opens_and_only_the_sources_the_game_never_shipped_are_missing() {
     let footsteps = Footsteps::new(catalog(), &audio_folder(), SEED).unwrap();
     let missing = footsteps.missing_files();
-    for file_key in missing {
+    for file_key in &missing {
         assert!(
             UNSHIPPED_FOLDERS
                 .iter()

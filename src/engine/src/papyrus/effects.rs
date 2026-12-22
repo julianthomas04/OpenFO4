@@ -54,6 +54,50 @@ pub trait HostView {
     fn base_object(&self, form: &HostIdentity) -> Option<HostForm>;
 }
 
+/// A sound a script asks to play.
+#[derive(Debug, Clone, Copy)]
+pub struct SoundRequest<'a> {
+    /// The script that asks, for the error that says which script could not play it.
+    pub script: &'a str,
+    /// The sound descriptor.
+    pub sound: &'a HostIdentity,
+    /// The reference it sounds from; none for the listener.
+    pub source: Option<&'a HostIdentity>,
+}
+
+/// A sound the host started.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StartedSound {
+    /// The instance id scripts stop and turn down by, from 1 and never 0. A host with no audio
+    /// device gives a sound it only times an id too, and nothing plays.
+    pub id: i32,
+    /// How long it plays; none when it loops.
+    pub seconds: Option<f32>,
+}
+
+/// The sounds scripts start. A call answers at once, so a script learns whether the sound started.
+pub trait SoundHost {
+    /// Starts the sound; none when it could not start (the host reported why).
+    fn play(&mut self, request: &SoundRequest<'_>) -> Option<StartedSound>;
+    /// Cuts the instance; an unknown or finished one is ignored.
+    fn stop(&mut self, id: i32);
+    /// Sets the volume (0 to 1) of the instance; an unknown or finished one is ignored.
+    fn set_volume(&mut self, id: i32, volume: f32);
+}
+
+/// The host of a run without sounds: nothing starts.
+pub struct NoSounds;
+
+impl SoundHost for NoSounds {
+    fn play(&mut self, _: &SoundRequest<'_>) -> Option<StartedSound> {
+        None
+    }
+
+    fn stop(&mut self, _: i32) {}
+
+    fn set_volume(&mut self, _: i32, _: f32) {}
+}
+
 /// What a script asks the host to do. Effects come out of a run in the order they were made.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScriptEffect {
@@ -116,6 +160,17 @@ pub enum ScriptEffect {
         target: HostIdentity,
         offset: [f32; 3],
         match_rotation: bool,
+    },
+    /// The script waits in `PlayAndWait` until the host completes `token`; the instance `id`
+    /// plays for `seconds`, or until it is cut when it loops (`None`).
+    SoundWait {
+        token: LatentToken,
+        id: i32,
+        seconds: Option<f32>,
+    },
+    /// A script stopped the instance `id`: whoever waits for it did not hear it to its end.
+    SoundStopped {
+        id: i32,
     },
 }
 

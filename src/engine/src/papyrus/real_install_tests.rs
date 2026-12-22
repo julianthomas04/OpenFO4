@@ -25,6 +25,7 @@ use tracing_subscriber::layer::{Context, SubscriberExt};
 
 use super::class::{FunctionDef, ScriptClass};
 use super::code::{Dest, Instr, Operand, Place};
+use super::effects::NoSounds;
 use super::library::{Library, LoadError};
 use super::name::Name;
 use super::natives::standard_entries;
@@ -806,7 +807,13 @@ fn run_rounds(vm: &mut ScriptVm, host: &FakeHost, sim: &mut SimWorld) {
     for round in 0..6 {
         let dt = if round == 0 { 0.0 } else { 1.0 };
         let mut quests = QuestSeam::new(sim);
-        vm.run_with_host(dt, &mut InstructionBudget::new(20_000), host, &mut quests);
+        vm.run_with_host(
+            dt,
+            &mut InstructionBudget::new(20_000),
+            host,
+            &mut quests,
+            &mut NoSounds,
+        );
     }
 }
 

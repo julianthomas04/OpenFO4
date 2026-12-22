@@ -4,13 +4,22 @@
 pub mod animation_sounds;
 mod backend;
 mod backend_errors;
+pub mod clock;
 mod decibels;
 mod decoded_files;
+mod diagnostics;
+mod distance_gain;
 mod error;
+pub mod event_log;
+pub mod events;
 mod file_probe;
 pub mod footsteps;
+mod hud_sounds;
+mod instances;
 pub mod item_sounds;
+mod lazy_resolver;
 mod loop_plan;
+mod menu_pause;
 mod music;
 mod music_output;
 pub mod music_stack;
@@ -23,12 +32,21 @@ mod sfx_output;
 pub mod sound_mix;
 pub mod sound_resolve;
 mod system;
+pub mod wav_tap;
 pub mod weather;
 mod weather_output;
 pub mod world_music;
 pub mod world_music_loader;
 mod world_playback;
 
+#[cfg(test)]
+mod event_tests;
+#[cfg(test)]
+pub(crate) mod hud_rig;
+#[cfg(test)]
+mod hud_tests;
+#[cfg(test)]
+mod open_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(test)]
@@ -38,12 +56,16 @@ mod world_tests;
 
 pub use animation_sounds::AnimationSounds;
 pub use backend::AudioBackend;
+pub use diagnostics::AudioDiagnostics;
 pub use error::AudioError;
 pub use footsteps::{FootstepError, Footsteps};
+pub use hud_sounds::HudSoundEvent;
+pub use instances::NO_INSTANCE;
 pub use item_sounds::{ItemSoundError, ItemSoundKind, ItemSounds};
+pub use lazy_resolver::{LazySoundResolver, SoundResolveError};
 pub use music::{MusicCommand, MusicDirector};
 pub use one_shots::{LabelledRoot, OneShotSoundError, OneShotSounds};
 pub use settings::MenuMusicSettings;
-pub use system::{AudioFrame, AudioSystem};
+pub use system::{AudioFrame, AudioSystem, ScriptSoundStart};
 pub use weather::{WeatherAudio, WeatherAudioError, WeatherAudioInput};
 pub use world_playback::{PLACE_POLLS_PER_SECOND, PlacePoll};

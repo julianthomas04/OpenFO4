@@ -9,8 +9,8 @@ use crate::assets::db::footsteps::{
 };
 use crate::assets::db::music::SoundCategory;
 use crate::assets::db::sound_catalog::{
-    COMPOUND_DESCRIPTOR, OutputChannel, STANDARD_DESCRIPTOR_TYPE, SoundCatalog, SoundDescriptor,
-    SoundOutputModel,
+    COMPOUND_DESCRIPTOR, DistanceAttenuation, OutputChannel, STANDARD_DESCRIPTOR_TYPE,
+    SoundCatalog, SoundDescriptor, SoundOutputModel,
 };
 use crate::conditions::test_support::condition;
 use crate::conditions::{HAS_SILENT_RUNNING_PERK, IS_FIRST_PERSON};
@@ -154,6 +154,7 @@ fn category(key: &str, multiplier: f32, parent: Option<&str>) -> (String, SoundC
             editor_id: None,
             parent: parent.map(ToString::to_string),
             static_multiplier: Some(multiplier),
+            flags: 0,
         },
     )
 }
@@ -242,6 +243,7 @@ pub fn catalog() -> FootstepCatalog {
                             percent: CHANNEL_PERCENT,
                         })
                         .collect(),
+                    distance_attenuation: DistanceAttenuation::Absent,
                 },
             )]),
             categories: HashMap::from([

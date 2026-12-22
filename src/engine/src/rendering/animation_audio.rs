@@ -1,33 +1,6 @@
-//! Loads and plays the sounds the player's animation plays.
+//! Plays the sounds the player's animation plays.
 
-use std::path::Path;
-
-use crate::assets::db::DbClient;
-use crate::audio::{AnimationSounds, AudioBackend, AudioError, AudioSystem};
-
-/// The animation sounds of the database, or none: a catalog that cannot be read turns them off for
-/// the run, reported once, and the game starts without them.
-pub(super) fn load_animation_sounds(
-    db_path: &str,
-    audio_dir: &Path,
-    seed: u64,
-) -> Option<AnimationSounds> {
-    read_animation_sounds(DbClient::new(db_path), audio_dir, seed)
-}
-
-fn read_animation_sounds(
-    db: anyhow::Result<DbClient>,
-    audio_dir: &Path,
-    seed: u64,
-) -> Option<AnimationSounds> {
-    match db.and_then(|db| db.get_animation_sound_catalog()) {
-        Ok(catalog) => Some(AnimationSounds::new(catalog, audio_dir.to_path_buf(), seed)),
-        Err(error) => {
-            tracing::error!("animation sounds are off: {error:#}");
-            None
-        }
-    }
-}
+use crate::audio::{AudioBackend, AudioError, AudioSystem};
 
 /// Plays the sounds the player's animation named this frame. Without the player's body (the free
 /// camera) they are dropped, as footsteps are.
@@ -53,40 +26,13 @@ mod tests {
 
     use super::*;
     use crate::assets::db::animation_sounds::AnimationSoundCatalog;
-    use crate::assets::db::test_support::database_with;
     use crate::audio::test_support::footsteps::{STONE_FILE, all_files, catalog};
     use crate::audio::test_support::{
         HALF_SECOND_SAMPLES, MockAudio, PeakReader, SAMPLE_RATE, SEED, mock_manager_settings,
         render_buffer, sine_flac, write_audio_file,
     };
-    use crate::audio::{AudioFrame, MenuMusicSettings};
+    use crate::audio::{AudioFrame, LazySoundResolver, MenuMusicSettings};
     use crate::game_flow::Phase;
-
-    mod loading {
-        use super::*;
-
-        #[test]
-        fn a_database_that_cannot_be_opened_turns_the_sounds_off() {
-            let loaded = read_animation_sounds(
-                Err(anyhow::anyhow!("no database")),
-                Path::new("audio"),
-                SEED,
-            );
-            assert!(loaded.is_none());
-        }
-
-        #[test]
-        fn sound_tables_that_cannot_be_read_turn_the_sounds_off() {
-            let db = database_with("ALTER TABLE sound_descriptors DROP COLUMN editor_id;");
-            assert!(read_animation_sounds(Ok(db), Path::new("audio"), SEED).is_none());
-        }
-
-        #[test]
-        fn readable_sound_tables_turn_the_sounds_on() {
-            let loaded = read_animation_sounds(Ok(database_with("")), Path::new("audio"), SEED);
-            assert!(loaded.is_some());
-        }
-    }
 
     mod playing {
         use super::*;
@@ -114,7 +60,7 @@ mod tests {
                 by_editor_id: [(NAME.to_owned(), "stone_sound".to_owned())].into(),
                 sounds: catalog().sounds,
             };
-            audio.set_animation_sounds(AnimationSounds::new(
+            audio.set_sound_resolver(LazySoundResolver::new(
                 catalog,
                 root.path().join("audio"),
                 SEED,

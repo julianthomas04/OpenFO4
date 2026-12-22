@@ -6,8 +6,8 @@ use super::*;
 use crate::assets::db::conditions::{Comparand, CompareOp};
 use crate::assets::db::footsteps::FootstepCatalog;
 use crate::assets::db::sound_catalog::{COMPOUND_DESCRIPTOR, STANDARD_DESCRIPTOR_TYPE};
-use crate::audio::file_probe::ProbeError;
-use crate::audio::sound_resolve::SoundError;
+use crate::audio::file_probe::{ProbeError, SoundProbeError};
+use crate::audio::sound_resolve::{SoundError, mono_files_of};
 use crate::audio::test_support::footsteps::{
     DIRT, DIRT_FIRST_PERSON_FILES, DIRT_QUIET_FILE, GRASS, ORPHAN, SILENT_RUNNING_FILE, SNEAK_FILE,
     SPRINT_FILE, STONE, STONE_FILE, THIRD_PERSON_FILE, UNKNOWN, all_files, catalog,
@@ -51,7 +51,7 @@ fn resolved(
         &world(),
         event,
         material,
-        &HashSet::new(),
+        &mono_files_of(&catalog.sounds, &[]),
         &mut SplitMix64::new(SEED),
     )
 }
@@ -279,7 +279,7 @@ mod compound_layers {
             situation,
             run_right(),
             Some(DIRT),
-            &HashSet::new(),
+            &mono_files_of(&catalog().sounds, &[]),
             &mut SplitMix64::new(SEED),
         )
         .unwrap()
@@ -417,7 +417,7 @@ mod layer_values {
                     &world(),
                     run_right(),
                     Some(STONE),
-                    &HashSet::new(),
+                    &mono_files_of(&catalog.sounds, &[]),
                     &mut rng,
                 )
                 .unwrap()
@@ -633,7 +633,9 @@ mod startup_and_logging {
         let root = tempfile::tempdir().unwrap();
         assert!(matches!(
             footsteps(root.path()),
-            Err(FootstepError::Probe(ProbeError::DirectoryMissing(_)))
+            Err(FootstepError::Probe(SoundProbeError::Probe(
+                ProbeError::DirectoryMissing(_)
+            )))
         ));
     }
 
@@ -645,10 +647,7 @@ mod startup_and_logging {
             let log = SharedBuffer::default();
             let _guard = log.capture("openfo4=warn");
             let footsteps = footsteps(root.path()).unwrap();
-            assert_eq!(
-                footsteps.missing_files(),
-                &HashSet::from([file.to_string()])
-            );
+            assert_eq!(footsteps.missing_files(), BTreeSet::from([file]));
             let logged = log.drain();
             let missing_lines: Vec<&str> = logged
                 .lines()
@@ -712,7 +711,9 @@ mod startup_and_logging {
         write_audio_file(root.path(), STONE_FILE, &[]);
         assert!(matches!(
             footsteps(root.path()),
-            Err(FootstepError::Probe(ProbeError::Open { .. }))
+            Err(FootstepError::Probe(SoundProbeError::Probe(
+                ProbeError::Open { .. }
+            )))
         ));
     }
 

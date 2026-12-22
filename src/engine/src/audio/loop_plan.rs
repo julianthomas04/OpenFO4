@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use kira::Decibels;
 
 use super::decibels::amplitude_to_db;
+use super::events::DescriptorId;
 
 /// A loop at or below this gain is not worth mixing; it counts as not wanted. kira takes this gain
 /// and every lower one for silence.
@@ -18,6 +19,8 @@ const UNITY_AMPLITUDE: f32 = 1.0;
 /// A looping file, the gain it should have and the pitch it plays at.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoopTarget {
+    /// The descriptor the loop was resolved from.
+    pub descriptor: DescriptorId,
     pub file_key: String,
     pub gain_db: f32,
     /// How much faster than its file the loop plays, `1` being as it is.
@@ -27,6 +30,8 @@ pub struct LoopTarget {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoopAction {
     Start {
+        /// The descriptor of every target the file plays for, each once.
+        descriptors: Vec<DescriptorId>,
         file_key: String,
         gain_db: f32,
         playback_rate: f64,
@@ -41,8 +46,9 @@ pub enum LoopAction {
 }
 
 /// What the targets of one file ask for together.
-#[derive(Debug, Clone, Copy)]
-struct Wanted {
+#[derive(Debug, Clone)]
+struct Wanted<'a> {
+    group: Vec<&'a LoopTarget>,
     gain_db: f32,
     playback_rate: f64,
 }
@@ -67,6 +73,7 @@ pub fn plan_loops(active: &BTreeMap<String, f32>, targets: &[LoopTarget]) -> Vec
         .iter()
         .filter_map(|(file_key, wanted)| match active.get(*file_key) {
             None => Some(LoopAction::Start {
+                descriptors: distinct_descriptors(&wanted.group),
                 file_key: (*file_key).clone(),
                 gain_db: wanted.gain_db,
                 playback_rate: wanted.playback_rate,
@@ -82,7 +89,17 @@ pub fn plan_loops(active: &BTreeMap<String, f32>, targets: &[LoopTarget]) -> Vec
     stops.chain(changes).collect()
 }
 
-fn merge_targets(targets: &[LoopTarget]) -> BTreeMap<&String, Wanted> {
+fn distinct_descriptors(group: &[&LoopTarget]) -> Vec<DescriptorId> {
+    let mut descriptors: Vec<DescriptorId> = Vec::new();
+    for target in group {
+        if !descriptors.contains(&target.descriptor) {
+            descriptors.push(target.descriptor.clone());
+        }
+    }
+    descriptors
+}
+
+fn merge_targets(targets: &[LoopTarget]) -> BTreeMap<&String, Wanted<'_>> {
     let mut by_file: BTreeMap<&String, Vec<&LoopTarget>> = BTreeMap::new();
     for target in targets.iter().filter(|target| target.gain_db > SILENT_DB) {
         by_file.entry(&target.file_key).or_default().push(target);
@@ -94,6 +111,7 @@ fn merge_targets(targets: &[LoopTarget]) -> BTreeMap<&String, Wanted> {
             let wanted = Wanted {
                 gain_db: summed_gain_db(&gains),
                 playback_rate: group[0].playback_rate,
+                group,
             };
             (file_key, wanted)
         })
@@ -128,8 +146,13 @@ mod tests {
         pitched(file_key, gain_db, AS_IS)
     }
 
+    fn descriptor(file_key: &str) -> DescriptorId {
+        DescriptorId::new(file_key, None)
+    }
+
     fn pitched(file_key: &str, gain_db: f32, playback_rate: f64) -> LoopTarget {
         LoopTarget {
+            descriptor: descriptor(file_key),
             file_key: file_key.to_string(),
             gain_db,
             playback_rate,
@@ -149,6 +172,7 @@ mod tests {
 
     fn start_pitched(file_key: &str, gain_db: f32, playback_rate: f64) -> LoopAction {
         LoopAction::Start {
+            descriptors: vec![descriptor(file_key)],
             file_key: file_key.to_string(),
             gain_db,
             playback_rate,
@@ -362,6 +386,24 @@ mod tests {
                 start("z_new", -6.0),
             ]
         );
+    }
+
+    #[test]
+    fn the_start_of_a_merged_file_names_every_descriptor_once() {
+        let named = |descriptor_key: &str| LoopTarget {
+            descriptor: descriptor(descriptor_key),
+            ..target("wind", -6.0)
+        };
+
+        let actions = plan_loops(
+            &active(&[]),
+            &[named("breeze"), named("gusts"), named("breeze")],
+        );
+
+        let [LoopAction::Start { descriptors, .. }] = actions.as_slice() else {
+            panic!("expected one start, got {actions:?}");
+        };
+        assert_eq!(descriptors, &[descriptor("breeze"), descriptor("gusts")]);
     }
 
     fn any_gain() -> impl Strategy<Value = f32> {

@@ -469,6 +469,22 @@ namespace InstallerTests
             return record;
         }
 
+        public AudioEffectChain AddAudioEffectChain(string editorId, Action<AudioEffectChain> configure)
+        {
+            var record = _mod.AudioEffectChains.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public AudioCategorySnapshot AddAudioCategorySnapshot(string editorId, Action<AudioCategorySnapshot> configure)
+        {
+            var record = _mod.AudioCategorySnapshots.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         public FootstepSet AddFootstepSet(string editorId, Action<FootstepSet> configure)
         {
             var record = _mod.FootstepSets.AddNew(editorId);

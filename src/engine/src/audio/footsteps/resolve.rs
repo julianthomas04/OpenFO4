@@ -7,9 +7,8 @@
 //! material that has one -> the impact's player sound -> the layers: a compound sound plays every
 //! child whose conditions hold, a standard sound plays itself when its own conditions hold.
 
-use std::collections::HashSet;
-
 use crate::assets::db::footsteps::{FootstepCatalog, ImpactDataSet};
+use crate::audio::file_probe::SoundFiles;
 pub use crate::audio::sound_resolve::ReachableSound;
 use crate::audio::sound_resolve::{self, LayerPlay, LayersError, SoundError, resolve_layers};
 use crate::conditions::{ConditionContext, ConditionError};
@@ -89,18 +88,14 @@ impl From<LayersError> for ResolveError {
 
 /// The layers `event` plays on `material` (the hash of the surface's material, `None` when it
 /// has none; a terrain surface is turned into its landscape texture's material by the caller).
-/// `missing_files` are file keys known to be absent; a layer never picks them and a layer left
+/// `files` says which file keys are absent; a layer never picks them and a layer left
 /// with no file plays nothing.
-#[allow(
-    clippy::implicit_hasher,
-    reason = "the missing files are always the default-hasher set the probe returns"
-)]
 pub fn resolve(
     catalog: &FootstepCatalog,
     ctx: &dyn ConditionContext,
     event: FootstepEvent,
     material: Option<u32>,
-    missing_files: &HashSet<String>,
+    files: &SoundFiles,
     rng: &mut dyn RandomSource,
 ) -> Result<Resolution, ResolveError> {
     let Some(material) = material else {
@@ -127,7 +122,7 @@ pub fn resolve(
             impact: impact.form_key.clone(),
         }));
     };
-    let layers = resolve_layers(&catalog.sounds, ctx, sound, missing_files, rng)?;
+    let layers = resolve_layers(&catalog.sounds, ctx, sound, files, rng)?;
     Ok(if layers.is_empty() {
         Resolution::Silent(SilentReason::NoLayerPlays {
             descriptor: sound.clone(),

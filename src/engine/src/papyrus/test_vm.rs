@@ -8,7 +8,7 @@ use crate::random::test_support::ScriptedRandom;
 
 use super::effects::{
     HostForm, HostIdentity, HostView, QuestHost, QuestHostError, QuestResult, ScriptEffect,
-    SitState, VariableReader,
+    SitState, SoundHost, SoundRequest, StartedSound, VariableReader,
 };
 use super::name::Name;
 use super::natives::{NativeEntry, NativeTable};
@@ -279,6 +279,29 @@ fn base_types() -> Vec<ObjectBuilder> {
             .parent("Form")
             .function(native("ForceActive").param("abOverride", "Bool")),
         input_enable_layer_type(),
+        script("Sound")
+            .parent("Form")
+            .function(
+                native("Play")
+                    .returns("Int")
+                    .param("akSource", "ObjectReference"),
+            )
+            .function(
+                native("PlayAndWait")
+                    .returns("Bool")
+                    .param("akSource", "ObjectReference"),
+            )
+            .function(
+                native("StopInstance")
+                    .global()
+                    .param("aiPlaybackInstanceID", "Int"),
+            )
+            .function(
+                native("SetInstanceVolume")
+                    .global()
+                    .param("aiPlaybackInstanceID", "Int")
+                    .param("afVolume", "Float"),
+            ),
         script("Location").parent("Form"),
         script("GlobalVariable")
             .parent("Form")
@@ -581,6 +604,49 @@ pub struct FakeQuest {
     pub objectives: BTreeMap<i32, FakeObjective>,
     /// Alias keys by alias id.
     pub aliases: BTreeMap<i32, String>,
+}
+
+/// A sound host that records what scripts ask of it. It starts every sound except those in
+/// `refused`, numbering the instances 1, 2, 3 and so on.
+#[derive(Default)]
+pub struct FakeSounds {
+    /// The keys of the sounds that cannot start.
+    pub refused: HashSet<String>,
+    /// How long a sound plays, by key; a sound not listed plays for a second, `None` loops.
+    pub lengths: HashMap<String, Option<f32>>,
+    /// What started: script, sound key, source key, instance id.
+    pub played: Vec<(String, String, Option<String>, i32)>,
+    pub stopped: Vec<i32>,
+    pub volumes: Vec<(i32, f32)>,
+}
+
+impl SoundHost for FakeSounds {
+    fn play(&mut self, request: &SoundRequest<'_>) -> Option<StartedSound> {
+        if self.refused.contains(&request.sound.key) {
+            return None;
+        }
+        let id = i32::try_from(self.played.len() + 1).expect("few sounds");
+        self.played.push((
+            request.script.to_owned(),
+            request.sound.key.clone(),
+            request.source.map(|source| source.key.clone()),
+            id,
+        ));
+        let seconds = self
+            .lengths
+            .get(&request.sound.key)
+            .copied()
+            .unwrap_or(Some(1.0));
+        Some(StartedSound { id, seconds })
+    }
+
+    fn stop(&mut self, id: i32) {
+        self.stopped.push(id);
+    }
+
+    fn set_volume(&mut self, id: i32, volume: f32) {
+        self.volumes.push((id, volume));
+    }
 }
 
 /// An in-memory quest system: quests, their stages and objectives, aliases and globals.
@@ -1050,6 +1116,7 @@ pub struct Harness {
     pub vm: ScriptVm,
     pub host: FakeHost,
     pub quests: FakeQuests,
+    pub sounds: FakeSounds,
 }
 
 impl Harness {
@@ -1062,6 +1129,7 @@ impl Harness {
             vm: ScriptVm::new(scripts.source(), Box::new(random)),
             host: FakeHost::default(),
             quests: FakeQuests::default(),
+            sounds: FakeSounds::default(),
         }
     }
 
@@ -1077,6 +1145,7 @@ impl Harness {
             ),
             host: FakeHost::default(),
             quests: FakeQuests::default(),
+            sounds: FakeSounds::default(),
         }
     }
 
@@ -1113,6 +1182,7 @@ impl Harness {
             &mut InstructionBudget::new(instructions),
             &self.host,
             &mut self.quests,
+            &mut self.sounds,
         )
     }
 

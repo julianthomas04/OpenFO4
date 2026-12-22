@@ -1,4 +1,4 @@
-use crate::audio::file_probe::ProbeError;
+use crate::audio::file_probe::SoundProbeError;
 use crate::audio::sound_resolve::{LayersError, SoundError};
 use crate::conditions::ConditionError;
 
@@ -15,7 +15,7 @@ pub enum WeatherAudioError {
     #[error("weather {0} is not one of the weathers whose sounds were loaded")]
     UnknownWeather(usize),
     #[error(transparent)]
-    Probe(#[from] ProbeError),
+    Probe(#[from] SoundProbeError),
 }
 
 impl From<LayersError> for WeatherAudioError {

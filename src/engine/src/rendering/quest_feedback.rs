@@ -5,7 +5,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::game_text::non_blank;
+use super::quest_sounds;
 use crate::assets::db::DbClient;
+use crate::audio::{AudioBackend, AudioSystem, HudSoundEvent};
 use crate::sim::{ObjectiveFlags, QuestKey, QuestNotice, SimWorld};
 use crate::utils::warn_once;
 
@@ -122,6 +124,13 @@ impl QuestTextSource for SimWorld {
     }
 }
 
+/// What the notices of a frame show and sound, each in the order of the notices.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Produced {
+    pub(super) lines: Vec<Arc<str>>,
+    pub(super) sounds: Vec<HudSoundEvent>,
+}
+
 /// Turns the notices of a frame into HUD lines, remembering what it already told the player.
 #[derive(Debug, Default)]
 pub(super) struct QuestFeedback {
@@ -130,6 +139,18 @@ pub(super) struct QuestFeedback {
     objectives: HashMap<(QuestKey, u16), ObjectiveFlags>,
     /// Lines made while the world is hidden; the HUD would expire them before the player sees them.
     held: VecDeque<Arc<str>>,
+    /// Sounds made while the world is hidden; they play when the lines are shown, not outside
+    /// the world where they would be refused.
+    held_sounds: VecDeque<HudSoundEvent>,
+}
+
+fn release_held<T>(held: &mut VecDeque<T>, produced: Vec<T>, world_shown: bool) -> Vec<T> {
+    held.extend(produced);
+    if world_shown {
+        held.drain(..).collect()
+    } else {
+        Vec::new()
+    }
 }
 
 impl QuestFeedback {
@@ -143,23 +164,60 @@ impl QuestFeedback {
     /// The lines to show this frame: the held ones first, then the new ones, in order. Nothing is
     /// released while the world is not shown.
     pub(super) fn release(&mut self, produced: Vec<Arc<str>>, world_shown: bool) -> Vec<Arc<str>> {
-        self.held.extend(produced);
-        if world_shown {
-            self.held.drain(..).collect()
-        } else {
-            Vec::new()
+        release_held(&mut self.held, produced, world_shown)
+    }
+
+    /// Shows the lines and plays the sounds of the notices of a frame, both held while the world
+    /// is hidden and released together. Without `audio` the sounds are dropped.
+    pub(super) fn dispatch<B: AudioBackend>(
+        &mut self,
+        notices: &[QuestNotice],
+        source: &dyn QuestTextSource,
+        world_shown: bool,
+        show_line: impl FnMut(Arc<str>),
+        audio: Option<&mut AudioSystem<B>>,
+    ) {
+        let produced = self.produce(notices.to_vec(), source);
+        self.release(produced.lines, world_shown)
+            .into_iter()
+            .for_each(show_line);
+        let released = self.release_sounds(produced.sounds, world_shown);
+        if let Some(audio) = audio {
+            for event in released {
+                audio.play_hud_event(event);
+            }
         }
     }
 
-    /// The lines for the notices, in order. A quest with a name that the player cannot see gets
-    /// none. A start gives no line.
-    pub(super) fn lines(
+    /// The sounds to play this frame, held and released like the lines.
+    fn release_sounds(
+        &mut self,
+        produced: Vec<HudSoundEvent>,
+        world_shown: bool,
+    ) -> Vec<HudSoundEvent> {
+        release_held(&mut self.held_sounds, produced, world_shown)
+    }
+
+    #[cfg(test)]
+    fn lines(&mut self, notices: Vec<QuestNotice>, source: &dyn QuestTextSource) -> Vec<Arc<str>> {
+        self.produce(notices, source).lines
+    }
+
+    /// The lines and the sounds for the notices, in order. A quest with a name that the player
+    /// cannot see gets no line. A start gives no line. A notice makes the sound of its kind, if
+    /// the kind has one (see `quest_sounds`), whether or not the HUD draws a line for it, but
+    /// only for a quest with a name the player can see: decided by the user, hidden-named and
+    /// unnamed quests are silent until the capture of vanilla is scored.
+    pub(super) fn produce(
         &mut self,
         notices: Vec<QuestNotice>,
         source: &dyn QuestTextSource,
-    ) -> Vec<Arc<str>> {
+    ) -> Produced {
         let mut lines = Vec::new();
+        let mut sounds = Vec::new();
         for notice in notices {
+            let announced =
+                quest_sounds::sound_of(&notice).map(|(quest, event)| (quest.clone(), event));
             match notice {
                 QuestNotice::Started { quest } => {
                     self.objectives.retain(|(owner, _), _| owner != &quest);
@@ -197,8 +255,16 @@ impl QuestFeedback {
                     );
                 }
             }
+            let sound = announced
+                .filter(|(quest, _)| Self::named_and_visible(quest, source))
+                .map(|(_, event)| event);
+            sounds.extend(sound);
         }
-        lines
+        Produced { lines, sounds }
+    }
+
+    fn named_and_visible(quest: &QuestKey, source: &dyn QuestTextSource) -> bool {
+        source.name(quest).is_some() && source.visible(quest)
     }
 
     fn ended(
@@ -289,6 +355,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::audio::hud_rig::{peak_over, rig};
 
     const Q: &str = "000801:Test.esm";
 
@@ -598,6 +665,147 @@ mod tests {
             ["first", "second", "third"]
         );
         assert_eq!(feedback.release(Vec::new(), true), Vec::<Arc<str>>::new());
+    }
+
+    #[test]
+    fn sounds_made_while_the_world_is_hidden_come_out_once_in_order_when_it_is_shown() {
+        let mut feedback = QuestFeedback::new(texts());
+
+        assert_eq!(
+            feedback.release_sounds(vec![HudSoundEvent::QuestStarted], false),
+            []
+        );
+        assert_eq!(
+            feedback.release_sounds(vec![HudSoundEvent::QuestUpdated], false),
+            []
+        );
+        assert_eq!(
+            feedback.release_sounds(Vec::new(), true),
+            [HudSoundEvent::QuestStarted, HudSoundEvent::QuestUpdated]
+        );
+        assert_eq!(feedback.release_sounds(Vec::new(), true), []);
+    }
+
+    fn sounds_of(source: &Fake, notices: Vec<QuestNotice>) -> Vec<&'static str> {
+        QuestFeedback::new(texts())
+            .produce(notices, source)
+            .sounds
+            .into_iter()
+            .map(HudSoundEvent::descriptor)
+            .collect()
+    }
+
+    fn log_updated() -> QuestNotice {
+        QuestNotice::LogUpdated {
+            quest: quest(),
+            stage: 10,
+            entry: 1,
+        }
+    }
+
+    /// Decided by the user (card `d-hud-sound-no-line`): hidden-named and unnamed quests are
+    /// silent until the capture is scored; the sounds of the measured kinds play for the rest.
+    #[test]
+    fn the_notices_of_a_visible_named_quest_play_the_measured_sound_of_their_kind() {
+        let sounds = sounds_of(&visible_fake(), vec![started(), log_updated()]);
+
+        assert_eq!(sounds, ["UIQuestNew", "UIQuestUpdate"]);
+    }
+
+    #[test]
+    fn a_quest_with_a_name_the_player_cannot_see_is_silent() {
+        let hidden = Fake::default().quest(Q, "Hearth", false);
+
+        assert_eq!(
+            sounds_of(&hidden, vec![started(), log_updated()]),
+            [] as [&str; 0]
+        );
+    }
+
+    fn shown_objective_notices() -> [QuestNotice; 2] {
+        [started(), objective(1, true, false, false)]
+    }
+
+    #[test]
+    fn a_frame_with_the_world_shown_shows_the_lines_and_plays_the_sounds_of_its_notices() {
+        let mut feedback = QuestFeedback::new(texts());
+        let mut rig = rig(&["UIQuestNew"]);
+        let mut shown = Vec::new();
+
+        feedback.dispatch(
+            &shown_objective_notices(),
+            &visible_fake(),
+            true,
+            |line| shown.push(line),
+            Some(&mut rig.audio),
+        );
+
+        assert_eq!(as_text(&shown), ["Find the key"]);
+        assert!(peak_over(&mut rig) > 0.0);
+    }
+
+    #[test]
+    fn a_frame_with_the_world_hidden_holds_the_lines_and_the_sounds_until_it_is_shown() {
+        let mut feedback = QuestFeedback::new(texts());
+        let mut rig = rig(&["UIQuestNew"]);
+        let mut shown = Vec::new();
+        let source = visible_fake();
+
+        feedback.dispatch(
+            &shown_objective_notices(),
+            &source,
+            false,
+            |line| shown.push(line),
+            Some(&mut rig.audio),
+        );
+        assert_eq!(as_text(&shown), Vec::<String>::new());
+        assert_eq!(peak_over(&mut rig), 0.0);
+
+        feedback.dispatch(
+            &[],
+            &source,
+            true,
+            |line| shown.push(line),
+            Some(&mut rig.audio),
+        );
+
+        assert_eq!(as_text(&shown), ["Find the key"]);
+        assert!(peak_over(&mut rig) > 0.0);
+    }
+
+    #[test]
+    fn a_frame_without_audio_still_shows_its_lines() {
+        let mut feedback = QuestFeedback::new(texts());
+        let mut shown = Vec::new();
+
+        feedback.dispatch::<kira::backend::mock::MockBackend>(
+            &shown_objective_notices(),
+            &visible_fake(),
+            true,
+            |line| shown.push(line),
+            None,
+        );
+
+        assert_eq!(as_text(&shown), ["Find the key"]);
+    }
+
+    #[test]
+    fn an_unnamed_quest_is_silent() {
+        assert_eq!(
+            sounds_of(&Fake::default(), vec![started(), log_updated()]),
+            [] as [&str; 0]
+        );
+    }
+
+    #[test]
+    fn a_kind_without_a_measured_sound_is_silent() {
+        let notices = vec![
+            QuestNotice::Completed { quest: quest() },
+            QuestNotice::Failed { quest: quest() },
+            objective(1, true, false, false),
+        ];
+
+        assert_eq!(sounds_of(&visible_fake(), notices), [] as [&str; 0]);
     }
 
     #[test]

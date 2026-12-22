@@ -1,25 +1,37 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use glam::Vec3;
 use kira::sound::PlaybackState;
+use kira::track::MainTrackBuilder;
 use kira::{AudioManager, AudioManagerSettings, DefaultBackend};
 
 use super::animation_sounds::AnimationSounds;
 use super::backend::AudioBackend;
 use super::backend_errors::BackendErrorReporter;
+use super::clock::AudioClock;
+use super::diagnostics::AudioDiagnostics;
 use super::error::AudioError;
+use super::event_log::JsonlSink;
+use super::events::{AudioEventRecorder, AudioEventSink};
 use super::footsteps::Footsteps;
+use super::hud_sounds::{HUD_SOUND_SOURCE, HudSoundEvent};
+use super::instances::{InstanceError, SCRIPT_SOUND_CAPACITY, SoundInstances};
 use super::item_sounds::{ItemSoundKind, ItemSounds};
+use super::lazy_resolver::LazySoundResolver;
 use super::music::{MusicCommand, MusicDirector};
 use super::music_output::{MusicOutput, Playing, SoundSettings, open_music_file};
 use super::one_shots::{OneShotSoundError, OneShotSounds};
 use super::place::PlaceSnapshot;
 use super::settings::MenuMusicSettings;
-use super::sfx_output::SfxOutput;
+use super::sfx_output::{SFX_SOUND_CAPACITY, SfxOutput};
+use super::sound_resolve::SoundLength;
+use super::wav_tap::{self, WavTapHandle};
 use super::weather::{WeatherAudio, WeatherAudioInput, WeatherPlay, report_disabled};
 use super::weather_output::WeatherOutput;
 use super::world_music::WorldMusic;
 use super::world_playback::WorldPlayback;
+use crate::assets::db::sound_file_loops::SoundFileLoops;
 use crate::assets::layout;
 use crate::conditions::GameTime;
 use crate::footsteps::FootstepEvent;
@@ -37,6 +49,18 @@ pub struct AudioFrame {
     /// The weather the player is under; `None` where there is none, which leaves the weather
     /// silent.
     pub weather: Option<WeatherAudioInput>,
+    /// Where the listener is, in game units; script sounds with a position fade with the distance
+    /// to it. Its direction is not carried: nothing pans by it yet.
+    pub listener: Option<Vec3>,
+    /// Whether a menu is open, which pauses the sounds of the categories that ask for it.
+    pub menu_open: bool,
+}
+
+/// A script sound that started: its instance id and how long it plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptSoundStart {
+    pub id: u64,
+    pub length: SoundLength,
 }
 
 /// A frame without a place, time or weather, for tests that only follow the phase.
@@ -49,6 +73,8 @@ impl From<Phase> for AudioFrame {
             time: GameTime::at_hour(0.0),
             place: None,
             weather: None,
+            listener: None,
+            menu_open: false,
         }
     }
 }
@@ -58,12 +84,18 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
     manager: AudioManager<B>,
     output: MusicOutput,
     sfx: SfxOutput,
+    /// The sounds scripts start, on a track of their own so that they can never take the room of
+    /// the footsteps and animation sounds.
+    script_output: SfxOutput,
     weather_output: WeatherOutput,
     footsteps: Option<Footsteps>,
     item_sounds: Option<ItemSounds>,
-    animation_sounds: Option<AnimationSounds>,
+    /// The descriptors of the whole catalog, shared by the sounds animations and scripts name.
+    sound_resolver: Option<LazySoundResolver>,
+    animation_sounds: AnimationSounds,
     /// The sound records [`Self::play_sound_once`] plays.
     one_shots: Option<OneShotSounds>,
+    script_sounds: SoundInstances,
     /// `None` while there are no weather sounds, and for good once their data failed.
     weather: Option<WeatherAudio>,
     /// The phase of the latest frame; footsteps, item sounds and weather play only in a gameplay phase.
@@ -75,29 +107,74 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
     audio_dir: PathBuf,
     menu_path: PathBuf,
     /// The time the frames have added up to; plan timers run on it.
-    clock: Duration,
+    plan_time: Duration,
     backend_errors: BackendErrorReporter,
+    events: AudioEventRecorder,
+    /// Declared last: the recording ends when the audio is dropped, after the output has stopped.
+    mix_recording: Option<WavTapHandle>,
 }
 
 impl AudioSystem {
     /// Opens the default audio device. A device that cannot be opened is logged and leaves the
-    /// game silent (`None`); a music file that is missing or cannot be decoded is a broken
-    /// install and an error.
+    /// game silent (`None`), without creating any file of `diagnostics`; a music file that is
+    /// missing or cannot be decoded is a broken install and an error, and so is a file
+    /// `diagnostics` asks for that cannot be written.
     pub fn open_default(
         asset_root: &Path,
         settings: MenuMusicSettings,
+        diagnostics: &AudioDiagnostics,
     ) -> Result<Option<Self>, AudioError> {
-        match Self::new(AudioManagerSettings::default(), asset_root, settings) {
-            Err(AudioError::Device(cause)) => {
-                tracing::error!("audio is disabled, cannot open the audio device: {cause}");
-                Ok(None)
-            }
-            other => other.map(Some),
-        }
+        Self::open_with(
+            |main_track_builder| AudioManagerSettings {
+                main_track_builder,
+                ..AudioManagerSettings::default()
+            },
+            asset_root,
+            settings,
+            diagnostics,
+        )
     }
 }
-
 impl<B: AudioBackend> AudioSystem<B> {
+    /// `open_default` for any backend: `manager_settings` makes the backend's settings around the
+    /// main track, which carries the effects `diagnostics` asks for.
+    pub(super) fn open_with(
+        manager_settings: impl FnOnce(MainTrackBuilder) -> AudioManagerSettings<B>,
+        asset_root: &Path,
+        settings: MenuMusicSettings,
+        diagnostics: &AudioDiagnostics,
+    ) -> Result<Option<Self>, AudioError> {
+        let mut main_track = MainTrackBuilder::new();
+        let clock = diagnostics.is_requested().then(|| {
+            let (effect, clock) = AudioClock::new();
+            main_track.add_effect(effect);
+            clock
+        });
+        let recording = diagnostics.mix_wav.as_deref().map(|path| {
+            let (effect, recording) = wav_tap::create(path);
+            main_track.add_effect(effect);
+            recording
+        });
+        let mut audio = match Self::new(manager_settings(main_track), asset_root, settings) {
+            Err(AudioError::Device(cause)) => {
+                tracing::error!("audio is disabled, cannot open the audio device: {cause}");
+                if diagnostics.is_requested() {
+                    tracing::warn!("audio diagnostics ignored: no audio device");
+                }
+                return Ok(None);
+            }
+            other => other?,
+        };
+        if let (Some(path), Some(clock)) = (diagnostics.event_log.as_deref(), clock) {
+            audio.set_event_sink(Box::new(JsonlSink::create(path)?), clock);
+        }
+        let events = audio.events.clone();
+        audio.mix_recording = recording
+            .map(|recording| recording.start(events))
+            .transpose()?;
+        diagnostics.announce();
+        Ok(Some(audio))
+    }
     pub fn new(
         manager_settings: AudioManagerSettings<B>,
         asset_root: &Path,
@@ -110,18 +187,22 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
         let mut manager = AudioManager::new(manager_settings)
             .map_err(|error| AudioError::Device(B::describe_setup_error(&error)))?;
-        let output = MusicOutput::new(&mut manager)?;
-        let sfx = SfxOutput::new(&mut manager, audio_dir.clone())?;
+        let output = MusicOutput::new(&mut manager, audio_dir.clone())?;
+        let sfx = SfxOutput::new(&mut manager, audio_dir.clone(), SFX_SOUND_CAPACITY)?;
+        let script_output = SfxOutput::new(&mut manager, audio_dir.clone(), SCRIPT_SOUND_CAPACITY)?;
         let weather_output = WeatherOutput::new(&mut manager, audio_dir.clone())?;
         Ok(Self {
             manager,
             output,
             sfx,
+            script_output,
             weather_output,
             footsteps: None,
             item_sounds: None,
-            animation_sounds: None,
+            sound_resolver: None,
+            animation_sounds: AnimationSounds::default(),
             one_shots: None,
+            script_sounds: SoundInstances::default(),
             weather: None,
             phase: Phase::MainMenu,
             menu: None,
@@ -130,9 +211,23 @@ impl<B: AudioBackend> AudioSystem<B> {
             settings,
             audio_dir,
             menu_path,
-            clock: Duration::ZERO,
+            plan_time: Duration::ZERO,
             backend_errors: BackendErrorReporter::default(),
+            events: AudioEventRecorder::default(),
+            mix_recording: None,
         })
+    }
+
+    /// Records what the audio plays to `sink` from now on, stamped by `clock`, which counts the
+    /// frames the backend renders (see `audio::clock`) and has to be driven by an effect on the
+    /// main track.
+    pub fn set_event_sink(&mut self, sink: Box<dyn AudioEventSink>, clock: AudioClock) {
+        let events = AudioEventRecorder::new(sink, clock);
+        self.output.set_events(events.clone());
+        self.sfx.set_events(events.clone());
+        self.script_output.set_events(events.clone());
+        self.weather_output.set_events(events.clone());
+        self.events = events;
     }
 
     /// Lets the world music play from `Phase::Revealing` on.
@@ -150,9 +245,10 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.item_sounds = Some(sounds);
     }
 
-    /// Lets `play_animation_sound` play the sounds animations name.
-    pub fn set_animation_sounds(&mut self, sounds: AnimationSounds) {
-        self.animation_sounds = Some(sounds);
+    /// Sets the resolver of the sound descriptors that `play_animation_sound` and
+    /// `play_script_sound` play from.
+    pub fn set_sound_resolver(&mut self, resolver: LazySoundResolver) {
+        self.sound_resolver = Some(resolver);
     }
 
     /// Lets `play_sound_once` play the sound records of `sounds`.
@@ -174,7 +270,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         event: FootstepEvent,
         material: Option<u32>,
     ) -> Result<(), AudioError> {
-        if !in_world(self.phase) {
+        if !self.phase.in_world() {
             return Ok(());
         }
         let Some(footsteps) = &mut self.footsteps else {
@@ -190,7 +286,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// and while no item sounds are set, like `play_footstep`. An error is fatal: item sound data
     /// that cannot be used, or a file that cannot be decoded or played.
     pub fn play_item_sound(&mut self, item: &str, kind: ItemSoundKind) -> Result<(), AudioError> {
-        if !in_world(self.phase) {
+        if !self.phase.in_world() {
             return Ok(());
         }
         let Some(sounds) = &mut self.item_sounds else {
@@ -202,19 +298,112 @@ impl<B: AudioBackend> AudioSystem<B> {
         Ok(())
     }
 
+    /// Tells the script sounds where the listener is now (game units), between two syncs, so a
+    /// sound that a script starts before the next one has a listener to be heard from.
+    pub fn set_listener(&mut self, listener: Vec3) {
+        self.script_sounds.set_listener(listener);
+    }
+
+    /// Lets script sounds loop where the installer found the loop points of their files.
+    pub fn set_sound_loops(&mut self, loops: SoundFileLoops) {
+        self.script_sounds.set_loops(loops);
+    }
+
+    /// Starts the sound of the descriptor with the editor id `descriptor` for `script` and returns
+    /// the id of the instance, or 0 when it cannot start (an error logged once per script and
+    /// descriptor, never fatal). With a `source` in game units it stands there, fixed, and fades
+    /// with its distance to the listener; without one it sounds at the listener.
+    pub fn play_script_sound(
+        &mut self,
+        script: &str,
+        descriptor: &str,
+        source: Option<Vec3>,
+    ) -> u64 {
+        if !self.phase.in_world() {
+            return self.script_sounds.refuse(
+                script,
+                descriptor,
+                &InstanceError::NotInWorld(self.phase),
+            );
+        }
+        self.script_sounds.play(
+            &mut self.script_output,
+            self.sound_resolver.as_mut(),
+            script,
+            descriptor,
+            source,
+        )
+    }
+
+    /// Plays the sound descriptor `form_key` for `script` like `play_script_sound`, and says how
+    /// long it plays; none when it did not start (an error is logged once per script and
+    /// descriptor).
+    pub fn start_script_sound(
+        &mut self,
+        script: &str,
+        form_key: &str,
+        source: Option<Vec3>,
+    ) -> Option<ScriptSoundStart> {
+        let name = self.descriptor_name(form_key);
+        let id = self.play_script_sound(script, &name, source);
+        let length = self.script_sounds.length_of(id)?;
+        Some(ScriptSoundStart { id, length })
+    }
+
+    /// The editor id of the sound descriptor `form_key`, or the key itself when it has none.
+    fn descriptor_name(&self, form_key: &str) -> String {
+        self.sound_resolver
+            .as_ref()
+            .and_then(|resolver| resolver.editor_id_of(form_key))
+            .unwrap_or(form_key)
+            .to_owned()
+    }
+
+    /// Refuses the sound `form_key` of `script` because its `source` stands nowhere the data
+    /// knows: an error once per script and descriptor, and no sound.
+    pub fn refuse_unplaced_script_sound(&mut self, script: &str, form_key: &str, source: &str) {
+        let name = self.descriptor_name(form_key);
+        let error = InstanceError::UnplacedSource(source.to_owned());
+        self.script_sounds.refuse(script, &name, &error);
+    }
+
+    /// Plays the sound of an event the HUD announces, at the listener, on the track of the script
+    /// sounds. Dropped outside the world like them; a sound that cannot play is an error logged
+    /// once per event, never fatal.
+    pub fn play_hud_event(&mut self, event: HudSoundEvent) {
+        self.play_script_sound(HUD_SOUND_SOURCE, event.descriptor(), None);
+    }
+
+    /// Whether the script sound instance `id` still plays.
+    pub fn is_script_sound_live(&self, id: u64) -> bool {
+        self.script_sounds.length_of(id).is_some()
+    }
+
+    /// Cuts the script sound instance `id`; an unknown or finished id is ignored.
+    pub fn stop_script_sound(&mut self, id: u64) {
+        self.script_sounds.stop(&self.script_output, id);
+    }
+
+    /// Sets the volume of the script sound instance id (linear, 0 to 1, on top of its descriptor's
+    /// gain); an unknown or finished id is ignored.
+    pub fn set_script_sound_volume(&mut self, id: u64, volume: f32) {
+        self.script_sounds
+            .set_volume(&self.script_output, id, volume);
+    }
+
     /// Plays the sound the animation names by the editor id of its descriptor; dropped outside the
     /// gameplay phases (`in_world`) and while no animation sounds are set, like `play_footstep`. A name that cannot be played is silent (see `AnimationSounds`); a file that
     /// cannot be decoded or played is a fatal error.
     pub fn play_animation_sound(&mut self, name: &str) -> Result<(), AudioError> {
-        if !in_world(self.phase) {
+        if !self.phase.in_world() {
             tracing::debug!("animation sound {name} dropped in phase {:?}", self.phase);
             return Ok(());
         }
-        let Some(sounds) = &mut self.animation_sounds else {
-            tracing::debug!("animation sound {name} dropped: no animation sounds are set");
+        let Some(resolver) = &mut self.sound_resolver else {
+            tracing::debug!("animation sound {name} dropped: no sound resolver is set");
             return Ok(());
         };
-        for layer in sounds.sound(name) {
+        for layer in self.animation_sounds.sound(resolver, name) {
             self.sfx.play_layer(&layer)?;
         }
         Ok(())
@@ -225,7 +414,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// `play_item_sound`. An error is fatal: a descriptor that is not among the sounds set, or a
     /// file that cannot be decoded or played.
     pub fn play_sound_once(&mut self, descriptor: &str) -> Result<(), AudioError> {
-        if !in_world(self.phase) {
+        if !self.phase.in_world() {
             return Ok(());
         }
         let Some(sounds) = &mut self.one_shots else {
@@ -245,9 +434,15 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// weather sound data that fails turns the weather sounds off (see `WeatherOutput`).
     pub fn sync(&mut self, frame: impl Into<AudioFrame>) -> Result<(), AudioError> {
         let frame = frame.into();
-        self.clock += frame.dt;
+        self.plan_time += frame.dt;
+        self.events.advance();
         self.phase = frame.phase;
         self.report_backend_errors();
+        if !frame.phase.in_world() {
+            self.script_sounds.stop_all(&self.script_output);
+        }
+        self.script_sounds.update(frame.listener, frame.menu_open);
+        self.script_sounds.remove_finished();
         self.check_music_streams()?;
         for command in self.director.update(frame.phase) {
             self.apply(command)?;
@@ -255,7 +450,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         if let Some(world) = &mut self.world {
             world.sync(
                 &mut self.output,
-                self.clock,
+                self.plan_time,
                 frame.time,
                 frame.place.as_ref(),
             )?;
@@ -291,6 +486,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.world
             .as_ref()
             .map_or_else(Vec::new, WorldPlayback::sound_file_names)
+    }
+
+    #[cfg(test)]
+    pub(super) fn live_script_sounds(&self) -> usize {
+        self.script_sounds.len()
     }
 
     #[cfg(test)]
@@ -350,7 +550,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     fn fade_out_menu(&mut self) {
         let fade = self.settings.fade;
         if let Some(menu) = &mut self.menu {
-            menu.stop(fade);
+            self.output.stop(menu, fade);
         }
     }
 
@@ -367,8 +567,8 @@ impl<B: AudioBackend> AudioSystem<B> {
         let Some(weather) = &mut self.weather else {
             return WeatherPlay::default();
         };
-        let input = input.filter(|_| in_world(self.phase));
-        match weather.update(input, time, self.clock) {
+        let input = input.filter(|_| self.phase.in_world());
+        match weather.update(input, time, self.plan_time) {
             Ok(play) => play,
             Err(error) => {
                 report_disabled(&error);
@@ -391,9 +591,4 @@ impl<B: AudioBackend> AudioSystem<B> {
             tracing::error!("{line}");
         }
     }
-}
-
-/// The phases the world plays in: its music, its footsteps and its weather.
-fn in_world(phase: Phase) -> bool {
-    matches!(phase, Phase::Revealing | Phase::InGame)
 }

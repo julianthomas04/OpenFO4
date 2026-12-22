@@ -136,6 +136,8 @@ impl Replay {
                 time: GameTime::at_hour(HOUR),
                 place,
                 weather: None,
+                listener: None,
+                menu_open: false,
             })
             .unwrap();
         render_buffer(&mut self.audio);

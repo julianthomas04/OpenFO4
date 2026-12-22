@@ -49,7 +49,7 @@ namespace InstallerTests.Progress
                 [InstallSteps.CopyGameData] = 2,
                 [InstallSteps.BakePalettes] = 1,
                 [InstallSteps.ScanLodWater] = 1,
-                [InstallSteps.FinalizeDatabase] = 6,
+                [InstallSteps.FinalizeDatabase] = 7,
             }, known);
         }
 

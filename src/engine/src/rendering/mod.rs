@@ -7,6 +7,7 @@ pub mod animated_objects;
 mod animation_audio;
 #[cfg(test)]
 mod attack_p5_quest_texts;
+mod audio_diagnostics;
 mod auto_activate;
 mod auto_anim;
 mod auto_character;
@@ -84,6 +85,7 @@ pub mod placed_light;
 pub mod post;
 mod quest_feedback;
 mod quest_panel;
+mod quest_sounds;
 mod quick_loot_input;
 pub mod ragdoll_debug_panel;
 pub mod ragdoll_objects;
@@ -112,6 +114,7 @@ pub mod shadows;
 pub mod shot;
 pub mod skeleton_overlay;
 pub mod skinning;
+mod sound_data;
 pub(crate) mod srgb;
 mod startup_reads;
 mod stream_settle;
@@ -261,7 +264,7 @@ use crate::water_world::{Scope as WaterScope, SharedWaterWorld, WaterWorld, phys
 use activation::{Activation, TeleportRefusal, teleport_gate};
 use addon_nodes::AddonFx;
 use animated_objects::AnimatedObjects;
-use animation_audio::{load_animation_sounds, play_player_sounds};
+use animation_audio::play_player_sounds;
 use auto_activate::AutoActivate;
 use auto_anim::AutoAnim;
 use auto_character::AutoCharacters;
@@ -301,6 +304,7 @@ use refusal_texts::{RefusalMessages, apply_each};
 use reveal_texture_check::{Draw, RevealTextureCheck};
 use rollover_prompt::RolloverPrompt;
 use shaders::startup::EffectValidation;
+use sound_data::{load_animation_sounds, load_sound_file_loops};
 use startup_reads::StartupDbReads;
 use ui_colour::UiColourSet;
 use ui_fonts::UiFonts;
@@ -882,6 +886,10 @@ pub struct State {
     auto_anim: AutoAnim,
     /// The Papyrus virtual machine and the scripted references it runs.
     scripts: script_link::ScriptLink,
+    /// Where the lengths of script sounds come from when there is no audio device.
+    sound_timing: Option<script_link::SoundTiming>,
+    /// Where the references scripts start sounds at were placed, wherever their cells are.
+    placed_positions: script_link::PlacedPositions,
     /// Dev override (`OPENFO4_AUTO_CHARACTER`): spawn skinned characters playing given clips.
     auto_characters: AutoCharacters,
     reveal_texture_check: RevealTextureCheck,
@@ -2374,6 +2382,7 @@ impl State {
         let mut audio = AudioSystem::open_default(
             Path::new(asset_server.asset_location()),
             settings.menu_music,
+            &audio_diagnostics::from_env(),
         )?;
         if let Some(audio) = &mut audio {
             let world_music = load_world_music(
@@ -2405,12 +2414,15 @@ impl State {
             ) {
                 audio.set_item_sounds(item_sounds);
             }
-            if let Some(animation_sounds) = load_animation_sounds(
+            if let Some(sound_resolver) = load_animation_sounds(
                 &db_path,
                 Path::new(&layout::audio_dir(asset_server.asset_location())),
                 seed_from_clock(),
             ) {
-                audio.set_animation_sounds(animation_sounds);
+                audio.set_sound_resolver(sound_resolver);
+            }
+            if let Some(loops) = load_sound_file_loops(&db_path) {
+                audio.set_sound_loops(loops);
             }
             if let Some(weather_sounds) =
                 weather_library.as_ref().map(sound_table).and_then(|table| {
@@ -2424,6 +2436,15 @@ impl State {
                 audio.set_weather(weather_sounds);
             }
         }
+        let sound_timing = audio.is_none().then(|| {
+            load_animation_sounds(
+                &db_path,
+                Path::new(&layout::audio_dir(asset_server.asset_location())),
+                seed_from_clock(),
+            )
+        });
+        let sound_timing = sound_timing.flatten().map(script_link::SoundTiming::new);
+        let placed_positions = script_link::PlacedPositions::open(&db_path);
         let menu_video = MenuVideo::new(
             settings.menu_video,
             Path::new(asset_server.asset_location()),
@@ -2692,6 +2713,8 @@ impl State {
             ragdoll_objects: RagdollObjects::default(),
             auto_anim: AutoAnim::from_env(),
             scripts,
+            sound_timing,
+            placed_positions,
             auto_characters: AutoCharacters::from_env(),
             reveal_texture_check: RevealTextureCheck::default(),
             sim,
@@ -4503,10 +4526,14 @@ impl State {
     /// notice (the HUD feedback holds its lines while the world is hidden). Called every frame,
     /// also with no notices. `world_shown` is whether the player can see the world this frame.
     fn dispatch_quest_notices(&mut self, notices: &[QuestNotice], world_shown: bool) {
-        let lines = self.quest_feedback.lines(notices.to_vec(), &self.sim);
-        for line in self.quest_feedback.release(lines, world_shown) {
-            self.hud.show_message(line);
-        }
+        let hud = &mut self.hud;
+        self.quest_feedback.dispatch(
+            notices,
+            &self.sim,
+            world_shown,
+            |line| hud.show_message(line),
+            self.audio.as_mut(),
+        );
     }
 
     fn play_animation_sounds(&mut self) -> Result<(), AudioError> {
@@ -4541,6 +4568,9 @@ impl State {
     fn sync_audio(&mut self, dt: f32) -> Result<(), AudioError> {
         self.play_footsteps()?;
         self.play_animation_sounds()?;
+        if !self.flow.phase().in_world() {
+            self.scripts.sounds_cut();
+        }
         if self.audio.is_none() {
             return Ok(());
         }
@@ -4563,6 +4593,8 @@ impl State {
             },
             place,
             weather,
+            listener: Some(crate::bethesda_space::position_from_engine(self.camera.eye)),
+            menu_open: phase.shows_menu() || self.pipboy_open(),
         };
         match &mut self.audio {
             Some(audio) => audio.sync(frame),

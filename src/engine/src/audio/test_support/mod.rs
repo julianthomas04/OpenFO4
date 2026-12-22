@@ -3,22 +3,28 @@
 
 mod audio_files;
 pub mod catalog;
+mod events;
 mod flac;
 pub mod footsteps;
 pub mod item_sounds;
 mod log_capture;
 mod meter;
 mod mock_audio;
+mod no_device;
 pub mod weather;
 
 pub use audio_files::write_audio_file;
-pub use flac::{sine_flac, undecodable_flac};
+pub use events::{MemorySink, RecordedEvents, memory_sink};
+pub use flac::{
+    flac_of_samples, sine_flac, sine_flac_stating_no_length, stereo_sine_flac, undecodable_flac,
+};
 pub use log_capture::SharedBuffer;
 pub use meter::{PeakMeterBuilder, PeakReader, peak_meter};
 pub use mock_audio::{
     MockAudio, mock_manager_settings, peak_when_heard, render, render_buffer, render_manager,
     render_manager_buffer, render_manager_paced, render_paced, wait_until,
 };
+pub use no_device::NoDeviceBackend;
 
 pub const SAMPLE_RATE: u32 = 8000;
 /// Half a second of audio at `SAMPLE_RATE`.

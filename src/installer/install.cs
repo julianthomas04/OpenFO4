@@ -239,10 +239,17 @@ if (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal))
                     LodWaterStage.Run(Path.Combine(fo4Location, "Data"), dbOnlyPath);
                     LodBackfill.Run(dbOnlyPath, meshesOut);
                     DoorTriggerBounds.RunOnGame(dbOnlyPath, Path.Combine(fo4Location, "Data"));
+                    AssetConverter.Audio.SoundFileLoops.RunOnGame(dbOnlyPath, Path.Combine(fo4Location, "Data"));
                     ModelPathNormalizer.Run(dbOnlyPath);
                     Console.WriteLine($"Database rebuilt at {dbOnlyPath}");
                     return true;
                 });
+                return;
+            }
+        case "sound-loops-only":
+            {
+                // Dev-only refill of sound_file_loops from the smpl chunks of the game's sound archives, in the existing database.
+                AssetConverter.Audio.SoundFileLoops.RunOnGame(Path.Combine(dataOut, "data.db"), Path.Combine(fo4Location, "Data"));
                 return;
             }
         case "lod-water-only":

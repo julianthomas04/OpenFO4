@@ -3,8 +3,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::*;
+use crate::assets::db::animation_sounds::AnimationSoundCatalog;
 use crate::assets::db::sound_catalog::SoundCatalog;
-use crate::audio::file_probe::ProbeError;
+use crate::audio::file_probe::{ProbeError, SoundProbeError};
+use crate::audio::lazy_resolver::LazySoundResolver;
+use crate::audio::sound_resolve::LayersError;
 use crate::audio::sound_resolve::SoundError;
 use crate::audio::test_support::footsteps::{
     DIRT_FIRST_PERSON_FILES, DIRT_QUIET_FILE, SNEAK_FILE, STONE_FILE, all_files,
@@ -52,11 +55,30 @@ fn install() -> tempfile::TempDir {
     root
 }
 
-fn sounds_of(root: &Path, catalog: AnimationSoundCatalog) -> AnimationSounds {
-    AnimationSounds::new(catalog, root.join("audio"), SEED)
+/// The sounds animations play and the resolver they ask.
+pub(super) struct Sounds {
+    pub(super) resolver: LazySoundResolver,
+    pub(super) animation: AnimationSounds,
 }
 
-fn sounds(root: &Path) -> AnimationSounds {
+impl Sounds {
+    pub(super) fn sound(&mut self, name: &str) -> Vec<LayerPlay> {
+        self.animation.sound(&mut self.resolver, name)
+    }
+
+    pub(super) fn try_sound(&mut self, name: &str) -> Result<Vec<LayerPlay>, AnimationSoundError> {
+        AnimationSounds::try_sound(&mut self.resolver, name)
+    }
+}
+
+fn sounds_of(root: &Path, catalog: AnimationSoundCatalog) -> Sounds {
+    Sounds {
+        resolver: LazySoundResolver::new(catalog, root.join("audio"), SEED),
+        animation: AnimationSounds::default(),
+    }
+}
+
+fn sounds(root: &Path) -> Sounds {
     sounds_of(root, catalog())
 }
 
@@ -144,7 +166,10 @@ mod resolving {
         write_audio_file(root.path(), STONE_FILE, &[]);
         let error = sounds(root.path()).try_sound(STONE_NAME).unwrap_err();
         assert!(
-            matches!(error, AnimationSoundError::Probe(ProbeError::Open { .. })),
+            matches!(
+                error,
+                AnimationSoundError::Probe(SoundProbeError::Probe(ProbeError::Open { .. }))
+            ),
             "{error}"
         );
     }
@@ -194,7 +219,7 @@ mod playback {
         let (manager_settings, peak) = mock_manager_settings(SAMPLE_RATE);
         let mut audio = AudioSystem::new(manager_settings, root.path(), settings()).unwrap();
         if with_sounds {
-            audio.set_animation_sounds(sounds(root.path()));
+            audio.set_sound_resolver(sounds(root.path()).resolver);
         }
         (audio, peak)
     }

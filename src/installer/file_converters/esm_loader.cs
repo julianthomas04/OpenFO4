@@ -644,6 +644,9 @@ namespace AssetConverter
             ("music_types", "fade_seconds", "REAL"),
             ("music_tracks", "file_key", "TEXT"),
             ("music_tracks", "anam_path", "TEXT"),
+            ("music_tracks", "loop_begin", "REAL"),
+            ("music_tracks", "loop_end", "REAL"),
+            ("music_tracks", "loop_count", "INTEGER"),
             ("region_music", "record_order", "INTEGER NOT NULL DEFAULT 0"),
             ("music_track_conditions", "flags", "INTEGER NOT NULL DEFAULT 0"),
             ("sound_descriptor_conditions", "flags", "INTEGER NOT NULL DEFAULT 0"),
@@ -657,6 +660,25 @@ namespace AssetConverter
             ("sound_descriptors", "looping_flags", "INTEGER"),
             ("sound_output_models", "output_type", "INTEGER"),
             ("sound_output_models", "static_attenuation_db", "REAL"),
+            ("sound_output_models", "flags", "INTEGER"),
+            ("sound_output_models", "reverb_send_percent", "INTEGER"),
+            ("sound_output_models", "effect_chain", "TEXT"),
+            ("sound_output_models", "fade_in_start", "REAL"),
+            ("sound_output_models", "fade_in_end", "REAL"),
+            ("sound_output_models", "fade_out_start", "REAL"),
+            ("sound_output_models", "fade_out_end", "REAL"),
+            ("sound_output_models", "fade_in_curve_1", "INTEGER"),
+            ("sound_output_models", "fade_in_curve_2", "INTEGER"),
+            ("sound_output_models", "fade_in_curve_3", "INTEGER"),
+            ("sound_output_models", "fade_in_curve_4", "INTEGER"),
+            ("sound_output_models", "fade_out_curve_1", "INTEGER"),
+            ("sound_output_models", "fade_out_curve_2", "INTEGER"),
+            ("sound_output_models", "fade_out_curve_3", "INTEGER"),
+            ("sound_output_models", "fade_out_curve_4", "INTEGER"),
+            ("sound_categories", "menu_slider", "TEXT"),
+            ("sound_categories", "min_frequency_multiplier", "REAL"),
+            ("sound_categories", "sidechain_target_multiplier", "REAL"),
+            ("audio_category_snapshots", "priority", "INTEGER"),
             ("footsteps", "tag", "TEXT"),
             ("footsteps", "impact_data_set", "TEXT"),
             ("impacts", "player_sound", "TEXT"),
@@ -4036,8 +4058,9 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(ISoundCategoryGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            const string sql = @"INSERT OR REPLACE INTO sound_categories (form_key, editor_id, flags, parent, static_attenuation, default_menu_volume)
-                VALUES (@FormKey, @EditorId, @Flags, @Parent, @StaticAtten, @DefaultVol)";
+            const string sql = @"INSERT OR REPLACE INTO sound_categories
+                    (form_key, editor_id, flags, parent, static_attenuation, default_menu_volume, menu_slider, min_frequency_multiplier, sidechain_target_multiplier)
+                VALUES (@FormKey, @EditorId, @Flags, @Parent, @StaticAtten, @DefaultVol, @MenuSlider, @MinFrequencyMultiplier, @SidechainTargetMultiplier)";
             await conn.ExecuteAsync(sql, new
             {
                 FormKey = formKey,
@@ -4045,7 +4068,10 @@ namespace AssetConverter
                 Flags = SafeSerialize(record.Flags),
                 Parent = record.Parent.IsNull ? (string?)null : record.Parent.FormKey.ToString(),
                 StaticAtten = (double?)record.StaticVolumeMultiplier,
-                DefaultVol = (double?)record.DefaultMenuVolume
+                DefaultVol = (double?)record.DefaultMenuVolume,
+                MenuSlider = LinkKey.Text(record.MenuSlider),
+                MinFrequencyMultiplier = (double?)record.MinFrequencyMultiplier,
+                SidechainTargetMultiplier = (double?)record.SidechainTargetMultiplier,
             }, transaction);
         }
     }
