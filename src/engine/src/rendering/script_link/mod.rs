@@ -273,13 +273,15 @@ enum Cause {
     Script,
     /// The engine, served as it comes.
     Engine,
+    /// The world as the engine raises it: held until the scripts are released.
+    World,
 }
 
 impl Cause {
     fn origin(self) -> Origin {
         match self {
             Self::Script => Origin::GameStart,
-            Self::Engine => Origin::Engine,
+            Self::Engine | Self::World => Origin::Engine,
         }
     }
 }
@@ -359,6 +361,9 @@ pub(crate) struct ScriptLink {
     triggers: TriggerOccupancy,
     /// Foreground work, always served first.
     queue: VecDeque<Work>,
+    /// What the world raised before the scripts were released, in the order it was raised; it
+    /// joins the back of `queue` at the release.
+    held: VecDeque<Work>,
     /// The attaches of the persistent references at session start (and the preloads they
     /// need), served only while `queue` is empty, so a drawn cell never waits behind them.
     startup: VecDeque<Work>,
@@ -410,6 +415,7 @@ impl ScriptLink {
             world: ScriptWorld::new(enables.0, enables.1),
             triggers: TriggerOccupancy::default(),
             queue: VecDeque::new(),
+            held: VecDeque::new(),
             startup: VecDeque::new(),
             pending_startup: HashMap::new(),
             persistent: None,
@@ -437,6 +443,7 @@ impl ScriptLink {
             world: ScriptWorld::new(overlay, EnableIndex::default()),
             triggers: TriggerOccupancy::default(),
             queue: VecDeque::new(),
+            held: VecDeque::new(),
             startup: VecDeque::new(),
             pending_startup: HashMap::new(),
             persistent: None,
@@ -514,7 +521,7 @@ impl ScriptLink {
     #[cfg(test)]
     pub(crate) fn queued(&self) -> usize {
         let unhanded = self.handing_over.as_ref().map_or(0, HandOver::remaining);
-        self.queue.len() + self.startup.len() + unhanded
+        self.queue.len() + self.held.len() + self.startup.len() + unhanded
     }
 
     /// Follows cells in and out of the world. Returns the references a script disabled whose
@@ -643,7 +650,7 @@ impl ScriptLink {
             event,
             key,
             vec![EventArg::Form(PLAYER_REF.to_owned())],
-            Cause::Engine,
+            Cause::World,
         );
     }
 
@@ -799,7 +806,8 @@ impl ScriptLink {
 
     /// Queues `event` for the scripts of an attached reference, behind its attach, and for the
     /// scripts of the aliases holding the reference. The aliases are read when the event is
-    /// served (see `serve`), not now: an alias filled since the last frame is not known yet.
+    /// served (see `serve`), not now: an alias filled since the last frame is not known yet. What
+    /// the world raises before the scripts are released waits in `held` instead.
     fn post(&mut self, event: &'static str, key: &str, args: Vec<EventArg>, cause: Cause) {
         self.hand_over_now(key);
         let attached = self.world.state(key).is_some_and(|state| state.attached);
@@ -807,7 +815,12 @@ impl ScriptLink {
             self.promote(key);
         }
         let holders = self.quest_events.holders_of(key).to_vec();
-        self.queue.push_back(Work::Post {
+        let lane = if cause == Cause::World && !self.is_released() {
+            &mut self.held
+        } else {
+            &mut self.queue
+        };
+        lane.push_back(Work::Post {
             event,
             key: key.to_owned(),
             args,

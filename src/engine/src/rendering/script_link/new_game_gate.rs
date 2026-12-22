@@ -99,7 +99,14 @@ impl ScriptLink {
             return;
         }
         match self.gate.release() {
-            Ok(()) => tracing::info!(target: LOG_TARGET, "new game: the scripts are released"),
+            Ok(()) => {
+                tracing::info!(
+                    target: LOG_TARGET,
+                    "new game: the scripts are released; {} held events follow the begin's own",
+                    self.held.len()
+                );
+                self.queue.extend(self.held.drain(..));
+            }
             Err(error) => tracing::error!(target: LOG_TARGET, "new game: {error}"),
         }
     }

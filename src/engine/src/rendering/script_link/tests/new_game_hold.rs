@@ -1,7 +1,7 @@
 //! Before the new game has begun, what the engine raises for scripts is held and delivered after
 //! the begin; the game start's own stacks run on a clock of their own.
 
-use super::quest_seam::{quest, with_stage};
+use super::quest_seam::{quest, with_alias, with_stage};
 use super::*;
 use crate::assets::db::quests::Quest;
 use crate::assets::db::scripts::QuestAttachment;
@@ -9,6 +9,10 @@ use crate::papyrus::test_pex::float;
 use crate::papyrus::test_vm::wait;
 use crate::rendering::new_game::begin_when_ready;
 use crate::rendering::script_link::QuestScripts;
+use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerVolume, VolumeSource};
+use crate::sim::PlayerCapsuleSpec;
+use glam::Vec3;
+use rapier3d::prelude::{Pose, SharedShape};
 
 const START_GAME_QUEST: &str = "0A0001:Test.esm";
 const START_GAME_ENABLED: u32 = 0x1;
@@ -32,6 +36,13 @@ fn quest_attachment(owner: &str, kind: &str, script: &str) -> QuestAttachment {
 
 /// A closed link of these scripts, its quest system knowing the start-game quest and `quests`.
 fn closed_link(scripts: Scripts, attachments: Vec<QuestAttachment>, quests: Vec<Quest>) -> Linked {
+    let mut installed = vec![start_game_quest()];
+    installed.extend(quests);
+    closed_link_of(scripts, attachments, installed)
+}
+
+/// A closed link of these scripts, its quest system knowing `installed` only.
+fn closed_link_of(scripts: Scripts, attachments: Vec<QuestAttachment>, installed: Vec<Quest>) -> Linked {
     let link = ScriptLink::new(
         scripts.source(),
         Box::new(ScriptedRandom::silent()),
@@ -40,8 +51,6 @@ fn closed_link(scripts: Scripts, attachments: Vec<QuestAttachment>, quests: Vec<
     )
     .with_quest_scripts(QuestScripts::from_attachments(attachments));
     let mut linked = closed(link);
-    let mut installed = vec![start_game_quest()];
-    installed.extend(quests);
     super::quest_seam::install(&mut linked.sim, installed);
     linked.sim.set_quest_script_events(true);
     linked
@@ -74,6 +83,65 @@ fn messages_of_ticks(link: &mut Linked, dt: f32, count: u32) -> Vec<EngineAction
     (0..count)
         .flat_map(|_| link.tick_with_budget(dt, &mut InstructionBudget::new(100_000)))
         .filter(|action| matches!(action, EngineAction::Message(_)))
+        .collect()
+}
+
+const FAR: Vec3 = Vec3::new(1000.0, 0.0, 0.0);
+
+fn volume(key: &str, center: Vec3) -> TriggerVolume {
+    TriggerVolume::new(
+        key.to_owned(),
+        VolumeSource::Primitive,
+        Pose::from_translation(center),
+        SharedShape::cuboid(10.0, 10.0, 10.0),
+    )
+}
+
+fn player_at(center: Vec3) -> PlayerCapsule {
+    PlayerCapsule::new(&PlayerCapsuleSpec {
+        center,
+        half_cylinder: 3.8,
+        radius: 2.5,
+    })
+}
+
+/// A cell of trigger references, each with a volume at its center and one script.
+fn trigger_cell(triggers: &[(&str, Vec3, AttachedScript)]) -> Arc<CellScripts> {
+    Arc::new(CellScripts {
+        placements: triggers
+            .iter()
+            .map(|(key, _, _)| placement(key, true))
+            .collect(),
+        scripts: triggers
+            .iter()
+            .map(|(key, _, script)| ((*key).to_owned(), vec![script.clone()]))
+            .collect(),
+        triggers: triggers
+            .iter()
+            .map(|(key, center, _)| volume(key, *center))
+            .collect(),
+        ..CellScripts::default()
+    })
+}
+
+/// Says `<name> enter` and `<name> leave` as the player crosses its volume.
+fn crossing_script(name: &str, parent: &str) -> ObjectBuilder {
+    let crossing = |event: &str, text: String| {
+        notify(func(event).param("akActionRef", "ObjectReference"), &text)
+    };
+    script(name)
+        .parent(parent)
+        .function(crossing("OnTriggerEnter", format!("{name} enter")))
+        .function(crossing("OnTriggerLeave", format!("{name} leave")))
+}
+
+fn texts_of(actions: &[EngineAction]) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            EngineAction::Message(text) => Some(text.clone()),
+            _ => None,
+        })
         .collect()
 }
 
@@ -360,5 +428,289 @@ mod gate {
         assert_eq!(too_early, Err(GateError::BeganBeforeReady));
         assert_eq!(first, Ok(()));
         assert_eq!(second, Err(GateError::BeganTwice));
+    }
+}
+
+mod trigger {
+    //! A trigger crossed before the release is held and served after the begin's own work.
+
+    use super::*;
+    use crate::assets::db::quests::{AliasFill, AliasKind, LogEntry, QuestCatalog};
+    use crate::assets::db::scenes::{Scene, SceneCatalog, ScenePhase};
+    use crate::assets::db::scripts::ScriptFragment;
+    use crate::sim::{QuestKey, RefTypes};
+
+    const TRIGGERED_QUEST: &str = "0A0002:Test.esm";
+    const SCENE: &str = "0A0003:Test.esm";
+    const TRIGGERED_STAGE: u16 = 0;
+    const FRAGMENT_WAIT: f32 = 3.0;
+    const TICK: f32 = 0.25;
+    fn with_property(builder: ObjectBuilder, name: &str, ty: &str) -> ObjectBuilder {
+        let variable = format!("::{name}_var");
+        builder
+            .variable(&variable, ty, none())
+            .auto_property(name, ty, &variable)
+    }
+
+    fn scene_type() -> ObjectBuilder {
+        script("Scene")
+            .parent("Form")
+            .function(func("Start").native())
+    }
+
+    /// The triggered quest's stage fragment: waits, then starts the start-game quest's scene.
+    fn stage_fragment_script() -> ObjectBuilder {
+        let fragment = wait(func("Fragment_Stage_0000"), FRAGMENT_WAIT).method(
+            "Start",
+            id("::TheScene_var"),
+            "::nonevar",
+            vec![],
+        );
+        with_property(script("StageFragment").parent("Quest"), "TheScene", "Scene")
+            .function(fragment)
+    }
+
+    /// Sets the triggered quest's stage when the player enters its volume.
+    fn stage_trigger_script() -> ObjectBuilder {
+        let enter = func("OnTriggerEnter")
+            .param("akActionRef", "ObjectReference")
+            .method(
+                "SetCurrentStageID",
+                id("::TheQuest_var"),
+                "::nonevar",
+                vec![int(i32::from(TRIGGERED_STAGE))],
+            );
+        with_property(
+            script("StageTrigger").parent("ObjectReference"),
+            "TheQuest",
+            "Quest",
+        )
+        .function(enter)
+    }
+
+    fn open_entry() -> LogEntry {
+        LogEntry {
+            row_id: 1,
+            index: 0,
+            flags: 0,
+            text: None,
+            next_quest: None,
+            conditions: Vec::new(),
+        }
+    }
+
+    /// The start-game quest, whose scene sets its stage at the end, and the triggered quest.
+    fn install_with_scene(sim: &mut SimWorld) {
+        let mut triggered = with_stage(quest(TRIGGERED_QUEST), TRIGGERED_STAGE);
+        triggered
+            .stages
+            .get_mut(&TRIGGERED_STAGE)
+            .unwrap()
+            .log_entries
+            .push(open_entry());
+        let scene = Scene {
+            form_key: SCENE.to_owned(),
+            editor_id: None,
+            quest: Some(START_GAME_QUEST.to_owned()),
+            flags: 0,
+            stage_on_begin: None,
+            stage_on_end: Some(START_GAME_STAGE),
+            conditions: Vec::new(),
+            phases: vec![ScenePhase::default()],
+            actions: Vec::new(),
+        };
+        let catalog = QuestCatalog {
+            quests: [start_game_quest(), triggered]
+                .into_iter()
+                .map(|quest| (quest.form_key.clone(), quest))
+                .collect(),
+            scenes: SceneCatalog {
+                scenes: HashMap::from([(SCENE.to_owned(), scene)]),
+                ..SceneCatalog::default()
+            },
+            ..QuestCatalog::default()
+        };
+        sim.install_quests(Arc::new(catalog), RefTypes::default());
+    }
+
+    fn triggered_scene_link() -> Linked {
+        let scripts = base_types()
+            .add(scene_type())
+            .add(stage_fragment_script())
+            .add(stage_trigger_script());
+        let link = ScriptLink::new(
+            scripts.source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            properties: vec![object_property("TheScene", SCENE, None)],
+            ..quest_attachment(TRIGGERED_QUEST, "fragment", "StageFragment")
+        }]))
+        .with_stage_fragments(vec![ScriptFragment {
+            owner: TRIGGERED_QUEST.to_owned(),
+            kind: "quest_stage".to_owned(),
+            stage: Some(i64::from(TRIGGERED_STAGE)),
+            stage_index: Some(0),
+            fragment_index: Some(0),
+            flags: None,
+            script: "StageFragment".to_owned(),
+            function: "Fragment_Stage_0000".to_owned(),
+        }]);
+        let mut linked = closed(link);
+        install_with_scene(&mut linked.sim);
+        linked.sim.set_quest_script_events(true);
+        linked
+    }
+
+    fn stage_done(sim: &SimWorld, quest: &str, stage: u16) -> bool {
+        sim.quest_is_stage_done(&QuestKey::new(quest), i32::from(stage)) == Ok(true)
+    }
+
+    #[test]
+    fn a_trigger_served_before_the_new_game_cannot_start_a_scene_of_a_start_game_quest_too_early() {
+        let mut link = triggered_scene_link();
+        let stage_trigger = AttachedScript {
+            name: "StageTrigger".to_owned(),
+            properties: vec![object_property("TheQuest", TRIGGERED_QUEST, None)],
+        };
+        load(&mut link, &trigger_cell(&[("T", Vec3::ZERO, stage_trigger)]));
+        link.tick_with_budget(0.0, &mut AttachesOnly);
+        assert!(
+            !link.quests_ready(),
+            "the event must come before the quests are ready"
+        );
+        link.detect_triggers(&player_at(Vec3::ZERO));
+
+        assert!(
+            tick_until(&mut link, TICK, 200, |link| link.quests_ready()),
+            "the quests never got ready"
+        );
+        begin(&mut link);
+        let scene_ran = tick_until(&mut link, TICK, 200, |link| {
+            stage_done(&link.sim, START_GAME_QUEST, START_GAME_STAGE)
+        });
+
+        assert!(
+            scene_ran,
+            "the scene of the start-game quest never ran to its end stage"
+        );
+    }
+
+    #[test]
+    fn held_crossings_are_served_after_the_begin_in_the_order_they_were_raised() {
+        let mut link = closed_link(
+            base_types()
+                .add(crossing_script("A", "ObjectReference"))
+                .add(crossing_script("B", "ObjectReference")),
+            Vec::new(),
+            Vec::new(),
+        );
+        let b_center = Vec3::new(100.0, 0.0, 0.0);
+        load(
+            &mut link,
+            &trigger_cell(&[
+                ("A", Vec3::ZERO, attached("A")),
+                ("B", b_center, attached("B")),
+            ]),
+        );
+        let mut held = Vec::new();
+        for at in [Vec3::ZERO, FAR, b_center, FAR, Vec3::ZERO] {
+            link.detect_triggers(&player_at(at));
+            held.extend(messages_of_ticks(&mut link, TICK, 2));
+        }
+
+        let released = begin_and_release(&mut link);
+        let served = [released, messages_of_ticks(&mut link, 0.0, 2)].concat();
+
+        assert_eq!(held, []);
+        assert_eq!(
+            texts_of(&served),
+            ["A enter", "A leave", "B enter", "B leave", "A enter"]
+        );
+    }
+
+    /// Enough aliases that the begin's events take more than one frame to translate.
+    const ALIASES: u32 = 20;
+    const WATCHED: &str = "R0";
+
+    fn start_game_quest_with_aliases() -> Quest {
+        (0..ALIASES).fold(start_game_quest(), |quest, alias| {
+            let mut quest = with_alias(quest, alias, AliasKind::Reference);
+            quest.aliases.get_mut(&alias).unwrap().fill = AliasFill::Forced {
+                reference: format!("R{alias}"),
+            };
+            quest
+        })
+    }
+
+    fn timer_script() -> ObjectBuilder {
+        script("StartTimerQuest")
+            .parent("Quest")
+            .function(func("OnInit").method(
+                "StartTimer",
+                id("self"),
+                "::nonevar",
+                vec![float(0.0), int(1)],
+            ))
+            .function(notify(func("OnTimer").param("aiTimerID", "Int"), "timer"))
+    }
+
+    #[test]
+    fn an_alias_the_new_game_filled_hears_the_events_held_for_its_reference_and_late_world_events_queue_behind()
+     {
+        let alias_listener = QuestAttachment {
+            alias_id: Some(0),
+            ..quest_attachment(START_GAME_QUEST, "alias", "Listener")
+        };
+        let mut link = closed_link_of(
+            base_types()
+                .add(timer_script())
+                .add(crossing_script("Listener", "ReferenceAlias"))
+                .add(crossing_script("Volume", "ObjectReference")),
+            vec![
+                quest_attachment(START_GAME_QUEST, "quest", "StartTimerQuest"),
+                alias_listener,
+            ],
+            vec![start_game_quest_with_aliases()],
+        );
+        load(
+            &mut link,
+            &trigger_cell(&[(WATCHED, Vec3::ZERO, attached("Volume"))]),
+        );
+        assert!(
+            tick_until(&mut link, TICK, 40, |link| link.quests_ready()),
+            "the quests never got ready"
+        );
+        link.detect_triggers(&player_at(Vec3::ZERO));
+
+        begin(&mut link);
+        let mut between = Vec::new();
+        for _ in 0..2 {
+            between.extend(link.tick_with_budget(TICK, &mut StepLimit { steps: 2 }));
+        }
+        let spans_frames = !link.is_released();
+        link.detect_triggers(&player_at(FAR));
+        between.extend(link.tick_with_budget(TICK, &mut StepLimit { steps: 2 }));
+        let mut after = Vec::new();
+        for _ in 0..20 {
+            after.extend(link.tick_with_budget(TICK, &mut InstructionBudget::new(100_000)));
+        }
+        let after = texts_of(&after);
+        let heard_by = |name: &str| -> Vec<String> {
+            after
+                .iter()
+                .filter(|text| text.starts_with(name))
+                .cloned()
+                .collect()
+        };
+
+        assert!(spans_frames, "the begin's events were translated in one frame");
+        assert!(link.is_released());
+        assert_eq!(texts_of(&between), Vec::<String>::new());
+        assert_eq!(heard_by("Listener"), ["Listener enter", "Listener leave"]);
+        assert_eq!(heard_by("Volume"), ["Volume enter", "Volume leave"]);
+        assert_eq!(heard_by("timer"), ["timer"]);
     }
 }
