@@ -43,7 +43,6 @@ impl QuestState {
     }
 
     /// What `GetStage` and `GetCurrentStageID` answer: the highest stage done, 0 where none is.
-    /// The shipped `Quest.psc` calls it "the highest completed stage".
     pub(crate) fn current_stage(&self) -> u16 {
         self.stages_done.last().copied().unwrap_or(0)
     }
