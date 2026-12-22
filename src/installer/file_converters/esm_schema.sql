@@ -1530,10 +1530,12 @@ CREATE TABLE IF NOT EXISTS messages (
     flags TEXT                          -- JSON
 );
 
--- Terminal texts are resolved in the installed language. Not stored: the record's MNAM flags (the same value on every vanilla
--- terminal), PNAM/FNAM/WBDT (unknown, constant), the looping sound (SNAM), keywords (KWDA), properties (PRPS) and
--- the conditions of the body texts and menu items. A consumer of any of these needs a later installer change.
--- model_path and the menu item image are stored as authored; marker_model is lower-cased.
+-- Terminal texts are resolved in the installed language and stored as read; a text that is absent or does not resolve is NULL.
+-- Not stored (as the xEdit TERM definition lists the record): OBND, PTRN, the model's MODT, MODC, MODS and MODF, keywords (KWDA),
+-- properties (PRPS), PNAM, the looping sound (SNAM), the FNAM flags, the MNAM flags, WBDT, and the conditions of the body texts
+-- and menu items. The scripts (VMAD) are in the script tables. A consumer of any of these needs a later installer change.
+-- marker_model is lower-cased by the loader, model_path by the model path normaliser of a finished database; the menu item
+-- image is stored as authored.
 CREATE TABLE IF NOT EXISTS terminals (
     form_key TEXT PRIMARY KEY REFERENCES records(form_key),
     editor_id TEXT,
@@ -1562,13 +1564,13 @@ CREATE TABLE IF NOT EXISTS terminal_markers (
 CREATE TABLE IF NOT EXISTS terminal_menu_items (
     terminal TEXT NOT NULL,             -- terminals.form_key
     ord INTEGER NOT NULL,
-    item_id INTEGER NOT NULL,           -- ITID; the fragment function of the item is Fragment_Terminal_<item_id>
+    item_id INTEGER NOT NULL,           -- ITID; the fragment function of the item is Fragment_Terminal_<item_id as two digits, zero-padded>
     item_type INTEGER NOT NULL,         -- ANAM: 4 submenu, 5 return to top, 6 force redraw, 8 display text, 16 display image
     item_text TEXT,                     -- ITXT
     response_text TEXT,                 -- RNAM
     display_text TEXT,                  -- UNAM
     image TEXT,                         -- VNAM
-    submenu TEXT,                       -- TNAM, terminals.form_key
+    submenu TEXT,                       -- TNAM, terminals.form_key; the xEdit definition marks it required for no item type
     PRIMARY KEY (terminal, ord)
 );
 
