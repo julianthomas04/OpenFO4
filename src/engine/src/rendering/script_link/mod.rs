@@ -773,7 +773,7 @@ impl ScriptLink {
             DoorState::Opening | DoorState::Closing => return,
         };
         let activator = cause.map_or(EventArg::None, EventArg::Form);
-        self.post(event, key, vec![activator], Cause::Engine);
+        self.post(event, key, vec![activator], Cause::World);
     }
 
     /// The clip of the reference `key` passed the marker `name`: the scripts registered for that
