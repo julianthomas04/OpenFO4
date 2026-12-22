@@ -2996,6 +2996,19 @@ fn print_error_table(title: &str, errors: &ScriptErrors) {
     }
 }
 
+/// The player standing on the floor of the trigger's volume, in the middle of it.
+fn player_in_the_trigger(
+    cell: &CellScripts,
+    key: &str,
+) -> crate::rendering::trigger_volumes::PlayerCapsule {
+    let volume = volumes_of(cell, key)
+        .next()
+        .unwrap_or_else(|| panic!("{key} has no trigger volume"));
+    let (mins, maxs) = volume.bounds();
+    let middle = (mins + maxs) / 2.0;
+    player_standing_at(glam::Vec3::new(middle.x, mins.y, middle.z))
+}
+
 /// MQ102's stage 0 fragment waits three seconds and then sets the `TimeScale` global to 0, holding the clock
 /// through the intro; the player reaches the exit trigger long after that. Plays the world until it did, so
 /// the trigger fires in the order of the game.
@@ -3031,12 +3044,7 @@ fn run_the_vault_exit_trigger() -> VaultExitRun {
     load(&mut link, &cell);
     run_until_idle(&mut link);
     hold_the_clock_as_the_intro_does(&mut link);
-    let volume = volumes_of(&cell, VAULT_EXIT_TRIGGER)
-        .next()
-        .unwrap_or_else(|| panic!("{VAULT_EXIT_TRIGGER} has no trigger volume"));
-    let (mins, maxs) = volume.bounds();
-    let middle = (mins + maxs) / 2.0;
-    let player = player_standing_at(glam::Vec3::new(middle.x, mins.y, middle.z));
+    let player = player_in_the_trigger(&cell, VAULT_EXIT_TRIGGER);
     assert!(!link.sim.quest_is_stage_done(&quest, 10).unwrap());
     assert!(
         link.vm
@@ -3165,6 +3173,67 @@ fn real_install_the_vault_exit_trigger_runs_without_script_errors() {
     let route = errors_since(&script_errors(&run.link), &run.errors_before_the_trigger);
     print_error_table("errors after the trigger", &route);
     assert!(route.is_empty(), "{route:?}");
+}
+
+/// The trigger `020C3A` runs `vaultExitElevatorDownSCRIPT`, which sends `stage2` to the elevator `0244EB`
+/// only when `MQ102.GetStage() >= 9`. The control panel's scripts set stage 9 and, after the panel's
+/// clip, stage 8, so the quest's current stage must stay 9 for the platform to move. The stages are
+/// set here through the quest system, not by the panel's scripts. Run with
+/// `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+/// real_install_the_vault_elevator_trigger_sends_stage2_after_stage_9_then_8 -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_vault_elevator_trigger_sends_stage2_after_stage_9_then_8() {
+    use crate::sim::quests::ScriptContext;
+    const ELEVATOR_TRIGGER: &str = "020C3A:Fallout4.esm";
+    const ELEVATOR: &str = "0244EB:Fallout4.esm";
+    let quest_read_ahead::InstalledQuests {
+        mut link,
+        installed,
+        ..
+    } = installed_new_game(true);
+    let cell = installed.interior(VAULT_111_CRYO);
+    let quest = link
+        .sim
+        .quest_key_by_editor_id("MQ102")
+        .expect("the catalog has MQ102");
+    load(&mut link, &cell);
+    run_until_idle(&mut link);
+    for stage in [9, 8] {
+        link.sim
+            .quest_set_current_stage_id(&quest, stage, &ScriptContext::without_scripts())
+            .unwrap_or_else(|error| panic!("SetStage({stage}) on MQ102: {error:?}"));
+        run_until_idle(&mut link);
+    }
+    let player = player_in_the_trigger(&cell, ELEVATOR_TRIGGER);
+    assert!(
+        link.vm
+            .as_ref()
+            .unwrap()
+            .handles_event(&super::identity(ELEVATOR_TRIGGER), "OnTriggerEnter"),
+        "{ELEVATOR_TRIGGER} has no vaultExitElevatorDownSCRIPT instance"
+    );
+    assert!(
+        link.link.world.is_enabled(ELEVATOR_TRIGGER),
+        "{ELEVATOR_TRIGGER} is disabled, so its volume is dead"
+    );
+    let stage2 = EngineAction::PlayAnimation {
+        reference: ELEVATOR.to_owned(),
+        clip: "stage2".to_owned(),
+    };
+
+    link.detect_triggers(&player);
+    let mut actions = Vec::new();
+    for _ in 0..40 {
+        actions.extend(link.tick_with_budget(0.25, &mut InstructionBudget::new(1_000_000)));
+    }
+    actions.extend(run_until_idle(&mut link));
+
+    assert!(actions.contains(&stage2), "{actions:?}");
+    assert!(
+        !link.link.world.is_enabled(ELEVATOR_TRIGGER),
+        "the script did not disable its trigger after playing the animation"
+    );
 }
 
 /// The start-up runs without a script error: attaching the persistent references and the new game's
