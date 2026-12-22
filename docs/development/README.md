@@ -77,7 +77,7 @@ Without `--no-fail-fast`, cargo stops at the first failing test binary, so a fai
 dotnet test OpenFO4.sln -c Release
 ```
 
-xUnit v3, tests mirror the source folders. Tests that need real game data must carry `[Trait("Category", "RealData")]` and skip when the data path is absent; run or exclude them with `--filter "Category=RealData"` / `--filter "Category!=RealData"`. No such tests exist yet, and CI never has game data.
+xUnit v3, tests mirror the source folders. Tests that read a real install are explicit (`[Fact(Explicit = true)]` or `[Theory(Explicit = true)]`) and never run in a regular `dotnet test`. Run them by appending `-- xUnit.Explicit=only` to the `dotnet test` command, with `OPENFO4_FO4_PATH` set to the Fallout 4 install; without it they skip. CI never has game data.
 
 The WGSL validation tests (`NagaValidationTests`) run the naga executable whose file path is in `OPENFO4_NAGA`; a bare command name is not looked up on `PATH`. Locally they skip while the variable is unset, but a variable that does not point to an existing file fails them, locally too. On GitHub Actions an unset variable fails them as well, so CI cannot silently drop the check. When the variable is unset, `ci.ps1` exports it from the `naga` on `PATH`; with `-SkipNaga` it does not, yet a preset `OPENFO4_NAGA` still runs the tests.
 
