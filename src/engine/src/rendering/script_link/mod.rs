@@ -777,16 +777,18 @@ impl ScriptLink {
     }
 
     /// The clip of the reference `key` passed the marker `name`: the scripts registered for that
-    /// animation event of the reference hear `OnAnimationEvent`, and no others.
+    /// animation event of the reference hear `OnAnimationEvent`, and no others; until the
+    /// scripts are released they hear it after the release.
     pub(crate) fn animation_event(&mut self, key: &str, name: String) {
         if !self.enabled {
             return;
         }
         self.animation_waits.marker(key, &name);
-        self.queue.push_back(Work::AnimationEvent {
-            key: key.to_owned(),
-            name,
-        });
+        self.queue_for(Cause::World)
+            .push_back(Work::AnimationEvent {
+                key: key.to_owned(),
+                name,
+            });
     }
 
     /// What the frame's simulation and animated objects tell the scripts before they run: the
@@ -818,12 +820,7 @@ impl ScriptLink {
             self.promote(key);
         }
         let holders = self.quest_events.holders_of(key).to_vec();
-        let lane = if cause == Cause::World && !self.is_released() {
-            &mut self.held
-        } else {
-            &mut self.queue
-        };
-        lane.push_back(Work::Post {
+        self.queue_for(cause).push_back(Work::Post {
             event,
             key: key.to_owned(),
             args,
@@ -834,6 +831,16 @@ impl ScriptLink {
             },
             cause,
         });
+    }
+
+    /// Where work of `cause` waits: what the world raises before the scripts are released is
+    /// held, everything else is queued.
+    fn queue_for(&mut self, cause: Cause) -> &mut VecDeque<Work> {
+        if cause == Cause::World && !self.is_released() {
+            &mut self.held
+        } else {
+            &mut self.queue
+        }
     }
 
     /// Feeds the queued work into the machine and runs the scripts for `dt` seconds of game time,

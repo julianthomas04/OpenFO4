@@ -837,6 +837,48 @@ mod cell_events {
         assert_eq!(texts_of(&served), [SET.to_string()]);
     }
 }
+mod animation_events {
+    //! A marker a clip passes before the release reaches the scripts registered for it after.
+
+    use super::*;
+
+    const REFERENCE: &str = "R";
+    const MARKER: &str = "Stage2";
+
+    /// Registers in `OnInit` for its own marker and says what it hears.
+    fn clip() -> ObjectBuilder {
+        script("Clip")
+            .parent("ObjectReference")
+            .function(func("OnInit").method(
+                "RegisterForAnimationEvent",
+                id("self"),
+                "::nonevar",
+                vec![id("self"), string(MARKER)],
+            ))
+            .function(notify(func("OnLoad"), "OnLoad"))
+            .function(notify(
+                func("OnAnimationEvent")
+                    .param("akSource", "ObjectReference")
+                    .param("asEventName", "String"),
+                "marker",
+            ))
+    }
+
+    #[test]
+    fn a_marker_before_the_release_is_held_behind_the_events_raised_before_it() {
+        let mut link = closed_link(base_types().add(clip()), Vec::new(), Vec::new());
+        load(&mut link, &cell(&[REFERENCE], &[(REFERENCE, "Clip")]));
+        let mut held = messages_of_ticks(&mut link, 0.25, 2);
+
+        link.animation_event(REFERENCE, MARKER.to_owned());
+        held.extend(messages_of_ticks(&mut link, 0.25, 2));
+        let released = begin_and_release(&mut link);
+        let served = [released, messages_of_ticks(&mut link, 0.0, 2)].concat();
+
+        assert_eq!(held, []);
+        assert_eq!(texts_of(&served), ["OnLoad", "marker"]);
+    }
+}
 mod watchdog {
     //! A new game that is not released is named in the log at every multiple of the patience.
 
