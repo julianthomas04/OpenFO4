@@ -46,9 +46,8 @@ use std::time::{Duration, Instant};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::assets::script_files::{QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH};
 use crate::papyrus::{
-    Budget, ControlSet, HostForm, HostIdentity, LOG_TARGET, LatentToken, Origin,
-    ScreenFadeRequest, ScriptEffect, ScriptSource, ScriptVm, SoundHost, TimeBudget, Value,
-    VmStats,
+    Budget, ControlSet, HostForm, HostIdentity, LOG_TARGET, LatentToken, Origin, ScreenFadeRequest,
+    ScriptEffect, ScriptSource, ScriptVm, SoundHost, TimeBudget, Value, VmStats,
 };
 use crate::random::RandomSource;
 use crate::rendering::animated_objects::{AnimationLost, DoorState, MarkerReached};

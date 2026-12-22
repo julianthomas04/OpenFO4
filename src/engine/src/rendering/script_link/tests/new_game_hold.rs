@@ -42,7 +42,11 @@ fn closed_link(scripts: Scripts, attachments: Vec<QuestAttachment>, quests: Vec<
 }
 
 /// A closed link of these scripts, its quest system knowing `installed` only.
-fn closed_link_of(scripts: Scripts, attachments: Vec<QuestAttachment>, installed: Vec<Quest>) -> Linked {
+fn closed_link_of(
+    scripts: Scripts,
+    attachments: Vec<QuestAttachment>,
+    installed: Vec<Quest>,
+) -> Linked {
     let link = ScriptLink::new(
         scripts.source(),
         Box::new(ScriptedRandom::silent()),
@@ -212,7 +216,10 @@ mod clock {
             vec![quest_attachment(START_GAME_QUEST, "quest", quest_name)],
             Vec::new(),
         );
-        load(&mut link, &cell(&[REFERENCE], &[(REFERENCE, reference_name)]));
+        load(
+            &mut link,
+            &cell(&[REFERENCE], &[(REFERENCE, reference_name)]),
+        );
         link
     }
 
@@ -227,10 +234,7 @@ mod clock {
         let released = begin_and_release(&mut link);
 
         assert_eq!(held, []);
-        assert_eq!(
-            released,
-            [message("QuestTimer"), message("ReferenceTimer")]
-        );
+        assert_eq!(released, [message("QuestTimer"), message("ReferenceTimer")]);
     }
 
     #[test]
@@ -274,7 +278,10 @@ mod clock {
             .parent("Quest")
             .variable("count", "Int", int(0))
             .function(wait(func("OnInit"), 2.0).op(Opcode::Assign, [id("count"), int(COUNT)]));
-        let mut link = quest_and_reference(("Counting", counting), waiting("ReferenceWait", "ObjectReference", 2.0));
+        let mut link = quest_and_reference(
+            ("Counting", counting),
+            waiting("ReferenceWait", "ObjectReference", 2.0),
+        );
 
         let mut ticks = 0;
         while !link.quests_ready() && ticks < 40 {
@@ -290,7 +297,10 @@ mod clock {
         let released = begin_and_release(&mut link);
         let reference_after = messages_of_ticks(&mut link, TICK, 8);
 
-        assert_eq!(ticks, 9, "the pass ends in the tick after 2 s of its own clock");
+        assert_eq!(
+            ticks, 9,
+            "the pass ends in the tick after 2 s of its own clock"
+        );
         assert!(!link.quest_pass.gave_up());
         assert_eq!(count, Some(COUNT as f32));
         assert_eq!(reference_before, []);
@@ -342,7 +352,12 @@ mod clock {
                         vec![string("Second"), none()],
                     ),
             )
-            .function(wait(func("Second"), 1.0).method("Finish", id(variable), "::nonevar", vec![]));
+            .function(wait(func("Second"), 1.0).method(
+                "Finish",
+                id(variable),
+                "::nonevar",
+                vec![],
+            ));
         let mut link = closed_link(
             base_types().add(quest_script).add(helper),
             vec![quest_attachment(START_GAME_QUEST, "quest", "StartQuest")],
@@ -575,7 +590,10 @@ mod trigger {
             name: "StageTrigger".to_owned(),
             properties: vec![object_property("TheQuest", TRIGGERED_QUEST, None)],
         };
-        load(&mut link, &trigger_cell(&[("T", Vec3::ZERO, stage_trigger)]));
+        load(
+            &mut link,
+            &trigger_cell(&[("T", Vec3::ZERO, stage_trigger)]),
+        );
         link.tick_with_budget(0.0, &mut AttachesOnly);
         assert!(
             !link.quests_ready(),
@@ -706,7 +724,10 @@ mod trigger {
                 .collect()
         };
 
-        assert!(spans_frames, "the begin's events were translated in one frame");
+        assert!(
+            spans_frames,
+            "the begin's events were translated in one frame"
+        );
         assert!(link.is_released());
         assert_eq!(texts_of(&between), Vec::<String>::new());
         assert_eq!(heard_by("Listener"), ["Listener enter", "Listener leave"]);

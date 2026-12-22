@@ -13,9 +13,9 @@ mod attack_events_tests;
 mod attack_tests;
 #[cfg(test)]
 mod call_trace_tests;
+mod class;
 #[cfg(test)]
 mod clock_scope_tests;
-mod class;
 mod code;
 pub mod controls;
 pub mod effects;

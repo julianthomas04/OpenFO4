@@ -4413,16 +4413,31 @@ mod new_game {
     {
         let mut link = counting_link();
         let mut pending = true;
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         assert!(pending, "no script is attached yet");
         assert!(!running(&link.sim));
 
         link.tick_with_budget(0.0, &mut AttachesOnly);
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         assert!(pending, "the attached script's init still waits");
 
         run(&mut link);
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
 
         assert!(!pending);
         assert!(shows_entry(&link.sim), "the condition read count == 3");
@@ -4448,18 +4463,33 @@ mod new_game {
         run(&mut link);
         let mut pending = false;
 
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
 
         assert!(!running(&link.sim));
         pending = true;
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         link.sim
             .quest_stop(
                 &QuestKey::new(QUEST),
                 &crate::sim::ScriptContext::without_scripts(),
             )
             .unwrap();
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         assert!(!running(&link.sim), "the second call did nothing");
     }
 }
@@ -5328,11 +5358,21 @@ mod attack_binding_c {
         let mut pending = true;
 
         link.tick_with_budget(0.0, &mut AttachesOnly);
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         assert!(pending, "the quest script's OnInit has not run");
 
         run(&mut link);
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
 
         let view = link.sim.quest_state(&QuestKey::new(QUEST)).expect("quest");
         assert!(!pending);
@@ -6131,7 +6171,12 @@ mod alias_activation {
         }
 
         let mut pending = true;
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         for _ in 0..600 {
             link.tick_from(0.016, std::time::Instant::now());
         }
@@ -6226,7 +6271,12 @@ mod alias_activation {
         }
         link.sim.set_quest_script_events(true);
         let mut pending = true;
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         assert!(!pending);
         link.sim.run_quest_debug_script(&format!(
             "setstage {DIALOGUE_VAULT_111} {REGISTERING_STAGE}"
@@ -6359,7 +6409,12 @@ mod alias_activation {
             link.tick_from(0.016, std::time::Instant::now());
         }
         let mut pending = true;
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         for _ in 0..1200 {
             link.tick_from(0.016, std::time::Instant::now());
         }
@@ -6399,7 +6454,12 @@ mod alias_activation {
             link.tick_from(0.016, std::time::Instant::now());
         }
         let mut pending = true;
-        begin_when_ready(&mut pending, &mut link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         for _ in 0..1200 {
             link.tick_from(0.016, std::time::Instant::now());
         }

@@ -657,16 +657,13 @@ mod tests {
     fn call_function_starts_the_function_on_a_stack_of_its_own_in_the_next_run() {
         let mut harness = fragment_harness();
 
-        let started =
-            harness
-                .vm
-                .call_function(
-                    &identity(REF),
-                    "t",
-                    "fragment",
-                    &[Value::Float(7.9)],
-                    Origin::Engine,
-                );
+        let started = harness.vm.call_function(
+            &identity(REF),
+            "t",
+            "fragment",
+            &[Value::Float(7.9)],
+            Origin::Engine,
+        );
 
         assert_eq!(started, Ok(()));
         assert_eq!(harness.vm.stats().stacks_alive, 1);

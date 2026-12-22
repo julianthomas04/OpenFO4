@@ -4,7 +4,9 @@
 use crate::papyrus::PropertyInput;
 use crate::papyrus::opcode::Opcode;
 use crate::papyrus::properties::parse_properties;
-use crate::papyrus::test_pex::{FunctionBuilder, ObjectBuilder, float, func, id, int, none, script, string};
+use crate::papyrus::test_pex::{
+    FunctionBuilder, ObjectBuilder, float, func, id, int, none, script, string,
+};
 use crate::papyrus::test_vm::{FunctionExt, Harness, harness, identity, traces, wait};
 
 const START: &str = "start";
@@ -136,11 +138,19 @@ fn no_timer_advances_or_expires_while_the_scope_is_set_and_they_count_from_its_l
 
 #[test]
 fn a_stack_the_scope_starts_without_waiting_and_its_own_children_keep_the_clock() {
-    let starter = with_object_property(script("Starter").parent("ObjectReference"), "Other", "Helper")
-        .function(call_no_wait(func("OnInit"), "::Other_var", "Child"));
+    let starter = with_object_property(
+        script("Starter").parent("ObjectReference"),
+        "Other",
+        "Helper",
+    )
+    .function(call_no_wait(func("OnInit"), "::Other_var", "Child"));
     let helper = script("Helper")
         .parent("ObjectReference")
-        .function(call_no_wait(wait(func("Child"), 1.0).trace(string("child")), "self", "Grandchild"))
+        .function(call_no_wait(
+            wait(func("Child"), 1.0).trace(string("child")),
+            "self",
+            "Grandchild",
+        ))
         .function(wait(func("Grandchild"), 1.0).trace(string("grandchild")));
     let mut harness = harness([starter, helper]);
     harness.attach(OTHER, "Helper");
@@ -182,9 +192,13 @@ fn an_event_the_scope_sends_keeps_the_mark_while_it_waits_behind_an_oninit() {
         1.0,
     )
     .trace(string("heard"));
-    let listener = with_object_property(script("Listener").parent("ObjectReference"), "Source", "Sender")
-        .function(on_init)
-        .function(on_ping);
+    let listener = with_object_property(
+        script("Listener").parent("ObjectReference"),
+        "Source",
+        "Sender",
+    )
+    .function(on_init)
+    .function(on_ping);
     let mut harness = harness([sender, listener]);
     harness.attach(START, "Sender");
     harness.attach_with(OTHER, "Listener", &start_property());
