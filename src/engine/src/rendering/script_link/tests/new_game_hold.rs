@@ -1212,6 +1212,261 @@ mod latent_answers {
         dropped_with_its_stack(Answer::SoundsCut);
     }
 }
+mod real_install {
+    //! The hold on the converted install, as the engine builds the link for a new game.
+
+    use super::super::quest_read_ahead::{InstalledQuests, installed_quests_reading};
+    use super::*;
+    use crate::audio::test_support::SharedBuffer;
+    use crate::rendering::script_link::quest_scripts::INIT_PATIENCE;
+    use crate::sim::QuestKey;
+
+    const FRAME: f32 = 0.016;
+    const DIALOGUE_VAULT_111: &str = "DialogueVault111";
+
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_attach_pass_runs_every_quest_and_alias_oninit_to_its_end_without_the_patience_limit()
+     {
+        let InstalledQuests { mut link, .. } = installed_quests_reading(true);
+        let logs = SharedBuffer::default();
+        let capture = logs.capture("openfo4::papyrus=error");
+        let (mut ticked, mut frames) = (0.0_f32, 0_u32);
+        while !link.quests_ready() {
+            link.tick(FRAME);
+            ticked += FRAME;
+            frames += 1;
+            assert!(frames < 200_000, "the quests never get ready");
+        }
+        drop(capture);
+        let logs = logs.drain();
+        let not_released: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("the scripts are not released"))
+            .collect();
+        let pass = &link.link.quest_pass;
+        let with_scripts = link
+            .sim
+            .quest_script_objects()
+            .filter(|entry| !pass.scripts().of(&entry.object.host_key()).is_empty())
+            .count();
+        let vm = link.vm.as_ref().unwrap();
+        let sleepers = vm.start_set_sleepers();
+        println!(
+            "attach pass: ready after {ticked:.3} s of engine time ({frames} frames), {} scripted objects, {} timers waiting, {sleepers} start-set stacks sleeping",
+            pass.scripted().len(),
+            vm.timer_count()
+        );
+
+        assert!(!pass.gave_up(), "the pass reached the patience limit");
+        assert_eq!(not_released, Vec::<&str>::new());
+        assert!(ticked < INIT_PATIENCE, "{ticked} s");
+        assert_eq!(pass.scripted().len(), with_scripts);
+        assert_eq!(sleepers, 0);
+    }
+
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_a_player_spawned_in_the_cryo_trigger_starts_the_exit_scene() {
+        let InstalledQuests {
+            mut link,
+            installed,
+            ..
+        } = installed_quests_reading(true);
+        let cell = installed.interior(VAULT_111_CRYO);
+        let volume = volumes_of(&cell, POD_TRIGGER)
+            .next()
+            .unwrap_or_else(|| panic!("{POD_TRIGGER} has no trigger volume"));
+        let (mins, maxs) = volume.bounds();
+        let player = player_at((mins + maxs) / 2.0);
+        load(&mut link, &cell);
+        link.tick_with_budget(0.0, &mut AttachesOnly);
+        link.detect_triggers(&player);
+
+        let mut frames = 0_u32;
+        while !link.quests_ready() {
+            link.tick(FRAME);
+            frames += 1;
+            assert!(frames < 200_000, "the quests never get ready");
+        }
+        begin(&mut link);
+        let dialogue = link
+            .sim
+            .quest_key_by_editor_id(DIALOGUE_VAULT_111)
+            .expect("the catalog has DialogueVault111");
+        let stage_done = |link: &Linked, quest: &QuestKey, stage: i32| {
+            link.sim.quest_is_stage_done(quest, stage) == Ok(true)
+        };
+        let scene_ended = tick_until(&mut link, 0.25, 400, |link| stage_done(link, &dialogue, 55));
+
+        assert!(stage_done(&link, &dialogue, 40), "the exit scene never ran");
+        assert!(scene_ended, "DialogueVault111 stage 55 was never set");
+    }
+}
+mod world {
+    //! Nothing the world raises runs, and no timer fires, before the release; what the game
+    //! start does by script means runs.
+
+    use super::*;
+    use crate::assets::db::quests::{AliasFill, AliasKind};
+
+    const WATCHED: &str = "W";
+    const WAITER: &str = "R";
+    const TICK: f32 = 0.25;
+    const EVENT: &str = "StartQuest_Ping";
+    const MARKER: &str = "Stage2";
+
+    fn start_timer(f: FunctionBuilder) -> FunctionBuilder {
+        f.method(
+            "StartTimer",
+            id("self"),
+            "::nonevar",
+            vec![float(2.0), int(1)],
+        )
+    }
+
+    fn on_timer(text: &str) -> FunctionBuilder {
+        notify(func("OnTimer").param("aiTimerID", "Int"), text)
+    }
+
+    /// Starts a timer in `OnInit`; `Fire` sends its custom event.
+    fn start_quest() -> ObjectBuilder {
+        script("StartQuest")
+            .parent("Quest")
+            .function(start_timer(func("OnInit")))
+            .function(on_timer("quest timer"))
+            .function(
+                func("Fire")
+                    .local("args", "Var[]")
+                    .op(Opcode::ArrayCreate, [id("args"), int(0)])
+                    .method(
+                        "SendCustomEvent",
+                        id("self"),
+                        "::nonevar",
+                        vec![string(EVENT), id("args")],
+                    ),
+            )
+    }
+
+    /// The quest's own alias: registers for the quest's custom event and asks it to send it.
+    fn listener() -> ObjectBuilder {
+        let variable = "::TheQuest_var";
+        script("Listener")
+            .parent("ReferenceAlias")
+            .variable(variable, "StartQuest", none())
+            .auto_property("TheQuest", "StartQuest", variable)
+            .function(
+                func("OnInit")
+                    .method(
+                        "RegisterForCustomEvent",
+                        id("self"),
+                        "::nonevar",
+                        vec![id(variable), string(EVENT)],
+                    )
+                    .method("Fire", id(variable), "::nonevar", vec![]),
+            )
+            .function(notify(
+                func(&format!("::remote_{EVENT}"))
+                    .param("akSender", "StartQuest")
+                    .param("akArgs", "Var[]"),
+                "custom event heard",
+            ))
+    }
+
+    /// Hears what the world raises for it.
+    fn watched() -> ObjectBuilder {
+        let with_action_ref =
+            |event: &str| notify(func(event).param("akActionRef", "ObjectReference"), event);
+        script("Watched")
+            .parent("ObjectReference")
+            .function(func("OnInit").method(
+                "RegisterForAnimationEvent",
+                id("self"),
+                "::nonevar",
+                vec![id("self"), string(MARKER)],
+            ))
+            .function(notify(func("OnLoad"), "OnLoad"))
+            .function(with_action_ref("OnTriggerEnter"))
+            .function(with_action_ref("OnOpen"))
+            .function(notify(
+                func("OnAnimationEvent")
+                    .param("akSource", "ObjectReference")
+                    .param("asEventName", "String"),
+                "OnAnimationEvent",
+            ))
+    }
+
+    /// Starts a timer in `OnInit`, then waits a second.
+    fn waiter() -> ObjectBuilder {
+        script("Waiter")
+            .parent("ObjectReference")
+            .function(notify(
+                wait(start_timer(func("OnInit")), 1.0),
+                "reference waited",
+            ))
+            .function(on_timer("reference timer"))
+    }
+
+    #[test]
+    fn nothing_the_world_raises_runs_and_no_timer_fires_before_the_new_game_began() {
+        let mut start_game = with_alias(start_game_quest(), 0, AliasKind::Reference);
+        start_game.aliases.get_mut(&0).unwrap().fill = AliasFill::Forced {
+            reference: WATCHED.to_owned(),
+        };
+        let mut link = closed_link_of(
+            base_types()
+                .add(start_quest())
+                .add(listener())
+                .add(watched())
+                .add(waiter()),
+            vec![
+                quest_attachment(START_GAME_QUEST, "quest", "StartQuest"),
+                QuestAttachment {
+                    alias_id: Some(0),
+                    properties: vec![object_property("TheQuest", START_GAME_QUEST, None)],
+                    ..quest_attachment(START_GAME_QUEST, "alias", "Listener")
+                },
+            ],
+            vec![start_game],
+        );
+        let cell = Arc::new(CellScripts {
+            placements: vec![placement(WATCHED, true), placement(WAITER, true)],
+            scripts: HashMap::from([
+                (WATCHED.to_owned(), vec![attached("Watched")]),
+                (WAITER.to_owned(), vec![attached("Waiter")]),
+            ]),
+            triggers: vec![volume(WATCHED, Vec3::ZERO)],
+            ..CellScripts::default()
+        });
+
+        load(&mut link, &cell);
+        let mut held = messages_of_ticks(&mut link, TICK, 1);
+        link.detect_triggers(&player_at(Vec3::ZERO));
+        link.door_settled(WATCHED, DoorState::Open, None);
+        link.animation_event(WATCHED, MARKER.to_owned());
+        held.extend(messages_of_ticks(&mut link, TICK, 40));
+        let released = begin_and_release(&mut link);
+        let after: Vec<Vec<String>> = (0..8)
+            .map(|_| texts_of(&messages_of_ticks(&mut link, TICK, 1)))
+            .collect();
+        let mut at_two = after[7].clone();
+        at_two.sort();
+
+        assert_eq!(texts_of(&held), ["custom event heard"]);
+        assert_eq!(
+            texts_of(&released),
+            ["OnLoad", "OnTriggerEnter", "OnOpen", "OnAnimationEvent"]
+        );
+        assert_eq!(after[3], ["reference waited"], "a second after the release");
+        assert!(
+            after[..7]
+                .iter()
+                .all(|texts| !texts.iter().any(|text| text.ends_with("timer"))),
+            "a timer fired before 2 s after the release: {after:?}"
+        );
+        assert_eq!(at_two, ["quest timer", "reference timer"]);
+    }
+}
 mod watchdog {
     //! A new game that is not released is named in the log at every multiple of the patience.
 

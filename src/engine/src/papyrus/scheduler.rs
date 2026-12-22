@@ -412,6 +412,16 @@ impl Machine {
             })
     }
 
+    /// How many stacks of the game start sleep.
+    #[cfg(test)]
+    pub fn start_set_sleepers(&self) -> usize {
+        self.stacks
+            .values()
+            .filter(|stack| matches!(stack.state, StackState::Sleeping { .. }))
+            .filter(|stack| self.in_start_set(stack))
+            .count()
+    }
+
     /// Wakes the sleeping stacks whose wait is over, earliest first. While a clock scope is set
     /// only the stacks of the game start sleep on the clock; the others stand still, a wait of
     /// zero seconds included.

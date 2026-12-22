@@ -189,6 +189,12 @@ impl ScriptVm {
         self.machine.timer_count()
     }
 
+    /// How many stacks of the game start sleep (see [`Self::set_clock_scope`]).
+    #[cfg(test)]
+    pub fn start_set_sleepers(&self) -> usize {
+        self.machine.start_set_sleepers()
+    }
+
     /// Whether a script attached to the form handles `event` in its current state; a form the
     /// machine never saw handles nothing.
     pub fn handles_event(&self, form: &HostIdentity, event: &str) -> bool {
