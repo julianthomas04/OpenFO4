@@ -735,6 +735,108 @@ mod trigger {
         assert_eq!(heard_by("timer"), ["timer"]);
     }
 }
+mod cell_events {
+    //! A cell attached, loaded or unloaded before the release is held, in the order it happened.
+
+    use super::*;
+
+    const REFERENCE: &str = "R";
+    const TICK: f32 = 0.25;
+
+    fn watcher() -> ObjectBuilder {
+        ["OnCellAttach", "OnLoad", "OnUnload", "OnCellDetach"]
+            .into_iter()
+            .fold(
+                script("Watcher").parent("ObjectReference"),
+                |builder, event| builder.function(notify(func(event), event)),
+            )
+            .function(notify(
+                func("OnTriggerEnter").param("akActionRef", "ObjectReference"),
+                "OnTriggerEnter",
+            ))
+    }
+
+    #[test]
+    fn held_events_are_served_after_the_begin_in_the_order_they_were_raised_and_none_is_lost() {
+        let mut link = closed_link(base_types().add(watcher()), Vec::new(), Vec::new());
+        let cell = trigger_cell(&[(REFERENCE, Vec3::ZERO, attached("Watcher"))]);
+
+        load(&mut link, &cell);
+        let mut held = messages_of_ticks(&mut link, TICK, 2);
+        link.detect_triggers(&player_at(Vec3::ZERO));
+        held.extend(messages_of_ticks(&mut link, TICK, 2));
+        link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+        held.extend(messages_of_ticks(&mut link, TICK, 2));
+        load(&mut link, &cell);
+        held.extend(messages_of_ticks(&mut link, TICK, 2));
+        let released = begin_and_release(&mut link);
+        let served = [released, messages_of_ticks(&mut link, 0.0, 2)].concat();
+
+        assert_eq!(held, []);
+        assert_eq!(
+            texts_of(&served),
+            [
+                "OnCellAttach",
+                "OnLoad",
+                "OnTriggerEnter",
+                "OnUnload",
+                "OnCellDetach",
+                "OnCellAttach",
+                "OnLoad",
+            ]
+        );
+        assert_eq!(link.stats().unwrap().instances, 1, "one attach");
+    }
+
+    #[test]
+    fn the_begins_own_work_is_served_before_the_held_world_events() {
+        const SET: i32 = 7;
+        let quest_script = script("StartQuest")
+            .parent("Quest")
+            .variable("::Value_var", "Int", int(0))
+            .auto_property("Value", "Int", "::Value_var")
+            .function(func("OnQuestInit").op(Opcode::Assign, [id("::Value_var"), int(SET)]));
+        let reader = script("Reader")
+            .parent("ObjectReference")
+            .variable("::TheQuest_var", "StartQuest", none())
+            .auto_property("TheQuest", "StartQuest", "::TheQuest_var")
+            .function(
+                func("OnLoad")
+                    .local("value", "Int")
+                    .local("text", "String")
+                    .op(
+                        Opcode::PropGet,
+                        [id("Value"), id("::TheQuest_var"), id("value")],
+                    )
+                    .op(Opcode::Cast, [id("text"), id("value")])
+                    .global_call("Debug", "Notification", "::nonevar", vec![id("text")]),
+            );
+        let mut link = closed_link(
+            base_types().add(quest_script).add(reader),
+            vec![quest_attachment(START_GAME_QUEST, "quest", "StartQuest")],
+            Vec::new(),
+        );
+        let reader_cell = Arc::new(CellScripts {
+            placements: vec![placement(REFERENCE, true)],
+            scripts: HashMap::from([(
+                REFERENCE.to_owned(),
+                vec![AttachedScript {
+                    name: "Reader".to_owned(),
+                    properties: vec![object_property("TheQuest", START_GAME_QUEST, None)],
+                }],
+            )]),
+            ..CellScripts::default()
+        });
+
+        load(&mut link, &reader_cell);
+        let held = messages_of_ticks(&mut link, TICK, 4);
+        let released = begin_and_release(&mut link);
+        let served = [released, messages_of_ticks(&mut link, 0.0, 2)].concat();
+
+        assert_eq!(held, []);
+        assert_eq!(texts_of(&served), [SET.to_string()]);
+    }
+}
 mod watchdog {
     //! A new game that is not released is named in the log at every multiple of the patience.
 
@@ -790,11 +892,11 @@ mod watchdog {
             errors
                 .iter()
                 .all(|line| line.contains("the quest scripts are not read yet")
-                    && line.contains("events held: 1")),
+                    && line.contains("events held: 3")),
             "{errors:?}"
         );
         assert_eq!(served, []);
-        assert_eq!(link.link.held.len(), 1);
+        assert_eq!(link.link.held.len(), 3);
         assert!(!link.quests_ready());
     }
 }

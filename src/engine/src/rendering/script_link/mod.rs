@@ -580,8 +580,8 @@ impl ScriptLink {
         }
         for key in scripted {
             if self.world.is_enabled(key) {
-                self.post("OnCellAttach", key, Vec::new(), Cause::Engine);
-                self.set_drawn(key, true, Cause::Engine);
+                self.post("OnCellAttach", key, Vec::new(), Cause::World);
+                self.set_drawn(key, true, Cause::World);
                 if let Some(state) = self.world.state_mut(key) {
                     state.cell_attached = true;
                 }
@@ -596,13 +596,13 @@ impl ScriptLink {
         for key in keys {
             self.animation_waits
                 .release(key, "the reference left the world");
-            self.set_drawn(key, false, Cause::Engine);
+            self.set_drawn(key, false, Cause::World);
             if self
                 .world
                 .state(key)
                 .is_some_and(|state| state.cell_attached)
             {
-                self.post("OnCellDetach", key, Vec::new(), Cause::Engine);
+                self.post("OnCellDetach", key, Vec::new(), Cause::World);
             }
         }
         self.world.unload(keys);
@@ -676,7 +676,7 @@ impl ScriptLink {
     /// The engine has no 3D of `key` in its drawn cell (it was not built when the cell loaded):
     /// it is not placed, and a script that was told its 3D loaded hears it unload.
     pub(crate) fn engine_cannot_draw(&mut self, key: &str) {
-        self.set_drawn(key, false, Cause::Engine);
+        self.set_drawn(key, false, Cause::World);
         if let Some(state) = self.world.state_mut(key) {
             state.placed = false;
         }
