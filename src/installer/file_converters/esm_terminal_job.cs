@@ -47,6 +47,7 @@ namespace AssetConverter
                 Console.WriteLine($"  WARNING: {formKey} {field}: string id 0x{stringId:X8} has no entry in the string tables, stored as NULL");
             return value;
         }
+
         private static async Task InsertMarkersAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             var rows = (record.MarkerParameters ?? []).Select((parameters, ord) =>
