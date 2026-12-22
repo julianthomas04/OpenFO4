@@ -91,7 +91,7 @@ fn a_start_fills_the_aliases_then_reports_the_start_then_sets_the_startup_stages
     );
     let state = harness.state(Q1);
     assert!(state.is_running());
-    assert_eq!(state.current_stage, 20);
+    assert_eq!(state.current_stage(), 20);
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn a_start_after_a_stop_clears_the_progress_of_the_run_before() {
     let state = harness.state(Q1);
     assert!(state.stages_done.is_empty() && state.objectives.is_empty());
     assert!(!state.completed);
-    assert_eq!(state.current_stage, 0);
+    assert_eq!(state.current_stage(), 0);
 }
 
 #[test]
@@ -305,7 +305,7 @@ fn resetting_a_running_quest_that_is_not_start_game_enabled_clears_its_progress_
 
     assert_eq!(outcome, Ok(ResetOutcome::Reset));
     assert!(!harness.state(Q1).is_running());
-    assert_eq!(harness.state(Q1).current_stage, 0);
+    assert_eq!(harness.state(Q1).current_stage(), 0);
     assert!(harness.state(Q1).stages_done.is_empty());
 }
 

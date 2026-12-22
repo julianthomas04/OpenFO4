@@ -44,7 +44,7 @@ OPENFO4_QUESTS="start MQ102; wait 3; showobjective MQ102 10; wait 8; completeque
 | `wait <seconds>` | Holds back the commands after it, see above. |
 | `start <quest>` | Starts the quest. |
 | `stop <quest>` | Stops the quest. |
-| `setstage <quest> <stage>` | Sets the current stage. |
+| `setstage <quest> <stage>` | Sets the stage, as the script function does. |
 | `showobjective <quest> <index>` | Displays the objective. |
 | `completeobjective <quest> <index>` | Completes the objective. |
 | `failobjective <quest> <index>` | Fails the objective. |
@@ -59,8 +59,8 @@ quests they started.
 
 A quest is named by editor id (any case) or by form key. The "Quests" section of
 the developer menu lists the quests that ran, and any quest whose editor id,
-name or form key matches the search. It shows stage, run state, objectives and
-alias fills, and has buttons for the same commands.
+name or form key matches the search. It shows the current stage, run state,
+objectives and alias fills, and has buttons for the same commands.
 
 The HUD lines for quests take their leading words from the game settings
 `sQuestFailed`, `sHUDCompleted` and `sHUDFailed`. A setting that is missing or blank is logged

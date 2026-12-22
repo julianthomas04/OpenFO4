@@ -296,7 +296,7 @@ impl SimWorld {
     // Quest: stages.
 
     pub fn quest_get_current_stage_id(&self, quest: &QuestKey) -> Result<i32, QuestError> {
-        Ok(i32::from(self.quest_state_of(quest)?.current_stage))
+        Ok(i32::from(self.quest_state_of(quest)?.current_stage()))
     }
 
     pub fn quest_is_stage_done(&self, quest: &QuestKey, stage: i32) -> Result<bool, QuestError> {

@@ -304,6 +304,19 @@ fn an_instance_global_is_kept_only_for_a_global_the_quest_text_reads() {
 }
 
 #[test]
+fn the_state_view_shows_the_highest_done_stage_as_the_current_stage() {
+    let record = with_stage(with_stage(quest(Q1, 0), 10, 0, vec![]), 20, 0, vec![]);
+    let mut harness = Harness::plain(vec![record]);
+    harness.start(Q1).unwrap();
+    harness.set_stage(Q1, 20).unwrap();
+    harness.set_stage(Q1, 10).unwrap();
+
+    let view = harness.system.state_view(&qk(Q1)).unwrap();
+
+    assert_eq!(view.current_stage, 20);
+}
+
+#[test]
 fn the_state_view_lists_the_filled_aliases_in_record_order() {
     let filler = ScriptedFiller::default().with(Q1, 2, filled_ref(R1)).with(
         Q1,

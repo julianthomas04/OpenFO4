@@ -46,7 +46,7 @@ fn the_highest_stage_number_is_in_range_and_one_above_it_is_not() {
             stage: 65_536
         })
     );
-    assert_eq!(harness.state(Q1).current_stage, 65_535);
+    assert_eq!(harness.state(Q1).current_stage(), 65_535);
     assert_eq!(harness.events(), [stage_set(Q1, 65_535, &[])]);
 }
 
@@ -146,7 +146,7 @@ fn a_refused_repeat_leaves_the_current_stage_and_queues_nothing() {
             stage: 10
         })
     );
-    assert_eq!(harness.state(Q1).current_stage, 20);
+    assert_eq!(harness.state(Q1).current_stage(), 20);
     assert_eq!(harness.events(), []);
 }
 

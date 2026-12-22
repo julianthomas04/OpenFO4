@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::assets::db::quests::{AliasFill, Quest};
-use crate::conditions::{ConditionError, GET_VM_QUEST_VARIABLE};
+use crate::conditions::{ConditionError, GET_VM_QUEST_VARIABLE, evaluate_on};
+use crate::sim::quests::conditions::QuestAliases;
 use crate::sim::quests::errors::{
     AliasFillCause, DeferredFill, QuestError, StageError, StartError,
 };
@@ -26,7 +27,7 @@ fn running(harness: &mut Harness, quest: &str) {
 }
 
 #[test]
-fn setting_a_stage_marks_it_done_makes_it_current_and_reports_the_passing_entries_in_order() {
+fn setting_the_first_stage_marks_it_done_and_current_and_reports_the_passing_entries_in_order() {
     let record = with_stage(
         quest(Q1, 0),
         10,
@@ -45,12 +46,12 @@ fn setting_a_stage_marks_it_done_makes_it_current_and_reports_the_passing_entrie
     assert_eq!(harness.events(), [stage_set(Q1, 10, &[1, 2])]);
     let state = harness.state(Q1);
     assert!(state.stages_done.contains(&10));
-    assert_eq!(state.current_stage, 10);
+    assert_eq!(state.current_stage(), 10);
     assert_eq!(state.shown_entries.get(&10), Some(&1));
 }
 
 #[test]
-fn a_lower_stage_set_later_becomes_the_current_stage() {
+fn a_lower_stage_set_later_leaves_the_highest_done_stage_current() {
     let record = with_stage(with_stage(quest(Q1, 0), 10, 0, vec![]), 20, 0, vec![]);
     let mut harness = Harness::plain(vec![record]);
     running(&mut harness, Q1);
@@ -58,7 +59,130 @@ fn a_lower_stage_set_later_becomes_the_current_stage() {
     harness.set_stage(Q1, 20).unwrap();
     harness.set_stage(Q1, 10).unwrap();
 
-    assert_eq!(harness.state(Q1).current_stage, 10);
+    let state = harness.state(Q1);
+    assert!(state.stages_done.contains(&10) && state.stages_done.contains(&20));
+    assert_eq!(state.current_stage(), 20);
+}
+
+#[test]
+fn a_quest_with_no_stage_done_has_stage_zero_current_not_measured() {
+    let record = with_stage(quest(Q1, 0), 10, 0, vec![]);
+    let mut harness = Harness::plain(vec![record]);
+    running(&mut harness, Q1);
+
+    assert_eq!(harness.state(Q1).current_stage(), 0);
+}
+
+#[test]
+fn a_restart_leaves_the_highest_stage_done_after_the_restart_current_not_measured() {
+    let record = with_stage(
+        with_stage(with_stage(quest(Q1, 0), 5, STARTUP, vec![]), 10, 0, vec![]),
+        20,
+        0,
+        vec![],
+    );
+    let mut harness = Harness::plain(vec![record]);
+    running(&mut harness, Q1);
+    harness.set_stage(Q1, 20).unwrap();
+    harness.set_stage(Q1, 10).unwrap();
+    assert_eq!(harness.state(Q1).current_stage(), 20);
+
+    harness.stop(Q1);
+    harness.start(Q1).unwrap();
+
+    let state = harness.state(Q1);
+    assert_eq!(state.stages_done.iter().copied().collect::<Vec<_>>(), [5]);
+    assert_eq!(state.current_stage(), 5);
+}
+
+/// Whether the condition function `GetStage quest >= stage` passes.
+fn get_stage_at_least(harness: &mut Harness, quest: &str, stage: f32) -> bool {
+    harness.run(|system, world, scripts| {
+        let view = system.condition_view(world, scripts);
+        evaluate_on(
+            &[stage_at_least(quest, stage)],
+            &view,
+            &QuestAliases(&BTreeMap::new()),
+        )
+        .passed
+    })
+}
+
+#[test]
+fn the_condition_function_answers_the_highest_done_stage_whatever_the_order_of_the_sets() {
+    for (sets, expected) in [(vec![20, 10], 20.0), (vec![10, 20], 20.0), (vec![10], 10.0)] {
+        let record = with_stage(with_stage(quest(Q1, 0), 10, 0, vec![]), 20, 0, vec![]);
+        let mut harness = Harness::plain(vec![record]);
+        running(&mut harness, Q1);
+        for stage in &sets {
+            harness.set_stage(Q1, *stage).unwrap();
+        }
+
+        assert!(
+            get_stage_at_least(&mut harness, Q1, expected),
+            "sets {sets:?}"
+        );
+        assert!(
+            !get_stage_at_least(&mut harness, Q1, expected + 1.0),
+            "sets {sets:?}"
+        );
+    }
+}
+
+/// The vault elevator trigger reads `GetStage() >= 9` after the control panel set stage 9 and then
+/// stage 8.
+#[test]
+fn getstage_at_least_nine_holds_after_stage_nine_then_stage_eight() {
+    let record = with_stage(with_stage(quest(Q1, 0), 8, 0, vec![]), 9, 0, vec![]);
+    let mut harness = Harness::plain(vec![record]);
+    running(&mut harness, Q1);
+
+    harness.set_stage(Q1, 9).unwrap();
+    harness.set_stage(Q1, 8).unwrap();
+
+    assert!(get_stage_at_least(&mut harness, Q1, 9.0));
+}
+
+#[test]
+fn the_highest_of_three_done_stages_is_current_whatever_the_order_of_the_sets() {
+    let record = with_stage(
+        with_stage(with_stage(quest(Q1, 0), 10, 0, vec![]), 20, 0, vec![]),
+        30,
+        0,
+        vec![],
+    );
+    let mut harness = Harness::plain(vec![record]);
+    running(&mut harness, Q1);
+
+    for stage in [20, 30, 10] {
+        harness.set_stage(Q1, stage).unwrap();
+    }
+
+    let state = harness.state(Q1);
+    assert_eq!(
+        state.stages_done.iter().copied().collect::<Vec<_>>(),
+        [10, 20, 30]
+    );
+    assert_eq!(state.current_stage(), 30);
+}
+
+#[test]
+fn a_get_stage_condition_on_a_quest_without_state_reads_stage_zero_not_measured() {
+    let record = with_stage(
+        quest(Q1, 0),
+        10,
+        0,
+        vec![
+            entry(0, 0, vec![stage_at_least(Q2, 1.0)]),
+            entry(1, 0, vec![stage_at_least(Q2, 0.0)]),
+        ],
+    );
+    let mut harness = Harness::plain(vec![record]);
+    running(&mut harness, Q1);
+
+    harness.set_stage(Q1, 10).unwrap();
+
+    assert_eq!(harness.events(), [stage_set(Q1, 10, &[1])]);
 }
 
 fn variable_entry_quest() -> Quest {

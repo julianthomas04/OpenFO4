@@ -167,7 +167,6 @@ impl QuestSystem {
             return;
         }
         state.stages_done.insert(index);
-        state.current_stage = rules::current_stage_after_set(state.current_stage, index);
         let entries = quest
             .stages
             .get(&index)
