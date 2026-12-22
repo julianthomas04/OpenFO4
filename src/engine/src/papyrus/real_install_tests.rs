@@ -876,7 +876,7 @@ fn run_one(
                 .iter()
                 .map(|ty| event_argument(&mut vm, ty))
                 .collect();
-            vm.post_event(event, &form.identity, &args);
+            vm.post_event(event, &form.identity, &args, crate::papyrus::Origin::Engine);
             run_rounds(&mut vm, &host, sim);
         }
     }

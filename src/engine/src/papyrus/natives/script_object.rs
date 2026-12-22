@@ -140,6 +140,7 @@ fn send_custom_event(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeE
             event: event.clone(),
             handler: handler.clone(),
             args: vec![call.self_value.clone(), args.clone()],
+            start: false,
         };
         call.post(listener, delivery);
     }

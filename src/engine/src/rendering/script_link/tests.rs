@@ -4724,6 +4724,7 @@ mod quest_events {
                 EventArg::String("hi".to_owned()),
                 EventArg::typed(QUEST, "Quest"),
             ],
+            super::super::Cause::Engine,
         );
 
         assert_eq!(
@@ -4752,6 +4753,7 @@ mod quest_events {
             script: "Target".to_owned(),
             function: "Take".to_owned(),
             args: vec![EventArg::Int(7)],
+            cause: super::super::Cause::Engine,
         });
 
         assert_eq!(texts(&mut link), [message("7")]);

@@ -29,6 +29,9 @@ pub(crate) struct Machine {
     /// The host latent calls whose waiting stack ended before the host completed them, since the
     /// last `ScriptVm::take_ended_latents`.
     pub ended_latents: Vec<LatentToken>,
+    /// The forms whose stacks, and the stacks those spawn by script means, keep the clock; every
+    /// other sleeper and every timer stands still. `None`: the clock runs for everything.
+    pub clock_scope: Option<HashSet<FormHandle>>,
     /// Whether every native call is logged (`OPENFO4_PAPYRUS_TRACE_CALLS`, read when the machine
     /// is built); see `Machine::trace_native_call`.
     pub trace_calls: bool,
@@ -249,6 +252,7 @@ impl Machine {
             next_stack: 0,
             next_latent: 0,
             ended_latents: Vec::new(),
+            clock_scope: None,
             trace_calls: crate::utils::env_flag("OPENFO4_PAPYRUS_TRACE_CALLS", false),
             random,
             diagnostics: Diagnostics::default(),
@@ -321,13 +325,7 @@ impl Machine {
     fn stacks_in(&self, instance: InstanceId) -> Vec<StackId> {
         self.stacks
             .values()
-            .filter(|stack| {
-                stack.frames.iter().any(|f| f.instance == Some(instance))
-                    || stack
-                        .entry
-                        .as_ref()
-                        .is_some_and(|e| e.instance() == Some(instance))
-            })
+            .filter(|stack| stack.instances().any(|found| found == instance))
             .map(|stack| stack.id)
             .collect()
     }

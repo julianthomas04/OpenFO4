@@ -8,6 +8,7 @@ use super::machine::Machine;
 use super::name::Name;
 use super::object::{FormHandle, InstanceId};
 use super::registrations::Registry;
+use super::scheduler::Origin;
 use super::value::{ObjectValue, Value};
 
 const ON_TIMER: &str = "OnTimer";
@@ -47,6 +48,8 @@ pub(crate) struct Delivery {
     /// For a listener's handler the sender comes first; it is cast to the handler's first
     /// parameter when the handler is chosen.
     pub args: Vec<Value>,
+    /// The stack it starts belongs to the game start (see `Machine::in_start_set`).
+    pub start: bool,
 }
 
 impl Delivery {
@@ -55,6 +58,7 @@ impl Delivery {
             event,
             handler: Handler::Own,
             args,
+            start: false,
         }
     }
 }
@@ -85,10 +89,15 @@ impl Machine {
     ///
     /// ASSUMED: the form's own scripts get the event before the registrants, and registrants get
     /// it in the order they registered.
-    pub fn post_event(&mut self, form: FormHandle, event: &Name, args: &[Value]) {
+    pub fn post_event(&mut self, form: FormHandle, event: &Name, args: &[Value], origin: Origin) {
+        let start = origin.is_game_start();
         let attached = self.world.forms.get(form).attached.clone();
         for instance in attached {
-            self.post_to_instance(instance, Delivery::own(event.clone(), args.to_vec()));
+            let delivery = Delivery {
+                start,
+                ..Delivery::own(event.clone(), args.to_vec())
+            };
+            self.post_to_instance(instance, delivery);
         }
         let listeners = self
             .world
@@ -111,6 +120,7 @@ impl Machine {
                 event: event.clone(),
                 handler: handler.clone(),
                 args: with_sender.clone(),
+                start,
             };
             self.post_to_instance(listener, delivery);
         }
@@ -200,8 +210,13 @@ impl Machine {
     }
 
     /// Advances every timer by `dt` and sends `OnTimer(aiTimerID)` for those that expired,
-    /// earliest expiry first, then in the order they were started.
+    /// earliest expiry first, then in the order they were started. While a clock scope is set no
+    /// timer advances or expires, one of zero seconds included: an expiry is the engine's clock
+    /// raising an event.
     pub fn advance_timers(&mut self, dt: f32) {
+        if self.clock_scope.is_some() {
+            return;
+        }
         let mut expired = Vec::new();
         for (id, instance) in self.world.instances.iter_mut() {
             for timer in &mut instance.timers {

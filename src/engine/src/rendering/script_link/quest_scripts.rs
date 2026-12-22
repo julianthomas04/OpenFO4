@@ -78,6 +78,8 @@ enum Progress {
     Attached { waited: f32 },
     /// No attached object has work left: nothing reads an uninitialised script.
     Initialised,
+    /// The patience ran out while attached objects still had work: the game begins anyway.
+    GaveUp,
 }
 
 /// Makes a form of every quest and alias the quest system lists and attaches their scripts, a
@@ -104,7 +106,13 @@ impl QuestAttachPass {
     /// patience for the ones that do ran out. Once true it stays true: a later reset or reattach
     /// does not take it back.
     pub(super) fn is_done(&self) -> bool {
-        matches!(self.progress, Progress::Initialised)
+        matches!(self.progress, Progress::Initialised | Progress::GaveUp)
+    }
+
+    /// Whether the pass ended because its patience ran out.
+    #[cfg(test)]
+    pub(super) fn gave_up(&self) -> bool {
+        matches!(self.progress, Progress::GaveUp)
     }
 
     /// Notes that the objects' `OnInit` finished, as far as the machine knows, or that the pass
@@ -120,7 +128,7 @@ impl QuestAttachPass {
             .filter(|form| vm.is_busy(form))
             .collect();
         if busy.is_empty() {
-            self.finish();
+            self.finish(Progress::Initialised);
             return;
         }
         *waited += dt;
@@ -132,12 +140,12 @@ impl QuestAttachPass {
                 names.len(),
                 names.join(", ")
             );
-            self.finish();
+            self.finish(Progress::GaveUp);
         }
     }
 
-    fn finish(&mut self) {
-        self.progress = Progress::Initialised;
+    fn finish(&mut self, outcome: Progress) {
+        self.progress = outcome;
         tracing::info!(target: LOG_TARGET, "quests ready: the scripts are attached and initialised");
     }
 
@@ -168,6 +176,11 @@ impl QuestAttachPass {
             self.scripted.len()
         );
         self.progress = Progress::Attached { waited: 0.0 };
+    }
+
+    /// The objects that got at least one script so far: the forms the pass waits for.
+    pub(super) fn scripted(&self) -> &[HostIdentity] {
+        &self.scripted
     }
 
     /// The scripts the data attaches, by host key; a scene's fragment scripts are among them.

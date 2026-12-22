@@ -133,6 +133,33 @@ pub(crate) struct Stack {
     pub state: StackState,
     /// The instance whose `OnInit` this stack runs.
     pub init_of: Option<InstanceId>,
+    /// Spawned by the game start by script means (see [`Machine::in_start_set`]).
+    pub start: bool,
+}
+
+impl Stack {
+    /// The instances its frames run in and the one its entry starts in.
+    pub fn instances(&self) -> impl Iterator<Item = InstanceId> + '_ {
+        self.frames
+            .iter()
+            .filter_map(|frame| frame.instance)
+            .chain(self.entry.as_ref().and_then(Entry::instance))
+    }
+}
+
+/// Who starts a stack from outside the machine: the engine, or the game start by script means.
+/// The stacks of the game start keep the clock while a clock scope is set (see
+/// [`super::ScriptVm::set_clock_scope`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Engine,
+    GameStart,
+}
+
+impl Origin {
+    pub(crate) fn is_game_start(self) -> bool {
+        self == Self::GameStart
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -287,15 +314,17 @@ impl Machine {
     }
 
     pub fn spawn_event(&mut self, instance: InstanceId, delivery: Delivery) -> StackId {
-        self.spawn(Entry::Event { instance, delivery })
+        let start = delivery.start;
+        self.spawn(Entry::Event { instance, delivery }, start)
     }
 
-    /// Starts `callee` with `args` (of the right number) on a stack of its own.
-    pub fn spawn_call(&mut self, callee: Callee, args: Vec<Value>) -> StackId {
-        self.spawn(Entry::Call { callee, args })
+    /// Starts `callee` with `args` (of the right number) on a stack of its own; `start` marks it
+    /// as the game start's.
+    pub fn spawn_call(&mut self, callee: Callee, args: Vec<Value>, start: bool) -> StackId {
+        self.spawn(Entry::Call { callee, args }, start)
     }
 
-    fn spawn(&mut self, entry: Entry) -> StackId {
+    fn spawn(&mut self, entry: Entry, start: bool) -> StackId {
         let id = StackId(self.next_stack);
         self.next_stack += 1;
         self.stacks.insert(
@@ -308,6 +337,7 @@ impl Machine {
                 held: None,
                 state: StackState::Ready,
                 init_of: None,
+                start,
             },
         );
         self.ready.push_back(id);
@@ -357,10 +387,34 @@ impl Machine {
         self.release_unreferenced_layers();
     }
 
-    /// Wakes the sleeping stacks whose wait is over, earliest first.
+    /// Whether the stack belongs to the game start: marked as spawned by it, or running or
+    /// starting in an instance of a form of the clock scope (the instances `is_busy` counts).
+    pub fn in_start_set(&self, stack: &Stack) -> bool {
+        stack.start
+            || self.clock_scope.as_ref().is_some_and(|scope| {
+                stack.instances().any(|instance| {
+                    self.world
+                        .instances
+                        .get(instance)
+                        .is_some_and(|found| scope.contains(&found.form))
+                })
+            })
+    }
+
+    /// Wakes the sleeping stacks whose wait is over, earliest first. While a clock scope is set
+    /// only the stacks of the game start sleep on the clock; the others stand still, a wait of
+    /// zero seconds included.
     fn wake_sleepers(&mut self, dt: f32) {
+        let on_the_clock: Vec<StackId> = self
+            .stacks
+            .values()
+            .filter(|stack| matches!(stack.state, StackState::Sleeping { .. }))
+            .filter(|stack| self.clock_scope.is_none() || self.in_start_set(stack))
+            .map(|stack| stack.id)
+            .collect();
         let mut due = Vec::new();
-        for (&id, stack) in &mut self.stacks {
+        for id in on_the_clock {
+            let stack = self.stacks.get_mut(&id).expect("a sleeper found above");
             if let StackState::Sleeping { remaining } = &mut stack.state {
                 *remaining -= dt;
                 if *remaining <= 0.0 {
@@ -493,6 +547,7 @@ impl Machine {
             event,
             handler,
             mut args,
+            ..
         } = delivery;
         let Some(function) = handler
             .names(&event)

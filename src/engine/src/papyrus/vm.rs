@@ -15,7 +15,7 @@ use super::machine::{ErrorKind, Machine};
 use super::name::Name;
 use super::natives::NativeTable;
 use super::properties::PropertyInput;
-use super::scheduler::{Budget, LatentToken, TimeBudget};
+use super::scheduler::{Budget, LatentToken, Origin, TimeBudget};
 use super::value::Value;
 use super::variables::WorldVariables;
 
@@ -187,10 +187,31 @@ impl ScriptVm {
     /// Sends an event to every script attached to the form, then to every script registered for
     /// it as a remote event (see [`ScriptVm::take_listen_changes`]); a form neither has ignores
     /// it, as does a form the machine never saw.
-    pub fn post_event(&mut self, event: &str, target: &HostIdentity, args: &[Value]) {
+    pub fn post_event(
+        &mut self,
+        event: &str,
+        target: &HostIdentity,
+        args: &[Value],
+        origin: Origin,
+    ) {
         if let Some(handle) = self.machine.world.forms.find(target) {
-            self.machine.post_event(handle, &Name::new(event), args);
+            self.machine
+                .post_event(handle, &Name::new(event), args, origin);
         }
+    }
+
+    /// Gives the clock to the stacks of the game start only: those running or starting in a
+    /// script of these forms, and every stack they spawn by script means. Every other sleeping
+    /// stack and every timer stands still until the scope is lifted with `None`. A form the
+    /// machine never saw has no stacks.
+    pub fn set_clock_scope(&mut self, forms: Option<&[HostIdentity]>) {
+        let world = &self.machine.world;
+        self.machine.clock_scope = forms.map(|forms| {
+            forms
+                .iter()
+                .filter_map(|form| world.forms.find(form))
+                .collect()
+        });
     }
 
     /// Sends `OnAnimationEvent(sender, name)` to the scripts registered for the animation event
@@ -232,6 +253,7 @@ impl ScriptVm {
         script: &str,
         function: &str,
         args: &[Value],
+        origin: Origin,
     ) -> Result<(), CallError> {
         let (script, name) = (Name::new(script), Name::new(function));
         let world = &self.machine.world;
@@ -284,7 +306,8 @@ impl ScriptVm {
             instance: Some(instance),
             self_value: self.machine.instance_object(instance),
         };
-        self.machine.spawn_call(callee, values);
+        self.machine
+            .spawn_call(callee, values, origin.is_game_start());
         Ok(())
     }
 
@@ -388,6 +411,7 @@ impl ScriptVm {
 
 #[cfg(test)]
 mod tests {
+    use crate::papyrus::Origin;
     use crate::papyrus::effects::ScriptEffect;
     use crate::papyrus::library::LoadError;
     use crate::papyrus::opcode::Opcode;
@@ -636,7 +660,13 @@ mod tests {
         let started =
             harness
                 .vm
-                .call_function(&identity(REF), "t", "fragment", &[Value::Float(7.9)]);
+                .call_function(
+                    &identity(REF),
+                    "t",
+                    "fragment",
+                    &[Value::Float(7.9)],
+                    Origin::Engine,
+                );
 
         assert_eq!(started, Ok(()));
         assert_eq!(harness.vm.stats().stacks_alive, 1);
@@ -657,7 +687,7 @@ mod tests {
             let args = vec![Value::Int(1); count];
             let refused = harness
                 .vm
-                .call_function(&identity(form), script, function, &args)
+                .call_function(&identity(form), script, function, &args, Origin::Engine)
                 .unwrap_err();
             assert!(format!("{refused:?}").starts_with(expected), "{refused:?}");
         }

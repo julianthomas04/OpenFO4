@@ -2,7 +2,7 @@
 //! the events of its begin are translated, what the engine raises for scripts is not served.
 
 use super::ScriptLink;
-use crate::papyrus::{InstructionBudget, LOG_TARGET};
+use crate::papyrus::{InstructionBudget, LOG_TARGET, ScriptVm};
 use crate::sim::SimWorld;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +79,13 @@ impl ScriptLink {
             return Err(GateError::BeganBeforeReady);
         }
         self.gate.begin()
+    }
+
+    /// Until the scripts are released the clock runs only for the stacks of the game start: those
+    /// of the quests and aliases the attach pass waits for, and what they start by script means.
+    pub(super) fn scope_the_clock(&self, vm: &mut ScriptVm) {
+        let scope = (!self.is_released()).then(|| self.quest_pass.scripted());
+        vm.set_clock_scope(scope);
     }
 
     /// Releases the scripts once the new game has begun and every quest event of the begin is

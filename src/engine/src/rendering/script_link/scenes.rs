@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::quest_scripts::attach_form;
-use super::{ScriptLink, VmVariables, Work, identity};
+use super::{Cause, ScriptLink, VmVariables, Work, identity};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::papyrus::{Budget, HostForm, LOG_TARGET, ScriptVm};
 use crate::sim::scenes::{LinePlayer, PhaseEdge, SceneStep, UnwiredLines};
@@ -147,6 +147,7 @@ impl ScriptLink {
                 script: fragment.script.clone(),
                 function: fragment.function.clone(),
                 args: Vec::new(),
+                cause: Cause::Engine,
             }));
         self.scenes.attached.insert(scene.to_owned())
     }

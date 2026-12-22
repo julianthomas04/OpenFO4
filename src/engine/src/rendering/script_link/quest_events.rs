@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::quests::reference_form;
-use super::{EventArg, ON_ACTIVATE, Route, Work, identity};
+use super::{Cause, EventArg, ON_ACTIVATE, Route, Work, identity};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::papyrus::{Budget, LOG_TARGET, ScriptVm};
 use crate::sim::{
@@ -251,6 +251,7 @@ impl QuestEvents {
                             script: fragment.script.clone(),
                             function: fragment.function.clone(),
                             args: Vec::new(),
+                            cause: Cause::Script,
                         }),
                 );
                 let item = entries
@@ -323,6 +324,7 @@ fn post(event: &'static str, key: &str, args: Vec<EventArg>) -> Work {
         key: key.to_owned(),
         args,
         route: Route::Direct,
+        cause: Cause::Script,
     }
 }
 

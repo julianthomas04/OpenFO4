@@ -46,8 +46,9 @@ use std::time::{Duration, Instant};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::assets::script_files::{QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH};
 use crate::papyrus::{
-    Budget, ControlSet, HostForm, HostIdentity, LOG_TARGET, LatentToken, ScreenFadeRequest,
-    ScriptEffect, ScriptSource, ScriptVm, SoundHost, TimeBudget, Value, VmStats,
+    Budget, ControlSet, HostForm, HostIdentity, LOG_TARGET, LatentToken, Origin,
+    ScreenFadeRequest, ScriptEffect, ScriptSource, ScriptVm, SoundHost, TimeBudget, Value,
+    VmStats,
 };
 use crate::random::RandomSource;
 use crate::rendering::animated_objects::{AnimationLost, DoorState, MarkerReached};
@@ -264,6 +265,25 @@ enum Route {
     HeldOnly(Vec<Holder>),
 }
 
+/// Who caused a piece of work for the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    /// A script stack, by script means: until the scripts are released the stacks it starts
+    /// belong to the game start and keep the clock.
+    Script,
+    /// The engine, served as it comes.
+    Engine,
+}
+
+impl Cause {
+    fn origin(self) -> Origin {
+        match self {
+            Self::Script => Origin::GameStart,
+            Self::Engine => Origin::Engine,
+        }
+    }
+}
+
 /// Work for the machine, in the order the engine asked for it.
 enum Work {
     /// Attach the scripts the cell names for `key`; their `OnInit` runs next. Before it is
@@ -280,6 +300,7 @@ enum Work {
         key: String,
         args: Vec<EventArg>,
         route: Route,
+        cause: Cause,
     },
     /// Sends the animation event `name` of the reference `key` to the scripts registered for it.
     AnimationEvent { key: String, name: String },
@@ -289,6 +310,7 @@ enum Work {
         script: String,
         function: String,
         args: Vec<EventArg>,
+        cause: Cause,
     },
     /// Removes the scripts of a quest and its aliases and attaches them again, once none of them
     /// runs or waits: the shutdown work of the quest's stop comes before it.
@@ -548,8 +570,8 @@ impl ScriptLink {
         }
         for key in scripted {
             if self.world.is_enabled(key) {
-                self.post("OnCellAttach", key, Vec::new());
-                self.set_drawn(key, true);
+                self.post("OnCellAttach", key, Vec::new(), Cause::Engine);
+                self.set_drawn(key, true, Cause::Engine);
                 if let Some(state) = self.world.state_mut(key) {
                     state.cell_attached = true;
                 }
@@ -564,13 +586,13 @@ impl ScriptLink {
         for key in keys {
             self.animation_waits
                 .release(key, "the reference left the world");
-            self.set_drawn(key, false);
+            self.set_drawn(key, false, Cause::Engine);
             if self
                 .world
                 .state(key)
                 .is_some_and(|state| state.cell_attached)
             {
-                self.post("OnCellDetach", key, Vec::new());
+                self.post("OnCellDetach", key, Vec::new(), Cause::Engine);
             }
         }
         self.world.unload(keys);
@@ -617,14 +639,19 @@ impl ScriptLink {
     }
 
     fn post_trigger(&mut self, event: &'static str, key: &str) {
-        self.post(event, key, vec![EventArg::Form(PLAYER_REF.to_owned())]);
+        self.post(
+            event,
+            key,
+            vec![EventArg::Form(PLAYER_REF.to_owned())],
+            Cause::Engine,
+        );
     }
 
     /// The 3D of `key` enters or leaves the world: `OnLoad` or `OnUnload` when that changes
     /// whether it is there. Only a placed reference (see `RefState::placed`) can be drawn: the
     /// engine draws a reference enabled after its cell loaded without it only when the cell loads
     /// again, and a taken one not at all.
-    fn set_drawn(&mut self, key: &str, drawn: bool) {
+    fn set_drawn(&mut self, key: &str, drawn: bool, cause: Cause) {
         let Some(state) = self.world.state_mut(key) else {
             return;
         };
@@ -632,13 +659,14 @@ impl ScriptLink {
             return;
         }
         state.drawn = drawn;
-        self.post(if drawn { "OnLoad" } else { "OnUnload" }, key, Vec::new());
+        let event = if drawn { "OnLoad" } else { "OnUnload" };
+        self.post(event, key, Vec::new(), cause);
     }
 
     /// The engine has no 3D of `key` in its drawn cell (it was not built when the cell loaded):
     /// it is not placed, and a script that was told its 3D loaded hears it unload.
     pub(crate) fn engine_cannot_draw(&mut self, key: &str) {
-        self.set_drawn(key, false);
+        self.set_drawn(key, false, Cause::Engine);
         if let Some(state) = self.world.state_mut(key) {
             state.placed = false;
         }
@@ -673,7 +701,7 @@ impl ScriptLink {
     /// ASSUMED: a pick-up sends `OnActivate` (before the item moves), then `OnUnload` (its 3D
     /// leaves), then `OnContainerChanged`.
     pub(crate) fn taken(&mut self, key: &str, taker: &HostIdentity) {
-        self.set_drawn(key, false);
+        self.set_drawn(key, false, Cause::Engine);
         if let Some(state) = self.world.state_mut(key) {
             state.placed = false;
         }
@@ -681,6 +709,7 @@ impl ScriptLink {
             "OnContainerChanged",
             key,
             vec![EventArg::Form(taker.key.clone()), EventArg::None],
+            Cause::Engine,
         );
     }
 
@@ -698,12 +727,21 @@ impl ScriptLink {
     /// The player or a script activates `key`: tells the reference's scripts (`OnActivate` with
     /// the activator) unless it is inert, and says what the engine does itself.
     pub(crate) fn activate(&mut self, key: &str, activator: Option<&HostIdentity>) -> Activation {
+        self.activate_by(key, activator, Cause::Engine)
+    }
+
+    fn activate_by(
+        &mut self,
+        key: &str,
+        activator: Option<&HostIdentity>,
+        cause: Cause,
+    ) -> Activation {
         if self.is_inert(key) {
             tracing::info!(target: LOG_TARGET, "activate {key}: destroyed or disabled, nothing happens");
             return Activation::Inert;
         }
         let argument = activator.map(|activator| EventArg::Form(activator.key.clone()));
-        self.post(ON_ACTIVATE, key, argument.into_iter().collect());
+        self.post(ON_ACTIVATE, key, argument.into_iter().collect(), cause);
         if self.world.blocked(key).is_some() {
             tracing::info!(target: LOG_TARGET, "activate {key}: blocked by its scripts, no default action");
             Activation::Blocked
@@ -725,7 +763,7 @@ impl ScriptLink {
             DoorState::Opening | DoorState::Closing => return,
         };
         let activator = cause.map_or(EventArg::None, EventArg::Form);
-        self.post(event, key, vec![activator]);
+        self.post(event, key, vec![activator], Cause::Engine);
     }
 
     /// The clip of the reference `key` passed the marker `name`: the scripts registered for that
@@ -762,7 +800,7 @@ impl ScriptLink {
     /// Queues `event` for the scripts of an attached reference, behind its attach, and for the
     /// scripts of the aliases holding the reference. The aliases are read when the event is
     /// served (see `serve`), not now: an alias filled since the last frame is not known yet.
-    fn post(&mut self, event: &'static str, key: &str, args: Vec<EventArg>) {
+    fn post(&mut self, event: &'static str, key: &str, args: Vec<EventArg>, cause: Cause) {
         self.hand_over_now(key);
         let attached = self.world.state(key).is_some_and(|state| state.attached);
         if attached {
@@ -778,6 +816,7 @@ impl ScriptLink {
             } else {
                 Route::HeldOnly(holders)
             },
+            cause,
         });
     }
 
@@ -812,9 +851,10 @@ impl ScriptLink {
         };
         sim.set_quest_script_events(true);
         self.release_when_translated(sim);
+        let scene_dt = if self.is_released() { dt } else { 0.0 };
         self.take_persistent();
         self.resume_animation_waits(vm, dt);
-        self.advance_scenes(vm, dt, budget, sim);
+        self.advance_scenes(vm, scene_dt, budget, sim);
         self.resume_sound_waits(vm, dt);
         if self
             .quest_scripts_read
@@ -823,6 +863,7 @@ impl ScriptLink {
         {
             self.quest_pass.advance(vm, budget, sim);
         }
+        self.scope_the_clock(vm);
         let mut effects = Vec::new();
         let mut step = dt;
         let mut minimum = MIN_TRANSLATED_PER_FRAME;
@@ -964,7 +1005,7 @@ impl ScriptLink {
                 self.animation_waits
                     .release(&key, "the reference was disabled");
             }
-            self.set_drawn(&key, now_enabled);
+            self.set_drawn(&key, now_enabled, Cause::Engine);
             actions.push(if now_enabled {
                 EngineAction::Show(key)
             } else {
@@ -1197,14 +1238,15 @@ impl ScriptLink {
                 key,
                 args,
                 route,
+                cause,
             } => {
                 if !matches!(route, Route::HeldOnly(_)) {
                     let values = self.values(vm, &args);
                     tracing::debug!(target: LOG_TARGET, "event {event} -> {key}");
-                    vm.post_event(event, &identity(&key), &values);
+                    vm.post_event(event, &identity(&key), &values, cause.origin());
                 }
                 if let Route::Held(posted) | Route::HeldOnly(posted) = route {
-                    self.forward_to_holders(event, &key, &args, posted);
+                    self.forward_to_holders(event, &key, &args, posted, cause);
                 }
             }
             Work::AnimationEvent { key, name } => {
@@ -1223,10 +1265,13 @@ impl ScriptLink {
                 script,
                 function,
                 args,
+                cause,
             } => {
                 let args = self.values(vm, &args);
                 tracing::debug!(target: LOG_TARGET, "call {script}.{function} on {form}");
-                if let Err(error) = vm.call_function(&identity(&form), &script, &function, &args) {
+                if let Err(error) =
+                    vm.call_function(&identity(&form), &script, &function, &args, cause.origin())
+                {
                     tracing::warn!(target: LOG_TARGET, "call {script}.{function} on {form}: {error}");
                 }
             }
@@ -1244,6 +1289,7 @@ impl ScriptLink {
         key: &str,
         args: &[EventArg],
         mut holders: Vec<Holder>,
+        cause: Cause,
     ) {
         for holder in self.quest_events.holders_of(key) {
             if !holders.contains(holder) {
@@ -1260,6 +1306,7 @@ impl ScriptLink {
                 key: holder.alias.to_string(),
                 args: alias_args,
                 route: Route::Direct,
+                cause,
             });
         }
     }
@@ -1400,7 +1447,7 @@ impl ScriptLink {
                     let outcome = if default_processing_only {
                         self.default_only(&target.key)
                     } else {
-                        self.activate(&target.key, activator.as_ref())
+                        self.activate_by(&target.key, activator.as_ref(), Cause::Script)
                     };
                     if outcome == Activation::Default {
                         actions.push(EngineAction::DefaultActivation {

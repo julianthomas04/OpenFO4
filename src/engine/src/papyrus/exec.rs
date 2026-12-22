@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use super::class::{FunctionDef, PropertyDef, ScriptClass};
 use super::code::{Arith, Comparison, Dest, Instr, Operand, Place, Search};
+use super::events::Delivery;
 use super::machine::{ErrorKind, Machine};
 use super::name::Name;
 use super::natives::{CallRequest, CallTarget, NativeCall, NativeOutcome};
@@ -565,7 +566,8 @@ impl Machine {
             );
             return self.fail_call(stack, dest, ErrorKind::NativeFailed, &message);
         }
-        self.spawn_call(callee, values);
+        let start = self.in_start_set(stack);
+        self.spawn_call(callee, values, start);
         self.write(stack, dest, Value::None)?;
         Ok(Step::Continue)
     }
@@ -758,8 +760,9 @@ impl Machine {
             latent_token: LatentToken(self.next_latent),
         };
         let outcome = native(&mut call);
+        let start = self.in_start_set(stack);
         for (instance, delivery) in posts {
-            self.post_to_instance(instance, delivery);
+            self.post_to_instance(instance, Delivery { start, ..delivery });
         }
         #[cfg(test)]
         if outcome.is_ok() {
