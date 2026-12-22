@@ -319,6 +319,22 @@ enum Work {
         quest: QuestKey,
         objects: Vec<ScriptObject>,
     },
+    /// The engine answered the latent wait `token` with `value` before the scripts were released.
+    LatentDone {
+        token: LatentToken,
+        value: bool,
+        wait: LatentWait,
+    },
+}
+
+/// The kind of wait a latent completion ends: a failed completion of an animation wait is an
+/// error, one of a sound wait a warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LatentWait {
+    /// `PlayAnimationAndWait`.
+    Animation,
+    /// `PlayAndWait`.
+    Sound,
 }
 
 /// The seconds of game time a reset waits for the scripts of its quest to finish before it
@@ -940,33 +956,59 @@ impl ScriptLink {
     }
 
     /// Resumes the scripts whose `PlayAnimationAndWait` ended since the last frame. A wait whose
-    /// script stack ended is forgotten first, so a completion that finds no stack is a bug.
+    /// script stack ended is forgotten first, so a completion that finds no stack is a bug. Until
+    /// the scripts are released the waits do not time out and their completions are held.
     fn resume_animation_waits(&mut self, vm: &mut ScriptVm, dt: f32) {
         self.abandon_waits(vm.take_ended_latents());
-        self.animation_waits.advance(dt);
+        if self.is_released() {
+            self.animation_waits.advance(dt);
+        }
         for (token, event_came) in self.animation_waits.take_completed() {
-            if let Err(error) = vm.complete_latent(token, Value::Bool(event_came)) {
-                tracing::error!(target: LOG_TARGET, "{error}");
-            }
+            self.complete_latent(vm, token, event_came, LatentWait::Animation);
         }
     }
 
-    /// Forgets the animation and sound waits of the script stacks the machine ended.
+    /// Forgets the animation and sound waits of the script stacks the machine ended, and the
+    /// completions held for them.
     fn abandon_waits(&mut self, ended: Vec<LatentToken>) {
         for token in ended {
             self.animation_waits.abandon(token);
             self.sound_waits.abandon(token);
+            let held = self.held.len();
+            self.held.retain(
+                |work| !matches!(work, Work::LatentDone { token: done, .. } if *done == token),
+            );
+            if self.held.len() < held {
+                tracing::debug!(target: LOG_TARGET, "the held completion of {token:?} is dropped: its stack ended");
+            }
         }
     }
 
     /// Resumes the scripts whose `PlayAndWait` ended since the last frame. A wait whose script
-    /// stack ended was forgotten before, see `abandon_waits`.
+    /// stack ended was forgotten before, see `abandon_waits`. Until the scripts are released the
+    /// sounds' lengths do not count and their completions are held.
     fn resume_sound_waits(&mut self, vm: &mut ScriptVm, dt: f32) {
-        self.sound_waits.advance(dt);
+        if self.is_released() {
+            self.sound_waits.advance(dt);
+        }
         for (token, played_to_the_end) in self.sound_waits.take_completed() {
-            if let Err(error) = vm.complete_latent(token, Value::Bool(played_to_the_end)) {
-                tracing::warn!(target: LOG_TARGET, "{error}");
-            }
+            self.complete_latent(vm, token, played_to_the_end, LatentWait::Sound);
+        }
+    }
+
+    /// Hands the engine's answer to a latent wait to the machine, or holds it until the scripts
+    /// are released.
+    fn complete_latent(
+        &mut self,
+        vm: &mut ScriptVm,
+        token: LatentToken,
+        value: bool,
+        wait: LatentWait,
+    ) {
+        if self.is_released() {
+            hand_completion(vm, token, value, wait);
+        } else {
+            self.held.push_back(Work::LatentDone { token, value, wait });
         }
     }
 
@@ -1287,6 +1329,7 @@ impl ScriptLink {
                     waited: 0.0,
                 });
             }
+            Work::LatentDone { token, value, wait } => hand_completion(vm, token, value, wait),
             Work::Call {
                 form,
                 script,
@@ -1545,6 +1588,15 @@ fn trace(text: &str, severity: i32) {
     }
 }
 
+/// Resumes the stack waiting on `token` with the engine's answer (see [`LatentWait`]).
+fn hand_completion(vm: &mut ScriptVm, token: LatentToken, value: bool, wait: LatentWait) {
+    if let Err(error) = vm.complete_latent(token, Value::Bool(value)) {
+        match wait {
+            LatentWait::Animation => tracing::error!(target: LOG_TARGET, "{error}"),
+            LatentWait::Sound => tracing::warn!(target: LOG_TARGET, "{error}"),
+        }
+    }
+}
 /// Turns the animation requests of the script stacks that ended in the frame they asked in into
 /// plain ones: the native call was made, so the animation plays, but nothing waits for it.
 fn without_waits_of_ended_stacks(

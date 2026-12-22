@@ -2330,7 +2330,8 @@ fn queued_until_the_attach(link: &Linked) -> Vec<String> {
             super::Work::Post { .. }
             | super::Work::AnimationEvent { .. }
             | super::Work::Call { .. }
-            | super::Work::Reset { .. } => {}
+            | super::Work::Reset { .. }
+            | super::Work::LatentDone { .. } => {}
         }
     }
     queued

@@ -879,6 +879,339 @@ mod animation_events {
         assert_eq!(texts_of(&served), ["OnLoad", "marker"]);
     }
 }
+mod latent_answers {
+    //! An engine answer to a script's wait before the release is held and resumes the stack after
+    //! it; the waits do not time out and the sounds' lengths do not count until then.
+
+    use super::super::animation_wait::log_while;
+    use super::*;
+    use crate::papyrus::{LatentToken, ScriptEffect};
+    use crate::rendering::animated_objects::{AnimationLost, LostKind};
+    use crate::rendering::script_link::sound_fixture::SOUND;
+    use crate::rendering::script_link::{Work, identity};
+
+    const WAITER: &str = "W";
+    const OTHER: &str = "O";
+    const TICK: f32 = 0.1;
+
+    /// Tells how the wait ended as a HUD line, `True` or `False`.
+    fn reports(f: FunctionBuilder) -> FunctionBuilder {
+        f.local("text", "String")
+            .op(Opcode::Cast, [id("text"), id("ok")])
+            .global_call("Debug", "Notification", "::nonevar", vec![id("text")])
+    }
+
+    fn animation_waiter() -> ObjectBuilder {
+        script("AnimationWaiter")
+            .parent("ObjectReference")
+            .function(reports(func("OnInit").local("ok", "Bool").method(
+                "PlayAnimationAndWait",
+                id("self"),
+                "ok",
+                vec![string("Stage2"), string("TransitionComplete")],
+            )))
+    }
+
+    fn sound_waiter() -> ObjectBuilder {
+        script("SoundWaiter")
+            .parent("ObjectReference")
+            .variable("::TheSound_var", "Sound", none())
+            .auto_property("TheSound", "Sound", "::TheSound_var")
+            .function(reports(func("OnInit").local("ok", "Bool").method(
+                "PlayAndWait",
+                id("::TheSound_var"),
+                "ok",
+                vec![id("self")],
+            )))
+    }
+
+    /// The engine's answers to a wait, one per path that completes it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Answer {
+        Refused,
+        Marker,
+        Unload,
+        Disable,
+        Lost,
+        Replaced,
+        Timeout,
+        SoundEnds,
+        SoundsCut,
+        SoundStopped,
+    }
+
+    impl Answer {
+        fn waits_on_a_sound(self) -> bool {
+            matches!(self, Self::SoundEnds | Self::SoundsCut | Self::SoundStopped)
+        }
+
+        /// Whether the answer comes from the passing of time, which stands still until the
+        /// release.
+        fn is_timed(self) -> bool {
+            matches!(self, Self::Timeout | Self::SoundEnds)
+        }
+
+        fn resumes_with(self) -> &'static str {
+            match self {
+                Self::Marker | Self::SoundEnds => "True",
+                _ => "False",
+            }
+        }
+    }
+
+    struct Waiting {
+        link: Linked,
+        cell: Arc<CellScripts>,
+        token: Option<LatentToken>,
+    }
+
+    /// The waiter's `OnInit` waits for the kind of wait `answer` ends, next to a reference whose
+    /// `OnLoad` is held; nothing is released yet.
+    fn waiting(answer: Answer) -> Waiting {
+        let other = script("Other")
+            .parent("ObjectReference")
+            .function(notify(func("OnLoad"), "other OnLoad"));
+        let mut link = closed_link(
+            base_types()
+                .add(animation_waiter())
+                .add(sound_waiter())
+                .add(other),
+            Vec::new(),
+            Vec::new(),
+        );
+        match answer {
+            Answer::SoundEnds => {
+                link.sounds.lengths.insert(SOUND.to_owned(), Some(2.0));
+            }
+            Answer::SoundsCut | Answer::SoundStopped => {
+                link.sounds.lengths.insert(SOUND.to_owned(), None);
+            }
+            _ => {}
+        }
+        let waiter = if answer.waits_on_a_sound() {
+            AttachedScript {
+                name: "SoundWaiter".to_owned(),
+                properties: vec![object_property("TheSound", SOUND, None)],
+            }
+        } else {
+            attached("AnimationWaiter")
+        };
+        let cell = Arc::new(CellScripts {
+            placements: vec![placement(WAITER, true), placement(OTHER, true)],
+            scripts: HashMap::from([
+                (WAITER.to_owned(), vec![waiter]),
+                (OTHER.to_owned(), vec![attached("Other")]),
+            ]),
+            ..CellScripts::default()
+        });
+        load(&mut link, &cell);
+        let token = (0..2)
+            .flat_map(|_| link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000)))
+            .find_map(|action| match action {
+                EngineAction::PlayAnimationAndWait { token, .. } => Some(token),
+                _ => None,
+            });
+        assert_eq!(
+            token.is_some(),
+            !answer.waits_on_a_sound(),
+            "the waiter asks for its clip"
+        );
+        Waiting { link, cell, token }
+    }
+
+    fn playing(seconds: f32) -> WaitStart {
+        WaitStart::Playing {
+            clip_length: Some(seconds),
+        }
+    }
+
+    /// The engine gives `answer` to the wait.
+    fn answer_with(waiting: &mut Waiting, answer: Answer) {
+        let link = &mut waiting.link;
+        if let Some(token) = waiting.token {
+            let start = match answer {
+                Answer::Refused => WaitStart::NotPlayed("the model has no clip".to_owned()),
+                Answer::Timeout => playing(2.0),
+                _ => playing(5.3),
+            };
+            link.animation_wait_started(token, start);
+        }
+        match answer {
+            Answer::Refused | Answer::Timeout | Answer::SoundEnds => {}
+            Answer::Marker => link.animation_event(WAITER, "TransitionComplete".to_owned()),
+            Answer::Unload => {
+                link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&waiting.cell))]);
+            }
+            Answer::Disable => {
+                link.apply(vec![ScriptEffect::SetEnabled {
+                    target: identity(WAITER),
+                    enabled: false,
+                }]);
+            }
+            Answer::Lost => link.animation_lost(&AnimationLost {
+                key: WAITER.to_owned(),
+                reason: "placed anew".to_owned(),
+                kind: LostKind::Graph,
+            }),
+            Answer::Replaced => link.animation_replaced(WAITER),
+            Answer::SoundsCut => link.sounds_cut(),
+            Answer::SoundStopped => {
+                link.apply(vec![ScriptEffect::SoundStopped { id: 1 }]);
+            }
+        }
+    }
+
+    fn held_completions(link: &Linked) -> usize {
+        link.link
+            .held
+            .iter()
+            .filter(|work| matches!(work, Work::LatentDone { .. }))
+            .count()
+    }
+
+    fn texts_of_ticks(link: &mut Linked, dt: f32, count: u32) -> Vec<String> {
+        texts_of(&messages_of_ticks(link, dt, count))
+    }
+
+    /// The engine answers while the scripts are not released: the stack keeps waiting, and it
+    /// resumes once, after the release, with the engine's value; time counts from the release.
+    fn held_until_the_release(answer: Answer) {
+        let mut waiting = waiting(answer);
+        answer_with(&mut waiting, answer);
+        let link = &mut waiting.link;
+
+        let before = texts_of_ticks(link, TICK, 40);
+        let held = held_completions(link);
+        let released = texts_of(&begin_and_release(link));
+        let after = if answer == Answer::Timeout {
+            let early = texts_of_ticks(link, TICK, 20);
+            [early, texts_of_ticks(link, TICK, 12)].concat()
+        } else if answer == Answer::SoundEnds {
+            let early = texts_of_ticks(link, 0.0625, 31);
+            [early, texts_of_ticks(link, 0.0625, 1)].concat()
+        } else {
+            texts_of_ticks(link, TICK, 2)
+        };
+        let late = texts_of_ticks(link, 1.0, 10);
+
+        assert_eq!(before, Vec::<String>::new(), "{answer:?}");
+        assert_eq!(
+            held,
+            usize::from(!answer.is_timed()),
+            "{answer:?}: one completion held"
+        );
+        if answer.is_timed() {
+            let (early, last) = after.split_at(after.len() - 1);
+            assert_eq!(released, ["other OnLoad"], "{answer:?}");
+            assert_eq!(
+                early,
+                Vec::<String>::new(),
+                "{answer:?}: counted from the release"
+            );
+            assert_eq!(last, [answer.resumes_with()], "{answer:?}");
+        } else {
+            let served = [released, after].concat();
+            assert_eq!(
+                served,
+                ["other OnLoad", answer.resumes_with()],
+                "{answer:?}: after the events held before it"
+            );
+        }
+        assert_eq!(late, Vec::<String>::new(), "{answer:?}: it resumes once");
+    }
+
+    #[test]
+    fn an_engine_answer_to_a_script_wait_is_held_until_the_release_refused() {
+        held_until_the_release(Answer::Refused);
+    }
+
+    #[test]
+    fn an_engine_answer_to_a_script_wait_is_held_until_the_release_marker() {
+        held_until_the_release(Answer::Marker);
+    }
+
+    #[test]
+    fn an_engine_answer_to_a_script_wait_is_held_until_the_release_unload() {
+        held_until_the_release(Answer::Unload);
+    }
+
+    #[test]
+    fn an_engine_answer_to_a_script_wait_is_held_until_the_release_disable() {
+        held_until_the_release(Answer::Disable);
+    }
+
+    #[test]
+    fn an_engine_answer_to_a_script_wait_is_held_until_the_release_lost() {
+        held_until_the_release(Answer::Lost);
+    }
+
+    #[test]
+    fn an_engine_answer_to_a_script_wait_is_held_until_the_release_replaced() {
+        held_until_the_release(Answer::Replaced);
+    }
+
+    #[test]
+    fn an_engine_answer_to_a_script_wait_is_held_until_the_release_timeout() {
+        held_until_the_release(Answer::Timeout);
+    }
+
+    #[test]
+    fn an_engine_answer_to_a_script_wait_is_held_until_the_release_sound_ends() {
+        held_until_the_release(Answer::SoundEnds);
+    }
+
+    #[test]
+    fn an_engine_answer_to_a_script_wait_is_held_until_the_release_sounds_cut() {
+        held_until_the_release(Answer::SoundsCut);
+    }
+
+    #[test]
+    fn an_engine_answer_to_a_script_wait_is_held_until_the_release_sound_stopped() {
+        held_until_the_release(Answer::SoundStopped);
+    }
+
+    /// The engine answers, then the waiting stack ends before the release: its held completion
+    /// is dropped with a debug line, and the rest is delivered.
+    fn dropped_with_its_stack(answer: Answer) {
+        let mut waiting = waiting(answer);
+        answer_with(&mut waiting, answer);
+        let link = &mut waiting.link;
+        let held = {
+            messages_of_ticks(link, TICK, 1);
+            held_completions(link)
+        };
+        link.vm.as_mut().unwrap().detach(&identity(WAITER));
+
+        let (served, log) = log_while(|| {
+            let mut served = texts_of_ticks(link, TICK, 2);
+            served.extend(texts_of(&begin_and_release(link)));
+            served.extend(texts_of_ticks(link, TICK, 2));
+            served
+        });
+
+        assert_eq!(held, 1, "{answer:?}");
+        assert_eq!(held_completions(link), 0, "{answer:?}");
+        assert_eq!(served, ["other OnLoad"], "{answer:?}");
+        assert_eq!(log.lines_at(tracing::Level::ERROR), Vec::<String>::new());
+        assert_eq!(log.lines_at(tracing::Level::WARN), Vec::<String>::new());
+        let dropped: Vec<String> = log
+            .lines_at(tracing::Level::DEBUG)
+            .into_iter()
+            .filter(|line| line.starts_with("the held completion of LatentToken("))
+            .collect();
+        assert_eq!(dropped.len(), 1, "{answer:?}: {dropped:?}");
+    }
+
+    #[test]
+    fn a_held_completion_of_a_stack_that_ended_before_the_release_is_dropped() {
+        dropped_with_its_stack(Answer::Refused);
+    }
+
+    #[test]
+    fn a_held_sound_completion_of_a_stack_that_ended_before_the_release_is_dropped() {
+        dropped_with_its_stack(Answer::SoundsCut);
+    }
+}
 mod watchdog {
     //! A new game that is not released is named in the log at every multiple of the patience.
 
