@@ -50,9 +50,6 @@ fn setting_the_first_stage_marks_it_done_and_current_and_reports_the_passing_ent
     assert_eq!(state.shown_entries.get(&10), Some(&1));
 }
 
-/// Measured on the original game: `getstage MQ102` read 9 with stages 8 and 9 done (job
-/// `20261219-1228-qp_c2_plug_door`), and 70 with 65 and 70 done (job `20261218-1924-qp_trigger_finale_v3`).
-/// The shipped `Quest.psc` words it as "the highest completed stage".
 #[test]
 fn a_lower_stage_set_later_leaves_the_highest_done_stage_current() {
     let record = with_stage(with_stage(quest(Q1, 0), 10, 0, vec![]), 20, 0, vec![]);
