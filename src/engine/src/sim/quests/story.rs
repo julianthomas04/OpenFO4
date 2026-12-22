@@ -89,6 +89,9 @@ pub(super) struct StoryState {
     roll_state: u64,
     /// Whether the engine raises story events by itself: from the new game on.
     engine_events_open: bool,
+    /// The engine's story events of before the new game, in the order they came, raised at its
+    /// begin.
+    held_engine_events: Vec<StoryEvent>,
 }
 
 impl StoryState {
@@ -124,9 +127,16 @@ impl QuestSystem {
         self.story = StoryState::with_tree(tree);
     }
 
-    /// From now on the engine's own occurrences raise story events.
-    pub(crate) fn open_engine_story_events(&mut self) {
+    /// From now on the engine's own occurrences raise story events; the ones held before the new
+    /// game, in the order they came, are the caller's to raise.
+    pub(crate) fn open_engine_story_events(&mut self) -> Vec<StoryEvent> {
         self.story.engine_events_open = true;
+        std::mem::take(&mut self.story.held_engine_events)
+    }
+
+    /// Keeps an engine story event of before the new game until its begin.
+    pub(crate) fn hold_engine_story_event(&mut self, event: StoryEvent) {
+        self.story.held_engine_events.push(event);
     }
 
     pub(crate) fn engine_story_events_open(&self) -> bool {

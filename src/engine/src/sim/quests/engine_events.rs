@@ -5,7 +5,8 @@
 //! quests' own event conditions test `L1` and `L2` on `CLOC`, `F1`, `V1` and `V2` on `AIPL` and
 //! `REMP`. A member's meaning that the data leaves open is a rule in `rules.rs`. The events go
 //! through the same dispatch as a script's, with no script variables until a script machine
-//! exists, and none is raised before the new game began.
+//! exists. One of before the new game is held and raised inside its begin, with the begin's
+//! script variables.
 
 use super::events::{StoryEvent, StoryEventCode};
 use super::facts::PLAYER_REF;
@@ -114,15 +115,25 @@ impl SimWorld {
         }
     }
 
-    /// Raises the event `build` makes, unless the new game has not begun. `build` runs only when
-    /// the event is raised.
+    /// Raises the event `build` makes with the members of this moment. Before the new game has
+    /// begun it is held, and raised inside the begin ([`Self::begin_new_game`]).
     fn raise_engine_story_event(&mut self, build: impl FnOnce(&Self) -> StoryEvent) {
+        let event = build(self);
         if !self.quests.engine_story_events_open() {
+            tracing::debug!(
+                "quests: engine event {} held until the new game begins",
+                code_of(&event)
+            );
+            self.quests.hold_engine_story_event(event);
             return;
         }
-        let event = build(self);
-        let code = String::from_utf8_lossy(&event.code.0).into_owned();
-        match self.raise_story_event(&event, &ScriptContext::without_scripts()) {
+        self.raise_engine_event(&event, &ScriptContext::without_scripts());
+    }
+
+    /// Raises an engine story event with `scripts` and logs what it started.
+    pub(super) fn raise_engine_event(&mut self, event: &StoryEvent, scripts: &ScriptContext<'_>) {
+        let code = code_of(event);
+        match self.raise_story_event(event, scripts) {
             Ok(report) => {
                 tracing::debug!("quests: engine event {code} started {:?}", report.started);
             }
@@ -131,6 +142,10 @@ impl SimWorld {
             }
         }
     }
+}
+
+fn code_of(event: &StoryEvent) -> String {
+    String::from_utf8_lossy(&event.code.0).into_owned()
 }
 
 fn player() -> ScriptRef {
