@@ -735,6 +735,7 @@ mod trigger {
         assert_eq!(heard_by("timer"), ["timer"]);
     }
 }
+
 mod cell_events {
     //! A cell attached, loaded or unloaded before the release is held, in the order it happened.
 
@@ -837,6 +838,7 @@ mod cell_events {
         assert_eq!(texts_of(&served), [SET.to_string()]);
     }
 }
+
 mod animation_events {
     //! A marker a clip passes before the release reaches the scripts registered for it after.
 
@@ -879,6 +881,7 @@ mod animation_events {
         assert_eq!(texts_of(&served), ["OnLoad", "marker"]);
     }
 }
+
 mod latent_answers {
     //! An engine answer to a script's wait before the release is held and resumes the stack after
     //! it; the waits do not time out and the sounds' lengths do not count until then.
@@ -1212,6 +1215,7 @@ mod latent_answers {
         dropped_with_its_stack(Answer::SoundsCut);
     }
 }
+
 mod real_install {
     //! The hold on the converted install, as the engine builds the link for a new game.
 
@@ -1303,6 +1307,7 @@ mod real_install {
         assert!(scene_ended, "DialogueVault111 stage 55 was never set");
     }
 }
+
 mod world {
     //! Nothing the world raises runs, and no timer fires, before the release; what the game
     //! start does by script means runs.
@@ -1467,6 +1472,7 @@ mod world {
         assert_eq!(at_two, ["quest timer", "reference timer"]);
     }
 }
+
 mod watchdog {
     //! A new game that is not released is named in the log at every multiple of the patience.
 
@@ -1528,5 +1534,71 @@ mod watchdog {
         assert_eq!(served, []);
         assert_eq!(link.link.held.len(), 3);
         assert!(!link.quests_ready());
+    }
+    /// The quest's `OnInit` polls for a flag only a trigger handler sets, and the trigger is held.
+    #[test]
+    fn a_stack_that_polls_for_an_engine_raised_effect_is_reported_by_name() {
+        let poller = script("Poller")
+            .parent("Quest")
+            .variable("::Done_var", "Bool", boolean(false))
+            .auto_property("Done", "Bool", "::Done_var")
+            .function(
+                func("OnInit")
+                    .global_call("Utility", "Wait", "::nonevar", vec![float(TICK)])
+                    .op(Opcode::JmpF, [id("::Done_var"), int(-1)]),
+            );
+        let setter = script("Setter")
+            .parent("ObjectReference")
+            .variable("::TheQuest_var", "Poller", none())
+            .auto_property("TheQuest", "Poller", "::TheQuest_var")
+            .function(
+                func("OnTriggerEnter")
+                    .param("akActionRef", "ObjectReference")
+                    .op(
+                        Opcode::PropSet,
+                        [id("Done"), id("::TheQuest_var"), boolean(true)],
+                    ),
+            );
+        let mut link = closed_link(
+            base_types().add(poller).add(setter),
+            vec![quest_attachment(START_GAME_QUEST, "quest", "Poller")],
+            Vec::new(),
+        );
+        let setter_script = AttachedScript {
+            name: "Setter".to_owned(),
+            properties: vec![object_property("TheQuest", START_GAME_QUEST, None)],
+        };
+        load(
+            &mut link,
+            &trigger_cell(&[("T", Vec3::ZERO, setter_script)]),
+        );
+        let logs = SharedBuffer::default();
+        let guard = logs.capture("openfo4::papyrus=error");
+
+        let mut served = messages_of_ticks(&mut link, TICK, 1);
+        link.detect_triggers(&player_at(Vec3::ZERO));
+        let ticks = (2.0 * INIT_PATIENCE / TICK) as u32;
+        served.extend(messages_of_ticks(&mut link, TICK, ticks));
+        drop(guard);
+        let logs = logs.drain();
+        let errors = not_released_errors(&logs);
+
+        assert_eq!(errors.len(), 2, "{logs}");
+        assert!(
+            errors[0].contains(START_GAME_QUEST)
+                && errors[0].contains("Poller")
+                && errors[0].contains("sleeping")
+                && errors[0].contains("in the start set by its instance")
+                && errors[0].contains("events held: 3"),
+            "{}",
+            errors[0]
+        );
+        assert!(errors[1].contains("gave up"), "{}", errors[1]);
+        assert!(
+            link.link.quest_pass.gave_up(),
+            "the forced begin at the patience limit"
+        );
+        assert_eq!(served, []);
+        assert_eq!(link.link.held.len(), 3);
     }
 }
