@@ -211,6 +211,29 @@ namespace InstallerTests
         }
 
         [Fact]
+        public async Task LoadingAChangedPluginOverTheSameDatabase_ReplacesTheTerminalAndItsHolotapes()
+        {
+            var tape = FormKey.Factory($"0ABC01:{TinyPlugin.PluginFileName}");
+            TinyPlugin PluginWith(string name, int holotapeCount)
+            {
+                var plugin = new TinyPlugin();
+                plugin.AddTerminal("Archive", terminal =>
+                {
+                    terminal.Name = Text(name);
+                    terminal.Holotapes = [new TerminalHolotapeEntry { Holotape = { FormKey = tape }, Count = holotapeCount }];
+                });
+                return plugin;
+            }
+            await _database.LoadAsync(PluginWith("First", 1));
+            var changed = PluginWith("Second", 3);
+
+            await _database.LoadAsync(changed);
+
+            Assert.Equal("Second", _database.Query<string>("SELECT name FROM terminals WHERE form_key = @key", new { key = changed["Archive"] }).Single());
+            Assert.Equal([new HolotapeRow(0, tape.ToString(), 3)], Rows<HolotapeRow>("terminal_holotapes", changed["Archive"], "ord, holotape, count"));
+        }
+
+        [Fact]
         public void ReloadingAnyTerminalTable_ReloadsAllOfThem()
         {
             var plan = TableReloadPlan.Create(["terminal_holotapes"]);

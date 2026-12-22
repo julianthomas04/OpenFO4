@@ -21,6 +21,8 @@ namespace InstallerTests
         const string TerminalItem = "Localized Item";
         const string TerminalResponse = "Localized Response";
         const string TerminalDisplay = "Localized Display";
+        // A strings table with no entry is its two header fields (entry count, data size), both zero.
+        const int EmptyStringTableLength = 8;
 
         readonly TempDirectory _directory = new();
         readonly string _stringsFolder;
@@ -78,17 +80,34 @@ namespace InstallerTests
         {
             await Load(_stringsFolder, "terminals");
 
+            Assert.Equal([TerminalHeader, TerminalWelcome, TerminalBody, TerminalItem, TerminalResponse, TerminalDisplay], StoredTerminalTexts());
+        }
+
+        [Fact]
+        public async Task Load_LocalizedTerminalWhoseStringIdsDoNotResolve_StoresNullForEveryText()
+        {
+            string tablesWithoutEntries = Path.Combine(_directory.Path, "without-entries");
+            Directory.CreateDirectory(tablesWithoutEntries);
+            foreach (string table in Directory.GetFiles(_stringsFolder))
+                File.WriteAllBytes(Path.Combine(tablesWithoutEntries, Path.GetFileName(table)), new byte[EmptyStringTableLength]);
+
+            await Load(tablesWithoutEntries, "terminals");
+
+            Assert.Equal<string?>([null, null, null, null, null, null], StoredTerminalTexts());
+        }
+
+        string?[] StoredTerminalTexts()
+        {
             using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString());
-            var texts = new[]
-            {
-                connection.QuerySingle<string>("SELECT header_text FROM terminals"),
-                connection.QuerySingle<string>("SELECT welcome_text FROM terminals"),
-                connection.QuerySingle<string>("SELECT text FROM terminal_body_texts"),
-                connection.QuerySingle<string>("SELECT item_text FROM terminal_menu_items"),
-                connection.QuerySingle<string>("SELECT response_text FROM terminal_menu_items"),
-                connection.QuerySingle<string>("SELECT display_text FROM terminal_menu_items"),
-            };
-            Assert.Equal([TerminalHeader, TerminalWelcome, TerminalBody, TerminalItem, TerminalResponse, TerminalDisplay], texts);
+            return
+            [
+                connection.QuerySingle<string?>("SELECT header_text FROM terminals"),
+                connection.QuerySingle<string?>("SELECT welcome_text FROM terminals"),
+                connection.QuerySingle<string?>("SELECT text FROM terminal_body_texts"),
+                connection.QuerySingle<string?>("SELECT item_text FROM terminal_menu_items"),
+                connection.QuerySingle<string?>("SELECT response_text FROM terminal_menu_items"),
+                connection.QuerySingle<string?>("SELECT display_text FROM terminal_menu_items"),
+            ];
         }
 
         [Fact]
