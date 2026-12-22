@@ -152,6 +152,11 @@ impl QuestEvents {
         }
     }
 
+    /// Whether drained events still wait for their translation.
+    pub(super) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Drains the quest system's script events and translates them in sequence order for as long
     /// as the budget lasts, and at least `minimum` of them; the rest wait for the next call.
     pub(super) fn drain(

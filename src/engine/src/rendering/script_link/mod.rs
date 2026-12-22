@@ -23,6 +23,7 @@ mod animation_play;
 mod animation_waits;
 mod budget;
 mod host;
+mod new_game_gate;
 mod panel;
 mod placed_positions;
 mod quest_events;
@@ -64,6 +65,7 @@ const ON_CLOSE: &str = "OnClose";
 use animation_waits::AnimationWaits;
 pub(crate) use animation_waits::WaitStart;
 use host::ScriptWorld;
+use new_game_gate::Gate;
 pub(super) use panel::scripts_section;
 pub(in crate::rendering) use placed_positions::PlacedPositions;
 use quest_events::{Holder, MIN_TRANSLATED_PER_FRAME, QuestEvents, StageFragments};
@@ -327,6 +329,7 @@ impl PendingReset {
 pub(crate) struct ScriptLink {
     /// `false` when the install has no script data: scripts stay off.
     enabled: bool,
+    gate: Gate,
     /// Taken by the platform app, which builds the machine from it.
     setup: Option<ScriptSetup>,
     world: ScriptWorld,
@@ -377,6 +380,7 @@ impl ScriptLink {
     ) -> Self {
         Self {
             enabled: true,
+            gate: Gate::NotBegun,
             setup: Some(ScriptSetup {
                 source: Box::new(source),
                 random,
@@ -406,6 +410,7 @@ impl ScriptLink {
     pub(crate) fn off(overlay: EnableOverlay) -> Self {
         Self {
             enabled: false,
+            gate: Gate::Released,
             setup: None,
             world: ScriptWorld::new(overlay, EnableIndex::default()),
             triggers: TriggerOccupancy::default(),
@@ -806,6 +811,7 @@ impl ScriptLink {
             return Vec::new();
         };
         sim.set_quest_script_events(true);
+        self.release_when_translated(sim);
         self.take_persistent();
         self.resume_animation_waits(vm, dt);
         self.advance_scenes(vm, dt, budget, sim);

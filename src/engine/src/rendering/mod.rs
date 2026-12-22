@@ -4622,7 +4622,7 @@ impl State {
         self.sync_menu_video();
         if let Some(runner) = new_game::begin_when_ready(
             &mut self.new_game_pending,
-            &self.scripts,
+            &mut self.scripts,
             scripts.as_deref(),
             &mut self.sim,
         ) {
