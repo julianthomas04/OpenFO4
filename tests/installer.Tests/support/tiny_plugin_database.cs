@@ -21,6 +21,13 @@ namespace InstallerTests
             await new ESMLoader(DatabasePath) { Memory = MemoryBudget.Unlimited() }.LoadESMAsync(esmPath, ct: TestContext.Current.CancellationToken);
         }
 
+        public Task ReloadAsync(TinyPlugin plugin, params string[] tables)
+        {
+            string esmPath = plugin.Write(_directory.Path);
+            return new ESMLoader(DatabasePath) { Memory = MemoryBudget.Unlimited() }
+                .ReloadTablesAsync(esmPath, TableReloadPlan.Create(tables), TestContext.Current.CancellationToken);
+        }
+
         public IReadOnlyList<T> Query<T>(string sql, object? parameters = null)
         {
             using var connection = new SqliteConnection(new SqliteConnectionStringBuilder

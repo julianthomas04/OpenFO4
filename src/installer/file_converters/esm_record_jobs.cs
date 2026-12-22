@@ -231,7 +231,7 @@ namespace AssetConverter
         Job<ISoundOutputModelGetter>("SOPM", ["sound_output_models", "sound_output_channels"], f => f.SoundOutputModels, _ => new SoundOutputModelProcessor()),
         Job<IRegionGetter>("REGN", ["regions"], f => f.Regions, _ => new RegionProcessor()),
         Job<IMessageGetter>("MESG", ["messages"], f => f.Messages, _ => new MessageProcessor()),
-        Job<ITerminalGetter>("TERM", ["terminals", "terminal_markers", "terminal_menu_items", "terminal_body_texts", "terminal_holotapes"], f => f.Terminals, _ => new TerminalProcessor()),
+        Job<ITerminalGetter>("TERM", ["terminals", "terminal_markers", "terminal_menu_items", "terminal_body_texts", "terminal_holotapes", "terminal_menu_item_conditions", "terminal_body_text_conditions"], f => f.Terminals, _ => new TerminalProcessor()),
         Job<IMovementTypeGetter>("MOVT", ["movement_types"], f => f.MovementTypes, _ => new MovementTypeProcessor()),
         Job<ILandscapeTextureGetter>("LTEX", ["landscape_textures", "ltex_grasses"], f => f.EnumerateMajorRecords<ILandscapeTextureGetter>(), loader => new LandscapeTextureProcessor { ReadFailures = loader.ReadFailures }),
         Job<ITextureSetGetter>("TXST", ["texture_sets"], f => f.TextureSets, l => new TextureSetProcessor(l._materialsRoot)),

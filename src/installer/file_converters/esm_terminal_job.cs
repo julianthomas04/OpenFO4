@@ -6,7 +6,7 @@ using Mutagen.Bethesda.Strings;
 namespace AssetConverter
 {
     /// <summary>
-    /// TERM: the terminal's own texts and model, its furniture markers, its menu items and body texts, and the holotapes it holds.
+    /// TERM: the terminal's own texts and model, its furniture markers, its menu items and body texts with their conditions, and the holotapes it holds.
     /// Texts arrive resolved in the installed language, because the loader reads the plugin through the extracted string tables.
     /// </summary>
     public class TerminalProcessor : BaseRecordProcessor<ITerminalGetter>
@@ -90,12 +90,16 @@ namespace AssetConverter
             await conn.ExecuteAsync(
                 @"INSERT OR REPLACE INTO terminal_menu_items (terminal, ord, item_id, item_type, item_text, response_text, display_text, image, submenu)
                   VALUES (@Terminal, @Ord, @ItemId, @ItemType, @ItemText, @ResponseText, @DisplayText, @Image, @Submenu)", rows, transaction);
+            foreach (var (item, ord) in (record.MenuItems ?? []).Select((item, ord) => (item, ord)))
+                await ConditionTable.InsertAsync(conn, transaction, "terminal_menu_item_conditions", [("terminal", formKey), ("item_ord", ord)], item.Conditions, $"TERM {formKey} ({record.EditorID}) menu item {ord}");
         }
 
         private static async Task InsertBodyTextsAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             var rows = (record.BodyTexts ?? []).Select((body, ord) => new { Terminal = formKey, Ord = ord, Text = ReadText(body.Text, formKey, $"terminal_body_texts[{ord}].text") }).ToList();
             await conn.ExecuteAsync("INSERT OR REPLACE INTO terminal_body_texts (terminal, ord, text) VALUES (@Terminal, @Ord, @Text)", rows, transaction);
+            foreach (var (body, ord) in (record.BodyTexts ?? []).Select((body, ord) => (body, ord)))
+                await ConditionTable.InsertAsync(conn, transaction, "terminal_body_text_conditions", [("terminal", formKey), ("body_ord", ord)], body.Conditions, $"TERM {formKey} ({record.EditorID}) body text {ord}");
         }
 
         private async Task InsertHolotapesAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)

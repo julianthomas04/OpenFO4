@@ -97,7 +97,7 @@ namespace InstallerTests
             await manager.InitializeAsync(bulkLoad: false);
 
             Assert.All(new[] { "header_text", "welcome_text", "model_path", "marker_model" }, column => Assert.Contains(column, Columns(manager.Connection, "terminals")));
-            Assert.All(new[] { "terminal_markers", "terminal_menu_items", "terminal_body_texts", "terminal_holotapes" },
+            Assert.All(new[] { "terminal_markers", "terminal_menu_items", "terminal_body_texts", "terminal_holotapes", "terminal_menu_item_conditions", "terminal_body_text_conditions" },
                 table => Assert.NotEmpty(Columns(manager.Connection, table)));
             Assert.Equal(("OldTerminal", "Old Name"), manager.Connection.QuerySingle<(string, string)>("SELECT editor_id, name FROM terminals"));
         }

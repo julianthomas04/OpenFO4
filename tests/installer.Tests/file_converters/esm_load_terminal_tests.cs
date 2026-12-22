@@ -37,6 +37,23 @@ namespace InstallerTests
 
         sealed record HolotapeRow(long Ord, string Holotape, long Count);
 
+        sealed record ConditionRow(long Ord, long Function, long CompareOp, long OrFlag, double? CompareValue, string? Param1Record, long? Param2Num);
+
+        const string ConditionColumns = "ord, function, compare_op, or_flag, compare_value, param1_record, param2_num";
+
+        static ConditionFloat Literal(Condition.Function function, CompareOperator op, float value, Condition.Flag flags = 0) =>
+            new() { Data = new FunctionConditionData { Function = function }, CompareOperator = op, ComparisonValue = value, Flags = flags };
+
+        static ConditionFloat StageDone(FormKey quest, int stage, float value) => new()
+        {
+            Data = new FunctionConditionData { Function = Condition.Function.GetStageDone, ParameterOneRecord = new FormLink<IFallout4MajorRecordGetter>(quest), ParameterTwoNumber = stage },
+            CompareOperator = CompareOperator.EqualTo,
+            ComparisonValue = value,
+        };
+
+        IReadOnlyList<ConditionRow> Conditions(string table, string ownerColumn, string terminalKey, int ownerOrd) =>
+            _database.Query<ConditionRow>($"SELECT {ConditionColumns} FROM {table} WHERE terminal = @key AND {ownerColumn} = @ownerOrd ORDER BY ord", new { key = terminalKey, ownerOrd });
+
         IReadOnlyList<T> Rows<T>(string table, string terminalKey, string columns) =>
             _database.Query<T>($"SELECT {columns} FROM {table} WHERE terminal = @key ORDER BY ord", new { key = terminalKey });
 
@@ -71,7 +88,8 @@ namespace InstallerTests
                 "SELECT name, header_text, welcome_text, model_path, marker_model FROM terminals WHERE form_key = @key", new { key = plugin["Bare"] }).Single();
             var childRows = _database.Query<long>(
                 @"SELECT (SELECT COUNT(*) FROM terminal_markers) + (SELECT COUNT(*) FROM terminal_menu_items)
-                       + (SELECT COUNT(*) FROM terminal_body_texts) + (SELECT COUNT(*) FROM terminal_holotapes)").Single();
+                       + (SELECT COUNT(*) FROM terminal_body_texts) + (SELECT COUNT(*) FROM terminal_holotapes)
+                       + (SELECT COUNT(*) FROM terminal_menu_item_conditions) + (SELECT COUNT(*) FROM terminal_body_text_conditions)").Single();
 
             Assert.Equal(new TerminalRow(null, null, null, null, null), row);
             Assert.Equal(0, childRows);
@@ -211,6 +229,140 @@ namespace InstallerTests
         }
 
         [Fact]
+        public async Task MenuItemConditions_StoreEachItemsListInRecordOrderWithItsFields()
+        {
+            var plugin = new TinyPlugin();
+            var quest = FormKey.Factory($"0ABC10:{TinyPlugin.PluginFileName}");
+            plugin.AddTerminal("Root", terminal =>
+            {
+                var first = Item(1, 8, "First");
+                first.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.GreaterThanOrEqualTo, 6.5f, Condition.Flag.OR));
+                first.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.LessThan, 18f));
+                first.Conditions.Add(StageDone(quest, 10, 1f));
+                var third = Item(3, 8, "Third");
+                third.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.NotEqualTo, 2f));
+                terminal.MenuItems = [first, Item(2, 8, "Second"), third];
+            });
+            await _database.LoadAsync(plugin);
+
+            Assert.Equal(
+                [
+                    new ConditionRow(0, (long)Condition.Function.GetCurrentTime, (long)CompareOperator.GreaterThanOrEqualTo, 1, 6.5, null, 0),
+                    new ConditionRow(1, (long)Condition.Function.GetCurrentTime, (long)CompareOperator.LessThan, 0, 18, null, 0),
+                    new ConditionRow(2, (long)Condition.Function.GetStageDone, (long)CompareOperator.EqualTo, 0, 1, quest.ToString(), 10),
+                ],
+                Conditions("terminal_menu_item_conditions", "item_ord", plugin["Root"], 0));
+            Assert.Empty(Conditions("terminal_menu_item_conditions", "item_ord", plugin["Root"], 1));
+            Assert.Equal(
+                [new ConditionRow(0, (long)Condition.Function.GetCurrentTime, (long)CompareOperator.NotEqualTo, 0, 2, null, 0)],
+                Conditions("terminal_menu_item_conditions", "item_ord", plugin["Root"], 2));
+        }
+
+        [Fact]
+        public async Task BodyTextConditions_StoreEachBodyTextsListInRecordOrder()
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddTerminal("Notes", terminal =>
+            {
+                var second = new TerminalBodyText { Text = Text("Second body.") };
+                second.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.EqualTo, 4f, Condition.Flag.OR));
+                second.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.EqualTo, 5f));
+                terminal.BodyTexts = [new TerminalBodyText { Text = Text("First body.") }, second];
+            });
+            await _database.LoadAsync(plugin);
+
+            Assert.Empty(Conditions("terminal_body_text_conditions", "body_ord", plugin["Notes"], 0));
+            Assert.Equal(
+                [
+                    new ConditionRow(0, (long)Condition.Function.GetCurrentTime, (long)CompareOperator.EqualTo, 1, 4, null, 0),
+                    new ConditionRow(1, (long)Condition.Function.GetCurrentTime, (long)CompareOperator.EqualTo, 0, 5, null, 0),
+                ],
+                Conditions("terminal_body_text_conditions", "body_ord", plugin["Notes"], 1));
+        }
+
+        [Fact]
+        public async Task ConditionsOfTwoTerminals_DoNotMixEvenWithTheSameItemOrds()
+        {
+            var plugin = new TinyPlugin();
+            foreach (var (name, hour) in new[] { ("Alpha", 1f), ("Beta", 2f) })
+            {
+                plugin.AddTerminal(name, terminal =>
+                {
+                    var item = Item(1, 8, name);
+                    item.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.EqualTo, hour));
+                    terminal.MenuItems = [item];
+                });
+            }
+            await _database.LoadAsync(plugin);
+
+            Assert.Equal(1.0, Assert.Single(Conditions("terminal_menu_item_conditions", "item_ord", plugin["Alpha"], 0)).CompareValue);
+            Assert.Equal(2.0, Assert.Single(Conditions("terminal_menu_item_conditions", "item_ord", plugin["Beta"], 0)).CompareValue);
+        }
+
+        [Fact]
+        public async Task ReloadingTheTerminalTables_ReplacesTheConditionsAndLeavesNoStaleRows()
+        {
+            TinyPlugin PluginWith(int conditionCount, bool bodyCondition)
+            {
+                var plugin = new TinyPlugin();
+                plugin.AddTerminal("Root", terminal =>
+                {
+                    var item = Item(1, 8, "Item");
+                    for (int index = 0; index < conditionCount; index++)
+                        item.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.EqualTo, conditionCount * 10 + index));
+                    var body = new TerminalBodyText { Text = Text("Body.") };
+                    if (bodyCondition)
+                        body.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.EqualTo, 9f));
+                    terminal.MenuItems = [item];
+                    terminal.BodyTexts = [body];
+                });
+                return plugin;
+            }
+            await _database.LoadAsync(PluginWith(2, bodyCondition: true));
+            var changed = PluginWith(1, bodyCondition: false);
+
+            await _database.ReloadAsync(changed, "terminal_menu_item_conditions");
+
+            Assert.Equal([10.0], Conditions("terminal_menu_item_conditions", "item_ord", changed["Root"], 0).Select(row => row.CompareValue));
+            Assert.Empty(Conditions("terminal_body_text_conditions", "body_ord", changed["Root"], 0));
+        }
+
+        [Fact]
+        public async Task MenuItemCondition_TheMapperRejects_FailsNamingTheTerminalItemAndCondition()
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddTerminal("Root", terminal =>
+            {
+                var rejected = Item(2, 8, "Rejected");
+                rejected.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.EqualTo, 1f));
+                rejected.Conditions.Add(new ConditionGlobal { Data = new FunctionConditionData { Function = Condition.Function.GetCurrentTime } });
+                terminal.MenuItems = [Item(1, 8, "Fine"), rejected];
+            });
+
+            var failure = await Assert.ThrowsAsync<UnsupportedEsmDataException>(() => _database.LoadAsync(plugin));
+
+            Assert.StartsWith($"TERM {plugin["Root"]} (Root) menu item 1 condition 1: a ", failure.Message);
+            Assert.EndsWith(" condition has no comparison value the database can store.", failure.Message);
+        }
+
+        [Fact]
+        public async Task BodyTextCondition_TheMapperRejects_FailsNamingTheTerminalBodyTextAndCondition()
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddTerminal("Notes", terminal =>
+            {
+                var rejected = new TerminalBodyText { Text = Text("Rejected.") };
+                rejected.Conditions.Add(new ConditionGlobal { Data = new FunctionConditionData { Function = Condition.Function.GetCurrentTime } });
+                terminal.BodyTexts = [rejected];
+            });
+
+            var failure = await Assert.ThrowsAsync<UnsupportedEsmDataException>(() => _database.LoadAsync(plugin));
+
+            Assert.StartsWith($"TERM {plugin["Notes"]} (Notes) body text 0 condition 0: a ", failure.Message);
+            Assert.EndsWith(" condition has no comparison value the database can store.", failure.Message);
+        }
+
+        [Fact]
         public async Task LoadingAChangedPluginOverTheSameDatabase_ReplacesTheTerminalAndItsHolotapes()
         {
             var tape = FormKey.Factory($"0ABC01:{TinyPlugin.PluginFileName}");
@@ -238,7 +390,7 @@ namespace InstallerTests
         {
             var plan = TableReloadPlan.Create(["terminal_holotapes"]);
 
-            Assert.Equal(["terminal_body_texts", "terminal_holotapes", "terminal_markers", "terminal_menu_items", "terminals"], plan.Tables);
+            Assert.Equal(["terminal_body_text_conditions", "terminal_body_texts", "terminal_holotapes", "terminal_markers", "terminal_menu_item_conditions", "terminal_menu_items", "terminals"], plan.Tables);
             Assert.Equal(["TERM"], plan.RecordTypes);
         }
     }
