@@ -2995,7 +2995,7 @@ namespace AssetConverter
                 Name = record.Name?.ToString(),
                 ModelPath = record.Model?.File,
                 FurnitureFlags = SafeSerialize(record.Flags),
-                Markers = SafeSerialize(record.MarkerParameters?.Select(FurnitureMarker.Of).ToList()),
+                Markers = SafeSerialize(record.MarkerParameters?.Select(marker => FurnitureMarkerJson.Of(FurnitureMarker.Of(marker))).ToList()),
                 IsMarker = (record.MajorRecordFlagsRaw & 0x800000) != 0 ? 1 : 0
             }, transaction);
         }
