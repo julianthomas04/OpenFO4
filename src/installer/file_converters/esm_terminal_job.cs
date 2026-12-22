@@ -21,9 +21,9 @@ namespace AssetConverter
                 {
                     FormKey = formKey,
                     EditorId = record.EditorID,
-                    Name = NullWhenBlank(record.Name?.String),
-                    HeaderText = NullWhenBlank(record.HeaderText?.String),
-                    WelcomeText = NullWhenBlank(record.WelcomeText?.String),
+                    Name = record.Name?.String,
+                    HeaderText = record.HeaderText?.String,
+                    WelcomeText = record.WelcomeText?.String,
                     ModelPath = record.Model?.File,
                     MarkerModel = ModelPaths.Lower(record.MarkerModel),
                 }, transaction);
@@ -65,8 +65,8 @@ namespace AssetConverter
                 ItemId = (int)item.ItemId,
                 ItemType = (int)item.Type,
                 ItemText = item.ItemText.String,
-                ResponseText = NullWhenBlank(item.ResponseText?.String),
-                DisplayText = NullWhenBlank(item.DisplayText?.String),
+                ResponseText = item.ResponseText?.String,
+                DisplayText = item.DisplayText?.String,
                 Image = item.ImageFile,
                 Submenu = LinkKey.Text(item.Submenu),
             }).ToList();

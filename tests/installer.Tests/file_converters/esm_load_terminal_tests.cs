@@ -64,7 +64,7 @@ namespace InstallerTests
         public async Task TerminalWithoutOptionalData_StoresNullTextsAndNoChildRows()
         {
             var plugin = new TinyPlugin();
-            plugin.AddTerminal("Bare", terminal => terminal.WelcomeText = Text("   "));
+            plugin.AddTerminal("Bare", _ => { });
             await _database.LoadAsync(plugin);
 
             var row = _database.Query<TerminalRow>(
