@@ -88,7 +88,7 @@ namespace InstallerTests
                 [
                     new FurnitureMarkerParameters
                     {
-                        Offset = new P3Float(0f, -61f, 2.5f),
+                        Offset = new P3Float(0f, -7.25f, 2.5f),
                         RotationZ = 90f,
                         Keyword = { FormKey = keyword.FormKey },
                         EntryTypes = (Furniture.EntryParameterType)5,
@@ -101,7 +101,7 @@ namespace InstallerTests
             var rows = Rows<MarkerRow>("terminal_markers", plugin["Desk"], "ord, offset_x, offset_y, offset_z, rotation_z, keyword, entry_types");
 
             Assert.Equal(
-                [new MarkerRow(0, 0, -61, 2.5, 90, plugin["DeskKeyword"], 5), new MarkerRow(1, 1, 2, 3, 0, null, 0)],
+                [new MarkerRow(0, 0, -7.25, 2.5, 90, plugin["DeskKeyword"], 5), new MarkerRow(1, 1, 2, 3, 0, null, 0)],
                 rows);
         }
 
