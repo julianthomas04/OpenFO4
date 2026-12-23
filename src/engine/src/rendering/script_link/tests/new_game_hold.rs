@@ -1888,6 +1888,8 @@ mod starved_frame {
 
     const TICK: f32 = 0.25;
     const QUESTS: usize = 6;
+    /// Long enough that no machine load ends a frame's own run budget before it ran a stack.
+    const OWN_RUN_BUDGET: Duration = Duration::from_secs(60);
 
     /// A link whose quests each wait a moment in `OnInit`, with the stacks attached and asleep.
     fn sleeping_quests() -> Linked {
@@ -1901,6 +1903,7 @@ mod starved_frame {
                 .collect(),
             keys.iter().map(|key| quest(key)).collect(),
         );
+        link.link.budget = OWN_RUN_BUDGET;
         for _ in 0..10 {
             link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000));
         }
@@ -1918,8 +1921,8 @@ mod starved_frame {
     fn frames_whose_deadline_passed_before_the_run_still_end_the_scripts_that_woke() {
         let mut link = sleeping_quests();
         let long_ago = std::time::Instant::now()
-            .checked_sub(Duration::from_secs(60))
-            .expect("the clock started more than a minute ago");
+            .checked_sub(Duration::from_secs(3600))
+            .expect("the clock started more than an hour ago");
 
         for _ in 0..40 {
             link.tick_from(TICK, long_ago);
@@ -1933,11 +1936,7 @@ mod starved_frame {
     fn a_frame_that_is_not_spent_at_the_first_step_ends_no_more_scripts_than_its_budget_allows() {
         let mut link = sleeping_quests();
 
-        link.tick_with_own_run_budget(
-            TICK,
-            &mut InstructionBudget::new(3),
-            Some(Duration::from_secs(60)),
-        );
+        link.tick_with_own_run_budget(TICK, &mut InstructionBudget::new(3), Some(OWN_RUN_BUDGET));
 
         assert!(!link.quests_ready(), "the frame ran past its budget");
     }
