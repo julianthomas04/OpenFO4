@@ -1476,6 +1476,7 @@ mod watchdog {
     use super::*;
     use crate::audio::test_support::SharedBuffer;
     use crate::game_flow::NO_PROGRESS_TIMEOUT_SECONDS;
+    use crate::platform::logging::DEFAULT_LOG_FILTER;
     use crate::rendering::script_link::Work;
     use crate::rendering::script_link::quest_scripts::{INIT_PATIENCE, NAMED_WAITERS};
     use crate::rendering::world_streamer::QuestScriptsRead;
@@ -1578,6 +1579,68 @@ mod watchdog {
             keys.iter().map(|key| quest(key)).collect(),
         );
         (link, keys)
+    }
+
+    /// The report lines and the per-waiter lines the first report of a start with `waiters`
+    /// polling quests writes under `filter`.
+    fn first_report_under(filter: &str, waiters: usize) -> (usize, usize) {
+        let (mut link, _) = polling_quests(waiters);
+        let logs = SharedBuffer::default();
+        let guard = logs.capture(filter);
+
+        messages_of_ticks(&mut link, TICK, (INIT_PATIENCE / TICK) as u32);
+        drop(guard);
+        let logs = logs.drain();
+
+        let reports = not_released_reports(&logs, "WARN").len();
+        let waiter_lines = logs
+            .lines()
+            .filter(|line| line.contains("still waiting for the OnInit of"))
+            .count();
+        (reports, waiter_lines)
+    }
+
+    #[test]
+    fn the_waiter_lines_are_off_under_the_default_log_filter_and_come_back_when_asked_for() {
+        let waiters = NAMED_WAITERS + 2;
+        let asked_for = format!("{DEFAULT_LOG_FILTER},openfo4::papyrus::stall_waiters=debug");
+
+        let by_default = first_report_under(DEFAULT_LOG_FILTER, waiters);
+        let on_request = first_report_under(&asked_for, waiters);
+
+        assert_eq!(by_default, (1, 0));
+        assert_eq!(on_request, (1, waiters));
+    }
+
+    /// The give-up warnings and the per-waiter lines of the pass's give-up under `filter`.
+    fn give_up_under(filter: &str, waiters: usize) -> (usize, usize) {
+        let (mut link, _) = polling_quests(waiters);
+        let logs = SharedBuffer::default();
+        let guard = logs.capture(filter);
+
+        let gave_up = tick_until(&mut link, TICK, 400, |link| link.link.quest_pass.gave_up());
+        drop(guard);
+        let logs = logs.drain();
+
+        assert!(gave_up, "{logs}");
+        let warnings = logs
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("still run their OnInit"))
+            .count();
+        let waiter_lines = logs
+            .lines()
+            .filter(|line| line.contains("still runs its OnInit"))
+            .count();
+        (warnings, waiter_lines)
+    }
+
+    #[test]
+    fn the_give_up_waiter_lines_are_off_under_the_default_log_filter_too() {
+        let waiters = NAMED_WAITERS + 2;
+        let asked_for = format!("{DEFAULT_LOG_FILTER},openfo4::papyrus::stall_waiters=debug");
+
+        assert_eq!(give_up_under(DEFAULT_LOG_FILTER, waiters), (1, 0));
+        assert_eq!(give_up_under(&asked_for, waiters), (1, waiters));
     }
 
     #[test]

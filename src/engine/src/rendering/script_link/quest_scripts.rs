@@ -69,6 +69,10 @@ fn object_key(attachment: &QuestAttachment) -> Option<String> {
 /// reuses it: the period of the report that names a new game not released yet.
 pub(super) const INIT_PATIENCE: f32 = 30.0;
 
+/// The target of the debug lines that list every waiting object of a report, one per line. The
+/// default log filter keeps it at info level (`platform::logging::DEFAULT_LOG_FILTER`).
+pub(super) const WAITER_LINES_TARGET: &str = "openfo4::papyrus::stall_waiters";
+
 /// How many waiting objects a report line names; the rest is a count, and the debug log lists
 /// every one on a line of its own. Chosen, not measured.
 pub(super) const NAMED_WAITERS: usize = 3;
@@ -155,7 +159,7 @@ impl QuestAttachPass {
                 first_named(&names)
             );
             for name in &names {
-                tracing::debug!(target: LOG_TARGET, "{name} still runs its OnInit; the game begins without waiting for it");
+                tracing::debug!(target: WAITER_LINES_TARGET, "{name} still runs its OnInit; the game begins without waiting for it");
             }
             self.finish(Progress::GaveUp);
         }

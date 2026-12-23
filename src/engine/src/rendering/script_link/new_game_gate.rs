@@ -2,7 +2,7 @@
 //! the events of its begin are translated, what the engine raises for scripts is not served.
 
 use super::ScriptLink;
-use super::quest_scripts::INIT_PATIENCE;
+use super::quest_scripts::{INIT_PATIENCE, WAITER_LINES_TARGET};
 use crate::game_flow::NO_PROGRESS_TIMEOUT_SECONDS;
 use crate::papyrus::{InstructionBudget, LOG_TARGET, ScriptVm};
 use crate::sim::SimWorld;
@@ -102,7 +102,7 @@ impl ScriptLink {
             tracing::warn!(target: LOG_TARGET, "{report}");
         }
         for entry in vm.map_or_else(Vec::new, |vm| self.quest_pass.busy_entries(vm)) {
-            tracing::debug!(target: LOG_TARGET, "new game: still waiting for the OnInit of {entry}");
+            tracing::debug!(target: WAITER_LINES_TARGET, "new game: still waiting for the OnInit of {entry}");
         }
     }
 
