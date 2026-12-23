@@ -372,6 +372,8 @@ pub(crate) struct ScriptLink {
     gate: Gate,
     /// Game seconds ticked while the scripts were not released (see `watch_the_hold`).
     unreleased_for: f32,
+    /// Game seconds ticked since the new game began while the scripts were not released.
+    begun_for: f32,
     /// Taken by the platform app, which builds the machine from it.
     setup: Option<ScriptSetup>,
     world: ScriptWorld,
@@ -427,6 +429,7 @@ impl ScriptLink {
             enabled: true,
             gate: Gate::NotBegun,
             unreleased_for: 0.0,
+            begun_for: 0.0,
             setup: Some(ScriptSetup {
                 source: Box::new(source),
                 random,
@@ -459,6 +462,7 @@ impl ScriptLink {
             enabled: false,
             gate: Gate::Released,
             unreleased_for: 0.0,
+            begun_for: 0.0,
             setup: None,
             world: ScriptWorld::new(overlay, EnableIndex::default()),
             triggers: TriggerOccupancy::default(),

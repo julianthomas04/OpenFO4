@@ -152,11 +152,6 @@ impl QuestEvents {
         }
     }
 
-    /// Whether drained events still wait for their translation.
-    pub(super) fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
-    }
-
     /// How many drained events still wait for their translation.
     pub(super) fn pending_count(&self) -> usize {
         self.pending.len()

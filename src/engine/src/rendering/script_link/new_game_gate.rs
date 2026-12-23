@@ -41,6 +41,13 @@ impl Gate {
     }
 }
 
+fn warn_released_while_arriving(arriving: usize) {
+    tracing::warn!(
+        target: LOG_TARGET,
+        "new game: {arriving} quest events were still arriving {INIT_PATIENCE} s after the begin; the scripts are released without waiting for them"
+    );
+}
+
 impl ScriptLink {
     /// Whether the new game has begun and the events of its begin are translated, so everything
     /// the engine raises reaches the scripts; always with scripts off.
@@ -81,6 +88,9 @@ impl ScriptLink {
     pub(super) fn watch_the_hold(&mut self, vm: Option<&ScriptVm>, dt: f32) {
         if self.is_released() {
             return;
+        }
+        if self.gate == Gate::Begun {
+            self.begun_for += dt;
         }
         let periods = |seconds: f32| (seconds / INIT_PATIENCE).floor();
         let before = periods(self.unreleased_for);
@@ -132,12 +142,18 @@ impl ScriptLink {
 
     /// Releases the scripts once the new game has begun and every quest event of the begin is
     /// translated: the aliases the begin filled hold their references by then, so a held event
-    /// reaches the same aliases however many frames the translation took.
+    /// reaches the same aliases however many frames the translation took. Events that keep
+    /// arriving hold the release for `INIT_PATIENCE` after the begin, then the scripts are
+    /// released with a warning that counts them.
     pub(super) fn release_when_translated(&mut self, sim: &SimWorld) {
-        if self.quest_events.has_pending() || sim.has_queued_quest_script_events() {
+        let arriving = self.quest_events.pending_count() + sim.queued_quest_script_event_count();
+        if arriving > 0 && self.begun_for < INIT_PATIENCE {
             return;
         }
         if self.gate.release() {
+            if arriving > 0 {
+                warn_released_while_arriving(arriving);
+            }
             tracing::info!(
                 target: LOG_TARGET,
                 "new game: the scripts are released; {} held events follow the begin's own",
