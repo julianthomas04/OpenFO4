@@ -884,8 +884,32 @@ impl ScriptLink {
         sounds: &mut dyn SoundHost,
     ) -> Vec<EngineAction> {
         let mut budget = TimeBudget::until(started + self.budget);
-        let own_run_budget = (!self.is_released()).then_some(self.budget);
-        self.tick_with_budget(vm, dt, &mut budget, own_run_budget, sim, sounds)
+        self.tick_with_budget(vm, dt, &mut budget, self.run_slice(), sim, sounds)
+    }
+
+    /// The length of the budget the stacks' runs of a spent frame get: the frame's own length
+    /// until the scripts are released, none afterwards.
+    fn run_slice(&self) -> Option<Duration> {
+        (!self.is_released()).then_some(self.budget)
+    }
+
+    /// Runs the ready stacks for `step` seconds on the budget the frame's allowance gives them.
+    fn run_stacks(
+        &self,
+        vm: &mut ScriptVm,
+        step: f32,
+        allowance: &mut RunAllowance,
+        budget: &mut dyn Budget,
+        sim: &mut SimWorld,
+        sounds: &mut dyn SoundHost,
+    ) -> Vec<ScriptEffect> {
+        vm.run_with_host(
+            step,
+            &mut allowance.over(budget),
+            &self.world,
+            &mut QuestSeam::new(sim),
+            sounds,
+        )
     }
 
     /// `own_run_budget` is the length of the budget the runs get when the frame's is spent before
@@ -931,13 +955,7 @@ impl ScriptLink {
             let translated = self.queue_quest_events(budget, sim, minimum);
             minimum = 0;
             let fed = self.feed(vm, budget, Lane::Foreground, sim);
-            effects.extend(vm.run_with_host(
-                step,
-                &mut run_allowance.over(&mut *budget),
-                &self.world,
-                &mut QuestSeam::new(sim),
-                sounds,
-            ));
+            effects.extend(self.run_stacks(vm, step, &mut run_allowance, budget, sim, sounds));
             // Counted once the frame ran, so a shutdown that ends within a long frame is not
             // given up on before it ran.
             for reset in &mut self.resets {
@@ -949,13 +967,7 @@ impl ScriptLink {
             }
         }
         if self.feed(vm, budget, Lane::Startup, sim) {
-            effects.extend(vm.run_with_host(
-                0.0,
-                &mut run_allowance.over(&mut *budget),
-                &self.world,
-                &mut QuestSeam::new(sim),
-                sounds,
-            ));
+            effects.extend(self.run_stacks(vm, 0.0, &mut run_allowance, budget, sim, sounds));
         }
         self.count_startup_frame();
         self.quest_pass.settle(vm, dt);
