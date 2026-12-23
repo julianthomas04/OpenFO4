@@ -1,12 +1,13 @@
 """Builds minimal Havok 2014.1 packfiles from plain numbers: one hknpCompressedMeshShape, one hknpConvexPolytopeShape,
-or a physics system whose one body is a compound shape with instances of such children.
+a physics system whose one body is a compound shape with instances of such children, or a physics system of bodies
+joined by constraint data objects.
 
 Only the fields the collision decoder reads are written; every byte is synthetic.
 """
 
 import struct
-from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple, Union
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 DATA_ALIGN = 16
 SHAPE_SIZE = 0xC0
@@ -226,6 +227,90 @@ def build_compound_packfile(compound_class: str, filter_info: int, children: Seq
     return _assemble(data)
 
 
+@dataclass
+class Frame:
+    """A constraint frame as the packfile stores it: `columns` are the images of the frame's x, y and z axes (column 0 is
+    the hinge axis), `translation` is the pivot in the owning body's local space, in Havok metres."""
+    columns: Mat3 = IDENTITY
+    translation: Vec3 = (0.0, 0.0, 0.0)
+
+
+@dataclass
+class ConstraintBody:
+    """One body of a constraint packfile: fixed when `inverse_mass` is None, else simulated with that inverse mass."""
+    inverse_mass: Optional[float] = None
+    damping: Tuple[float, float] = (0.0, 0.0)
+    filter_info: int = 0
+
+
+@dataclass
+class ConstraintData:
+    """One constraint of class `class_name` between two bodies. `values` writes floats at byte offsets of the constraint
+    data object (the offsets the decoder reads friction, limits and the like from)."""
+    class_name: str
+    child: int
+    parent: int
+    frame_child: Frame = field(default_factory=Frame)
+    frame_parent: Frame = field(default_factory=Frame)
+    values: Dict[int, Sequence[float]] = field(default_factory=dict)
+
+
+FRAME_CHILD_OFFSET = 0x30
+FRAME_PARENT_OFFSET = 0x70
+FRAME_TRANSLATION_OFFSET = 0x30
+CONSTRAINT_CINFO_SIZE = 0x18
+CONSTRAINT_OBJECT_SIZE = 0x180
+MOTION_CINFO_SIZE = 0x70
+MOTION_PROPERTIES_SIZE = 0x40
+
+
+def build_constraint_packfile(bodies: Sequence[ConstraintBody], constraints: Sequence[ConstraintData]) -> bytes:
+    """A physics system of `bodies` (no shapes) joined by `constraints`, whose class-name table names the system and every
+    constraint class used."""
+    data = _DataSection()
+    system = data.reserve(PHYSICS_SYSTEM_SIZE)
+    body_array = data.reserve(BODY_SIZE * len(bodies))
+    simulated = [index for index, body in enumerate(bodies) if body.inverse_mass is not None]
+    motion_array = data.reserve(MOTION_CINFO_SIZE * len(simulated)) if simulated else None
+    properties_array = data.reserve(MOTION_PROPERTIES_SIZE * len(simulated)) if simulated else None
+    cinfo_array = data.reserve(CONSTRAINT_CINFO_SIZE * len(constraints))
+    objects = [data.reserve(CONSTRAINT_OBJECT_SIZE) for _ in constraints]
+
+    data.array(system + 0x40, body_array, len(bodies))
+    for index, body in enumerate(bodies):
+        entry = body_array + BODY_SIZE * index
+        data.put(entry + 0x0C, "I", simulated.index(index) if body.inverse_mass is not None else NO_MOTION)
+        data.put(entry + 0x14, "I", body.filter_info)
+        data.put(entry + 0x40, "ffff", 0.0, 0.0, 0.0, 1.0)
+    if simulated:
+        data.array(system + 0x30, motion_array, len(simulated))
+        data.array(system + 0x20, properties_array, len(simulated))
+        for motion, index in enumerate(simulated):
+            data.put(motion_array + MOTION_CINFO_SIZE * motion, "H", motion)
+            data.put(motion_array + MOTION_CINFO_SIZE * motion + 0x04, "f", bodies[index].inverse_mass)
+            data.put(properties_array + MOTION_PROPERTIES_SIZE * motion + 0x18, "ff", *bodies[index].damping)
+
+    data.array(system + 0x50, cinfo_array, len(constraints))
+    data.objects.append((system, CLASSNAMES[5]))
+    for index, (constraint, obj) in enumerate(zip(constraints, objects)):
+        entry = cinfo_array + CONSTRAINT_CINFO_SIZE * index
+        data.global_.append((entry, obj))
+        data.put(entry + 0x08, "II", constraint.child, constraint.parent)
+        _put_frame(data, obj + FRAME_CHILD_OFFSET, constraint.frame_child)
+        _put_frame(data, obj + FRAME_PARENT_OFFSET, constraint.frame_parent)
+        for offset, floats in constraint.values.items():
+            data.put(obj + offset, "f" * len(floats), *floats)
+        data.objects.append((obj, constraint.class_name))
+    names = (CLASSNAMES[5], *dict.fromkeys(constraint.class_name for constraint in constraints))
+    return _assemble(data, names)
+
+
+def _put_frame(data: _DataSection, base: int, frame: Frame) -> None:
+    for column, image in enumerate(frame.columns):
+        data.put(base + 0x10 * column, "ffff", *image, 0.0)
+    data.put(base + FRAME_TRANSLATION_OFFSET, "ffff", *frame.translation, 0.0)
+
+
 def _put_child(data: _DataSection, child: Child) -> int:
     if isinstance(child, MeshChild):
         return _put_compressed_mesh(data, [], child.quads, [], child.vertices, NO_USER_DATA, with_materials=False,
@@ -237,10 +322,10 @@ def _put_child(data: _DataSection, child: Child) -> int:
     return shape
 
 
-def _assemble(data: _DataSection) -> bytes:
+def _assemble(data: _DataSection, classnames: Sequence[str] = CLASSNAMES) -> bytes:
     names = bytearray()
     name_offsets = {}
-    for name in CLASSNAMES:
+    for name in classnames:
         name_offsets[name] = len(names)
         names += struct.pack("<IB", 0, 9) + name.encode() + b"\0"
     names += b"\xff" * (-len(names) % DATA_ALIGN)

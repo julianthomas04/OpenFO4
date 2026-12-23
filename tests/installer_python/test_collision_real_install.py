@@ -1,6 +1,8 @@
 """Compressed-mesh materials of real meshes, read straight from the Fallout 4 install named by OPENFO4_FO4_PATH
 (the archives are read, nothing is converted or written to the repository). Skipped when the variable is unset."""
 
+import contextlib
+import io
 import json
 import os
 import struct
@@ -84,6 +86,68 @@ class RealMeshMaterialTests(unittest.TestCase):
                 self.assertIn(name, self.nifs)
                 self.assertEqual(self.trimesh_materials(name), expected)
 
+
+@unittest.skipUnless(os.environ.get("OPENFO4_FO4_PATH"), "OPENFO4_FO4_PATH names no Fallout 4 install.")
+class RealPlainHingeTests(unittest.TestCase):
+    """The plain hinge layout against real meshes, which the synthetic packfile cannot prove: a reader at wrong frame
+    offsets gives pivots that do not meet. The list is every mesh whose physics system names the plain hinge class and no
+    other constraint class, as found by scanning all meshes of the game; the scan is rerun when the hinge reader changes, to
+    confirm the list is complete. Every count is read from the packfile."""
+
+    HINGE_ONLY_MESHES = (
+        "meshes/interiors/vault/rooms/v111gearroomgate02.nif",
+        "meshes/interiors/vault/vault111/rooms/v111gearroomgate01.nif",
+        "meshes/setdressing/lightfixtures/mirrorball.nif",
+        "meshes/setdressing/lightfixtures/workshopceilingfanlight01.nif",
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        data_dir = Path(os.environ["OPENFO4_FO4_PATH"]) / "Data"
+        nifs: Dict[str, bytes] = {}
+        for archive in MESH_ARCHIVES:
+            nifs.update(read_general_ba2_entries(data_dir / archive, set(cls.HINGE_ONLY_MESHES) - set(nifs)))
+        cls.systems: Dict[str, list] = {}
+        cls.sidecars: Dict[str, dict] = {}
+        cls.reports: Dict[str, str] = {}
+        for name in cls.HINGE_ONLY_MESHES:
+            cls.systems[name] = cls.physics_systems(nifs[name])
+            with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()) as stderr:
+                nif = Path(folder) / "mesh.nif"
+                sidecar = Path(folder) / "mesh.col.json"
+                nif.write_bytes(nifs[name])
+                worker.process_nif(nif, sidecar)
+                cls.sidecars[name] = json.loads(sidecar.read_text())
+            cls.reports[name] = stderr.getvalue()
+
+    @staticmethod
+    def physics_systems(nif_bytes: bytes) -> list:
+        blocks, _ = worker.bhk._parse_nif_blocks(nif_bytes)
+        pids = sorted({pid for _, pid in worker.bhk._resolve_collision_physics_pairs(blocks)})
+        blobs = [blocks[pid]["blob"] for pid in pids]
+        return [worker.bhk.parse_physics_system_bodies(blob if blob.startswith(worker.bhk.HAVOK_MAGIC) else blob[4:])
+                for blob in blobs]
+
+    def test_every_listed_mesh_holds_plain_hinges_only(self):
+        for name, systems in self.systems.items():
+            with self.subTest(name):
+                self.assertTrue(systems)
+                for system in systems:
+                    self.assertTrue(system.constraints)
+                    self.assertEqual({c.kind for c in system.constraints}, {"hinge"})
+                    self.assertEqual(system.problems, [])
+
+    def test_every_listed_mesh_is_articulated_with_one_hinge_entry_per_plain_hinge_and_no_report(self):
+        for name, systems in self.systems.items():
+            bodies = sum(len(system.motions) for system in systems)
+            hinges = sum(len(system.constraints) for system in systems)
+            print(f"plain hinge, articulated: {name}: {bodies} bodies, {hinges} hinges", file=sys.stderr)
+            with self.subTest(name):
+                sidecar = self.sidecars[name]
+                self.assertEqual(sidecar["version"], 2)
+                self.assertEqual(len(sidecar["bodies"]), bodies)
+                self.assertEqual([c["type"] for c in sidecar["constraints"]], ["hinge"] * hinges)
+                self.assertEqual(self.reports[name], "")
 
 NAVCUT_LAYER = 49  # bhkRigidBody layer L_NAVCUT, https://ck.uesp.net/wiki/NAVCUT (not in third_party/pynifly)
 JUNK_WALL_DOOR = "meshes/setdressing/junkwalls/junkwalldoor01.nif"
