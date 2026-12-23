@@ -36,14 +36,14 @@ namespace AssetConverter
         }
 
         /// <summary>
-        /// The text as read. A localized text whose string id is not zero but resolves to nothing is stored as NULL like an absent one,
-        /// and named in a warning, because the string resolver stays silent about it. An id of 0 means the record has no text, and an
-        /// inline text has no id: neither warns.
+        /// The text as read. A localized text whose string id resolves to nothing is stored as NULL like an absent one, and named in a
+        /// warning, because the string resolver stays silent about it. The plugin reader gives a text with id 0 (no text) and an inline
+        /// text no string id at all, so neither warns.
         /// </summary>
         private static string? ReadText(ITranslatedStringGetter? text, string formKey, string field)
         {
             string? value = text?.String;
-            if (value is null && text is IOptionalStringsKeyGetter { StringsKey: { } stringId and not 0 })
+            if (value is null && text is IOptionalStringsKeyGetter { StringsKey: { } stringId })
                 Console.WriteLine($"  WARNING: {formKey} {field}: string id 0x{stringId:X8} has no entry in the string tables, stored as NULL");
             return value;
         }
