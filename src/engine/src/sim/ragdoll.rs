@@ -1283,9 +1283,17 @@ fn joint_for(constraint: &RagdollConstraint, scale: f32) -> GenericJoint {
                 .build(),
             &[JointAxis::AngX],
         ),
+        JointKind::Hinge => (
+            GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+                .local_frame1(frame_parent)
+                .local_frame2(frame_child)
+                .contacts_enabled(false)
+                .build(),
+            &[JointAxis::AngX],
+        ),
     };
     soften_joint(&mut joint);
-    let torque = constraint.friction * FRICTION_TORQUE_SCALE;
+    let torque = constraint.friction.unwrap_or(0.0) * FRICTION_TORQUE_SCALE;
     if torque >= MIN_FRICTION_TORQUE {
         for &axis in axes {
             joint
@@ -1593,7 +1601,7 @@ mod tests {
             frame_child: frame(),
             frame_parent: frame(),
             kind,
-            friction,
+            friction: Some(friction),
         }
     }
 
@@ -1657,6 +1665,16 @@ mod tests {
         assert_eq!(joint.locked_axes, JointAxesMask::LOCKED_REVOLUTE_AXES);
         let limits = joint.limits[JointAxis::AngX as usize];
         assert!((limits.max - limits.min - 2.0 * 5.0_f32.to_radians()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_plain_hinge_locks_every_axis_but_its_own_rotation_and_has_no_limit_and_no_motor() {
+        let mut plain = constraint(JointKind::Hinge, 0.0);
+        plain.friction = None;
+        let joint = joint_for(&plain, 1.0);
+        assert_eq!(joint.locked_axes, JointAxesMask::LOCKED_REVOLUTE_AXES);
+        assert!(joint.limit_axes.is_empty());
+        assert!(joint.motor_axes.is_empty());
     }
 
     #[test]
