@@ -16,21 +16,14 @@ pub(super) enum Gate {
     Released,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum GateError {
-    #[error("the new game began a second time")]
-    BeganTwice,
-}
-
 impl Gate {
-    fn begin(&mut self) -> Result<(), GateError> {
-        match self {
-            Self::NotBegun => {
-                *self = Self::Begun;
-                Ok(())
-            }
-            Self::Begun | Self::Released => Err(GateError::BeganTwice),
+    /// Whether the gate went from not begun to begun: only a gate that has not begun does.
+    fn begin(&mut self) -> bool {
+        if *self != Self::NotBegun {
+            return false;
         }
+        *self = Self::Begun;
+        true
     }
 
     /// Whether the gate went from begun to released: only a begun gate does.
@@ -63,11 +56,9 @@ impl ScriptLink {
     }
 
     /// The start-game quests started: the scripts are released once the events of the begin are
-    /// translated (see [`Self::release_when_translated`]).
-    pub(crate) fn new_game_began(&mut self) -> Result<(), GateError> {
-        if !self.enabled {
-            return Ok(());
-        }
+    /// translated (see [`Self::release_when_translated`]). Whether the gate began now: not with
+    /// scripts off, whose gate is released from the start.
+    pub(crate) fn new_game_began(&mut self) -> bool {
         self.gate.begin()
     }
 
@@ -169,12 +160,12 @@ mod tests {
     fn a_gate_begins_once() {
         let mut gate = Gate::NotBegun;
 
-        assert_eq!(gate.begin(), Ok(()));
+        assert!(gate.begin());
         assert_eq!(gate, Gate::Begun);
-        assert_eq!(gate.begin(), Err(GateError::BeganTwice));
+        assert!(!gate.begin());
         assert_eq!(gate, Gate::Begun);
         assert!(gate.release());
-        assert_eq!(gate.begin(), Err(GateError::BeganTwice));
+        assert!(!gate.begin());
         assert_eq!(gate, Gate::Released);
     }
 }

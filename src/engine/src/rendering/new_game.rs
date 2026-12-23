@@ -28,9 +28,7 @@ pub(super) fn begin_when_ready(
         Some(vm) => begin_new_game(sim, &VmVariables(vm)),
         None => begin_new_game(sim, &NoScriptVariables),
     }
-    if let Err(error) = scripts.new_game_began() {
-        tracing::error!("new game: {error}");
-    }
+    scripts.new_game_began();
     debug_runner(std::env::var(QUESTS_VAR))
 }
 

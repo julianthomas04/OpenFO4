@@ -386,7 +386,6 @@ mod clock {
 
 mod gate {
     use super::*;
-    use crate::rendering::script_link::new_game_gate::GateError;
 
     /// The start-game quest with a script that does nothing, not attached yet.
     fn start_game_link() -> Linked {
@@ -427,20 +426,20 @@ mod gate {
         let mut off = ScriptLink::off(EnableOverlay::default());
 
         assert!(off.is_released());
-        assert_eq!(off.new_game_began(), Ok(()));
+        assert!(!off.new_game_began());
         assert!(off.is_released());
     }
 
     #[test]
-    fn a_second_begin_is_an_error() {
+    fn a_second_begin_does_not_begin_again() {
         let mut link = start_game_link();
         run(&mut link);
 
         let first = link.new_game_began();
         let second = link.new_game_began();
 
-        assert_eq!(first, Ok(()));
-        assert_eq!(second, Err(GateError::BeganTwice));
+        assert!(first);
+        assert!(!second);
     }
 }
 
