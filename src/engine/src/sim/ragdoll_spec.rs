@@ -505,6 +505,92 @@ mod tests {
         assert_eq!(spec.constraints[0].friction, 10.0);
     }
 
+    fn plain_hinge(child: usize, parent: usize) -> Value {
+        json!({
+            "type": "hinge",
+            "child": child,
+            "parent": parent,
+            "frame_child": frame(0.0, 0.0, 0.0),
+            "frame_parent": frame(0.0, 1.0, 0.0),
+        })
+    }
+
+    fn two_bodies_with(constraints: Vec<Value>) -> Value {
+        json!({ "bodies": [body("A"), body("B")], "constraints": constraints })
+    }
+
+    #[test]
+    fn a_plain_hinge_entry_parses_without_friction_or_range() {
+        assert!(parse(&two_bodies_with(vec![plain_hinge(1, 0)])).is_ok());
+    }
+
+    #[test]
+    fn a_plain_hinge_entry_ignores_a_range_key() {
+        let ranged = with(plain_hinge(1, 0), "hinge", json!([-1.0, 0.5]));
+        assert!(parse(&two_bodies_with(vec![ranged])).is_ok());
+    }
+
+    #[test]
+    fn a_plain_hinge_entry_carrying_friction_is_refused_with_its_reason() {
+        let with_friction = with(plain_hinge(1, 0), "friction", json!(0.25));
+        assert!(matches!(
+            parse(&two_bodies_with(vec![with_friction])),
+            Err(RagdollSpecError::Constraint {
+                constraint: 0,
+                reason: "a plain hinge carries no friction"
+            })
+        ));
+    }
+
+    #[test]
+    fn a_ragdoll_or_limited_hinge_entry_without_friction_is_refused_with_its_reason() {
+        for mut joint in [hinge(1, 0), ragdoll_joint(1, 0)] {
+            joint.as_object_mut().unwrap().remove("friction");
+            let kind = joint["type"].clone();
+            assert!(
+                matches!(
+                    parse(&two_bodies_with(vec![joint])),
+                    Err(RagdollSpecError::Constraint {
+                        constraint: 0,
+                        reason: "friction missing"
+                    })
+                ),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_invalid_plain_hinge_cases_are_rejected_with_their_index() {
+        let cases = [
+            (
+                "self constraint",
+                with(plain_hinge(1, 0), "parent", json!(1)),
+            ),
+            (
+                "negative friction",
+                with(plain_hinge(1, 0), "friction", json!(-1.0)),
+            ),
+            (
+                "zero parent frame",
+                with(
+                    plain_hinge(1, 0),
+                    "frame_parent",
+                    json!({ "t": [0, 0, 0], "r": [0, 0, 0, 0] }),
+                ),
+            ),
+        ];
+        for (name, bad) in cases {
+            let sidecar = two_bodies_with(vec![plain_hinge(1, 0), bad]);
+            assert!(
+                matches!(
+                    parse(&sidecar),
+                    Err(RagdollSpecError::Constraint { constraint: 1, .. })
+                ),
+                "{name}"
+            );
+        }
+    }
     #[test]
     fn a_null_cone_means_unbounded() {
         let joint = with(ragdoll_joint(1, 0), "cone", Value::Null);

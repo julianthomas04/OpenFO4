@@ -804,7 +804,7 @@ mod ragdoll {
 
     use super::*;
     use crate::sim::EntityId;
-    use crate::sim::ragdoll::RagdollPoses;
+    use crate::sim::ragdoll::{MOVED_ROTATION, MOVED_TRANSLATION, RagdollPoses};
 
     const SKELETON_PATH: &str = "meshes\\skeleton.glb";
     const SKELETON_REF: &str = "0B0001:Fallout4.esm";
@@ -990,6 +990,132 @@ mod ragdoll {
         assert!(error <= ANCHOR_SLACK, "tick {tick}: pivots {error} u apart");
     }
 
+    const LEAF_SPACING: f32 = 1.0;
+    const ANCHOR_HEIGHT: f32 = 4.0;
+    const LEAF_HEIGHT: f32 = 3.0;
+    const LEAF_PUSH: Vec3 = Vec3::new(0.0, 0.0, 6.0);
+
+    /// A pushed leaf swings like a pendulum whose arm is its distance below the hinge; one full period
+    /// of it, in ticks, so the run sees the leaf out and back.
+    fn swing_ticks() -> u32 {
+        let arm = ANCHOR_HEIGHT - LEAF_HEIGHT;
+        let period = std::f32::consts::TAU * (arm / GRAVITY_DYN).sqrt();
+        (period / FIXED_DT).ceil() as u32
+    }
+
+    /// A fixed anchor with a leaf hanging from each side on a plain hinge about the world X axis.
+    fn two_leaves_on_plain_hinges() -> serde_json::Value {
+        let leaf = |node: &str, x: f32| {
+            json!({
+                "node": node, "mass": 2.0, "anchor": false, "damping": [0.1, 0.1],
+                "rest": frame(x, LEAF_HEIGHT, 0.0), "node_parent": 0,
+                "shapes": [{ "type": "sphere", "radius": BONE_RADIUS }],
+            })
+        };
+        let hinge = |child: usize, x: f32| {
+            json!({
+                "type": "hinge", "child": child, "parent": 0,
+                "frame_parent": frame(x, 0.0, 0.0), "frame_child": frame(0.0, 1.0, 0.0),
+            })
+        };
+        let anchor = json!({
+            "node": "Anchor", "mass": 0.0, "anchor": true, "damping": [0.0, 0.0],
+            "rest": frame(0.0, ANCHOR_HEIGHT, 0.0), "node_parent": null,
+            "shapes": [{ "type": "sphere", "radius": BONE_RADIUS }],
+        });
+        json!({
+            "version": 2,
+            "bodies": [anchor, leaf("LeafA", -LEAF_SPACING), leaf("LeafB", LEAF_SPACING)],
+            "constraints": [hinge(1, -LEAF_SPACING), hinge(2, LEAF_SPACING)],
+        })
+    }
+
+    /// Where the sidecar rests a body at (x, y) of the skeleton.
+    fn authored_place(x: f32, y: f32) -> Vec3 {
+        Vec3::new(SKELETON_AT.x + x, y, SKELETON_AT.z)
+    }
+
+    /// The body nearest to where the sidecar rests it (the anchor carries no entity tag); the bodies
+    /// are `LEAF_SPACING` apart and the joints sag by far less than `ANCHOR_SLACK`.
+    fn body_handle_at(scene: &Scene, x: f32, y: f32) -> RigidBodyHandle {
+        let at = authored_place(x, y);
+        let (handle, distance) = scene
+            .context
+            .world
+            .bodies
+            .iter()
+            .map(|(handle, body)| (handle, body.translation().distance(at)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("the scene has bodies");
+        assert!(
+            distance <= ANCHOR_SLACK,
+            "no body within {ANCHOR_SLACK} of {at}"
+        );
+        handle
+    }
+
+    /// How far `rotation` is from the identity in the measure of `ragdoll::has_moved`.
+    fn rotation_moved(rotation: Quat) -> f32 {
+        1.0 - rotation.dot(Quat::IDENTITY).abs()
+    }
+
+    /// The part of `rotation` that is not a turn about X, in the same measure.
+    fn swing_away_from_x(rotation: Quat) -> f32 {
+        let about_x = Quat::from_xyzw(rotation.x, 0.0, 0.0, rotation.w);
+        let twist = if about_x.length_squared() > 0.0 {
+            about_x.normalize()
+        } else {
+            Quat::IDENTITY
+        };
+        rotation_moved(rotation * twist.inverse())
+    }
+
+    #[test]
+    fn a_pushed_leaf_turns_about_its_plain_hinge_axis_and_nothing_else_moves() {
+        let mut scene = Scene::with_sidecar(false, &two_leaves_on_plain_hinges());
+        run_ticks(&mut scene.context, 10);
+        let anchor = body_handle_at(&scene, 0.0, ANCHOR_HEIGHT);
+        let leaf_a = body_handle_at(&scene, -LEAF_SPACING, LEAF_HEIGHT);
+        let leaf_b = body_handle_at(&scene, LEAF_SPACING, LEAF_HEIGHT);
+        let leaf_b_at = authored_place(LEAF_SPACING, LEAF_HEIGHT);
+        let anchor_start = scene.context.world.bodies[anchor].translation();
+        scene.context.world.wake_up_all(true);
+        scene.context.shove_body(leaf_a, LEAF_PUSH, None);
+
+        let (mut turn, mut swing) = (0.0_f32, 0.0_f32);
+        let (mut leaf_b_turn, mut leaf_b_shift) = (0.0_f32, 0.0_f32);
+        for tick in 0..swing_ticks() {
+            run_ticks(&mut scene.context, 1);
+            let bodies = &scene.context.world.bodies;
+            let rotation = *bodies[leaf_a].rotation();
+            turn = turn.max(rotation_moved(rotation));
+            swing = swing.max(swing_away_from_x(rotation));
+            leaf_b_turn = leaf_b_turn.max(rotation_moved(*bodies[leaf_b].rotation()));
+            leaf_b_shift = leaf_b_shift.max(bodies[leaf_b].translation().distance(leaf_b_at));
+            for (leaf, x) in [(leaf_a, -LEAF_SPACING), (leaf_b, LEAF_SPACING)] {
+                let parent_pivot = bodies[anchor].position() * Vec3::new(x, 0.0, 0.0);
+                let child_pivot = bodies[leaf].position() * Vec3::new(0.0, 1.0, 0.0);
+                let error = parent_pivot.distance(child_pivot);
+                assert!(error <= ANCHOR_SLACK, "tick {tick}: pivots {error} u apart");
+            }
+        }
+        let bodies = &scene.context.world.bodies;
+        assert!(bodies[anchor].is_fixed());
+        assert_eq!(bodies[anchor].translation(), anchor_start);
+        assert!(turn > MOVED_ROTATION, "the pushed leaf turned {turn}");
+        assert!(
+            swing <= MOVED_ROTATION,
+            "the pushed leaf left its hinge axis by {swing}"
+        );
+        assert!(
+            leaf_b_turn <= MOVED_ROTATION,
+            "the other leaf turned by {leaf_b_turn}"
+        );
+        assert!(
+            leaf_b_shift < MOVED_TRANSLATION,
+            "the other leaf moved by {leaf_b_shift} u"
+        );
+    }
     /// A vehicle's frame is an anchored body; once the converter keeps compound children under
     /// their body, its compressed mesh becomes a triangle mesh of that anchor.
     #[test]
