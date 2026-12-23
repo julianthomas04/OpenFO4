@@ -35,11 +35,12 @@ pub(crate) fn update_budget(ini: &GameIni) -> Result<Duration, IniError> {
     ))
 }
 
-/// What the stacks' runs of one frame may use. The first time a run asks whether it may take a
-/// step decides the frame: when the frame's budget is already spent then, the runs of the frame
-/// share a budget of their own, `slice` long, counted from that moment; otherwise they stay on
-/// the frame's budget. Without this the work done before the first run can spend the whole
-/// budget every frame, and no stack ever starts.
+/// What the quest attach pass and the stacks' runs of one frame may use. The first time either
+/// asks whether it may take a step decides the frame: when the frame's budget is already spent
+/// then, the pass and the runs of the frame share a budget of their own, `slice` long, counted
+/// from that moment; otherwise they stay on the frame's budget. Without this the work done
+/// before them can spend the whole budget every frame, so no object is attached and no stack
+/// ever starts.
 pub(super) struct RunAllowance {
     slice: Option<Duration>,
     decided: bool,

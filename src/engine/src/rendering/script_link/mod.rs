@@ -868,10 +868,10 @@ impl ScriptLink {
     /// together within the frame's budget, and turns their effects into engine actions. The
     /// budget counts from `started`, the moment the frame began its script work, so following
     /// cells in and out (`apply_cell_events`) is charged too; that rule is our own. A frame whose
-    /// budget is already spent when the machine first tests for a ready stack gives the stacks'
-    /// runs a budget of their own of the same length, counted from that test, so that work before
-    /// the run cannot keep every stack from starting. Attaching, scenes, translating and feeding
-    /// stay on the frame's budget. The scripts' quest, alias and global variable natives change
+    /// budget is already spent when the quest attach pass or the machine first asks for a step
+    /// gives the pass and the stacks' runs a budget of their own of the same length, counted from
+    /// that step, so that work before them cannot keep the pass from attaching or any stack from
+    /// starting. Scenes, translating and feeding stay on the frame's budget. The scripts' quest, alias and global variable natives change
     /// `sim`'s quest system at once, and the sound natives start their sounds in `sounds`.
     pub(crate) fn tick(
         &mut self,
@@ -910,15 +910,16 @@ impl ScriptLink {
         self.resume_animation_waits(vm, dt);
         self.advance_scenes(vm, scene_dt, budget, sim);
         self.resume_sound_waits(vm, dt);
+        let mut run_allowance = RunAllowance::new(own_run_budget);
         if self
             .quest_scripts_read
             .as_ref()
             .is_none_or(|read| read.get().is_some())
         {
-            self.quest_pass.advance(vm, budget, sim);
+            self.quest_pass
+                .advance(vm, &mut run_allowance.over(&mut *budget), sim);
         }
         self.scope_the_clock(vm);
-        let mut run_allowance = RunAllowance::new(own_run_budget);
         let mut effects = Vec::new();
         let mut step = dt;
         let mut minimum = MIN_TRANSLATED_PER_FRAME;
