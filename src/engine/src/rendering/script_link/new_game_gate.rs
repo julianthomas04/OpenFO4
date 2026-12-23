@@ -85,7 +85,7 @@ impl ScriptLink {
     /// `INIT_PATIENCE` what holds them: a black screen that does not end is named. The report is a
     /// warning while the start is slow and an error from `ERROR_AFTER_SECONDS` on; the waiting
     /// objects beyond the first few are listed at debug level, one line each.
-    pub(super) fn watch_the_hold(&mut self, vm: Option<&ScriptVm>, dt: f32) {
+    pub(super) fn watch_the_hold(&mut self, vm: &ScriptVm, dt: f32) {
         if self.is_released() {
             return;
         }
@@ -99,7 +99,7 @@ impl ScriptLink {
             return;
         }
         let holder = self.what_holds_the_release(vm);
-        let timers = vm.map_or(0, ScriptVm::timer_count);
+        let timers = vm.timer_count();
         let report = format!(
             "new game: the scripts are not released after {:.0} s: {holder}; timers waiting: {timers}, events held: {}, work queued: {}",
             self.unreleased_for,
@@ -111,15 +111,12 @@ impl ScriptLink {
         } else {
             tracing::warn!(target: LOG_TARGET, "{report}");
         }
-        for entry in vm.map_or_else(Vec::new, |vm| self.quest_pass.busy_entries(vm)) {
+        for entry in self.quest_pass.busy_entries(vm) {
             tracing::debug!(target: WAITER_LINES_TARGET, "new game: still waiting for the OnInit of {entry}");
         }
     }
 
-    fn what_holds_the_release(&self, vm: Option<&ScriptVm>) -> String {
-        let Some(vm) = vm else {
-            return "there is no script machine".to_owned();
-        };
+    fn what_holds_the_release(&self, vm: &ScriptVm) -> String {
         if self
             .quest_scripts_read
             .as_ref()

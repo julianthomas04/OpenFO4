@@ -902,10 +902,10 @@ impl ScriptLink {
         if !self.enabled {
             return Vec::new();
         }
-        self.watch_the_hold(vm.as_deref(), dt);
         let Some(vm) = vm else {
             return Vec::new();
         };
+        self.watch_the_hold(vm, dt);
         sim.set_quest_script_events(true);
         self.release_when_translated(sim);
         let scene_dt = if self.is_released() { dt } else { 0.0 };
