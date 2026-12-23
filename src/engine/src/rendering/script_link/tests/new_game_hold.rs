@@ -1620,3 +1620,74 @@ mod watchdog {
         assert_eq!(held, CELL_LOAD_AND_CROSSING);
     }
 }
+
+mod causes {
+    //! Work a script or the engine causes is served as it comes before the release, and what was
+    //! held follows it.
+
+    use super::*;
+    use crate::papyrus::ScriptEffect;
+    use crate::rendering::script_link::{identity, player_form};
+
+    const REFERENCE: &str = "R";
+    const TICK: f32 = 0.25;
+
+    fn listener() -> ObjectBuilder {
+        script("Listener")
+            .parent("ObjectReference")
+            .function(notify(func("OnLoad"), "loaded"))
+            .function(notify(
+                func("OnActivate").param("akActionRef", "ObjectReference"),
+                "activated",
+            ))
+    }
+
+    fn listening() -> Linked {
+        let mut link = closed_link(base_types().add(listener()), Vec::new(), Vec::new());
+        load(&mut link, &cell(&[REFERENCE], &[(REFERENCE, "Listener")]));
+        link
+    }
+
+    #[test]
+    fn a_script_activation_is_served_before_the_release_while_the_load_waits_for_it() {
+        let mut link = listening();
+        let mut before = messages_of_ticks(&mut link, TICK, 2);
+
+        link.apply(vec![ScriptEffect::Activate {
+            target: identity(REFERENCE),
+            activator: Some(player_form().identity),
+            default_processing_only: false,
+        }]);
+        before.extend(messages_of_ticks(&mut link, TICK, 2));
+        let released = begin_and_release(&mut link);
+        let after = [released, messages_of_ticks(&mut link, 0.0, 2)].concat();
+
+        assert_eq!(texts_of(&before), ["activated"]);
+        assert_eq!(texts_of(&after), ["loaded"]);
+    }
+
+    #[test]
+    fn what_the_engine_raised_during_the_begin_is_served_before_what_was_held() {
+        let mut link = listening();
+        assert!(
+            tick_until(&mut link, 0.0, 10, |link| link.quests_ready()),
+            "the quests never got ready"
+        );
+        begin(&mut link);
+
+        let player = player_form().identity;
+        let mut served = Vec::new();
+        let mut activations = 0;
+        while !link.is_released() {
+            assert!(activations < 10, "the scripts were never released");
+            link.activate(REFERENCE, Some(&player));
+            activations += 1;
+            served.extend(messages_of_ticks(&mut link, 0.0, 1));
+        }
+        served.extend(messages_of_ticks(&mut link, 0.0, 2));
+
+        let mut expected = vec!["activated"; activations];
+        expected.push("loaded");
+        assert_eq!(texts_of(&served), expected);
+    }
+}
