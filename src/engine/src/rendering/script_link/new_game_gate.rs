@@ -3,8 +3,13 @@
 
 use super::ScriptLink;
 use super::quest_scripts::INIT_PATIENCE;
+use crate::game_flow::NO_PROGRESS_TIMEOUT_SECONDS;
 use crate::papyrus::{InstructionBudget, LOG_TARGET, ScriptVm};
 use crate::sim::SimWorld;
+
+/// The age of an unreleased hold from which its report is an error: the age at which the load
+/// gate reports a load without progress. Chosen, not measured; below it a slow start only warns.
+const ERROR_AFTER_SECONDS: f32 = NO_PROGRESS_TIMEOUT_SECONDS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Gate {
@@ -69,8 +74,10 @@ impl ScriptLink {
         vm.set_clock_scope(scope);
     }
 
-    /// Counts the game time the scripts are not released and logs an error at every multiple of
-    /// `INIT_PATIENCE` that names what holds them: a black screen that does not end is named.
+    /// Counts the game time the scripts are not released and reports at every multiple of
+    /// `INIT_PATIENCE` what holds them: a black screen that does not end is named. The report is a
+    /// warning while the start is slow and an error from `ERROR_AFTER_SECONDS` on; the waiting
+    /// objects beyond the first few are listed at debug level, one line each.
     pub(super) fn watch_the_hold(&mut self, vm: Option<&ScriptVm>, dt: f32) {
         if self.is_released() {
             return;
@@ -83,13 +90,20 @@ impl ScriptLink {
         }
         let holder = self.what_holds_the_release(vm);
         let timers = vm.map_or(0, ScriptVm::timer_count);
-        tracing::error!(
-            target: LOG_TARGET,
+        let report = format!(
             "new game: the scripts are not released after {:.0} s: {holder}; timers waiting: {timers}, events held: {}, work queued: {}",
             self.unreleased_for,
             self.held.len(),
             self.queue.len()
         );
+        if self.unreleased_for >= ERROR_AFTER_SECONDS {
+            tracing::error!(target: LOG_TARGET, "{report}");
+        } else {
+            tracing::warn!(target: LOG_TARGET, "{report}");
+        }
+        for entry in vm.map_or_else(Vec::new, |vm| self.quest_pass.busy_entries(vm)) {
+            tracing::debug!(target: LOG_TARGET, "new game: still waiting for the OnInit of {entry}");
+        }
     }
 
     fn what_holds_the_release(&self, vm: Option<&ScriptVm>) -> String {

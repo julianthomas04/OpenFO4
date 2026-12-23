@@ -11,7 +11,9 @@ mod wheel;
 
 use fade::Fade;
 use load_gate::LoadGate;
-pub use load_gate::{PlayerWait, ProgressCounts, Readiness, StreamCounts};
+pub use load_gate::{
+    NO_PROGRESS_TIMEOUT_SECONDS, PlayerWait, ProgressCounts, Readiness, StreamCounts,
+};
 use menu_list::MenuList;
 pub use menu_list::MenuView;
 pub use spawn_locations::{SpawnLocation, SpawnPlace};

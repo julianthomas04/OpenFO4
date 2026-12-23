@@ -1475,15 +1475,16 @@ mod watchdog {
 
     use super::*;
     use crate::audio::test_support::SharedBuffer;
+    use crate::game_flow::NO_PROGRESS_TIMEOUT_SECONDS;
     use crate::rendering::script_link::Work;
-    use crate::rendering::script_link::quest_scripts::INIT_PATIENCE;
+    use crate::rendering::script_link::quest_scripts::{INIT_PATIENCE, NAMED_WAITERS};
     use crate::rendering::world_streamer::QuestScriptsRead;
 
     const TICK: f32 = 0.25;
 
-    fn not_released_errors(logs: &str) -> Vec<&str> {
+    fn not_released_reports<'a>(logs: &'a str, level: &str) -> Vec<&'a str> {
         logs.lines()
-            .filter(|line| line.contains("ERROR") && line.contains("the scripts are not released"))
+            .filter(|line| line.contains(level) && line.contains("the scripts are not released"))
             .collect()
     }
 
@@ -1524,7 +1525,7 @@ mod watchdog {
             &trigger_cell(&[("A", Vec3::ZERO, attached("A"))]),
         );
         let logs = SharedBuffer::default();
-        let guard = logs.capture("openfo4::papyrus=error");
+        let guard = logs.capture("openfo4::papyrus=warn");
 
         let mut served = messages_of_ticks(&mut link, TICK, 1);
         link.detect_triggers(&player_at(Vec3::ZERO));
@@ -1532,27 +1533,27 @@ mod watchdog {
         served.extend(messages_of_ticks(&mut link, TICK, ticks));
         drop(guard);
         let logs = logs.drain();
-        let errors = not_released_errors(&logs);
+        let reports = not_released_reports(&logs, "WARN");
 
         let held = held_events(&link);
         let held_in_the_log = format!("events held: {}", held.len());
 
-        assert_eq!(errors.len(), 2, "{logs}");
+        assert_eq!(reports.len(), 2, "{logs}");
         assert!(
-            errors
+            reports
                 .iter()
                 .all(|line| line.contains("the quest scripts are not read yet")
                     && line.contains(&held_in_the_log)),
-            "{errors:?}"
+            "{reports:?}"
         );
         assert_eq!(served, []);
         assert_eq!(held, CELL_LOAD_AND_CROSSING);
         assert!(!link.quests_ready());
     }
     /// The quest's `OnInit` polls for a flag only a trigger handler sets, and the trigger is held.
-    #[test]
-    fn a_stack_that_polls_for_an_engine_raised_effect_is_reported_by_name() {
-        let poller = script("Poller")
+    /// A quest whose `OnInit` polls for a flag nobody sets.
+    fn poller() -> ObjectBuilder {
+        script("Poller")
             .parent("Quest")
             .variable("::Done_var", "Bool", boolean(false))
             .auto_property("Done", "Bool", "::Done_var")
@@ -1560,7 +1561,132 @@ mod watchdog {
                 func("OnInit")
                     .global_call("Utility", "Wait", "::nonevar", vec![float(TICK)])
                     .op(Opcode::JmpF, [id("::Done_var"), int(-1)]),
-            );
+            )
+    }
+
+    /// A link whose quest system holds `count` polling quests besides the start-game quest, and
+    /// their keys.
+    fn polling_quests(count: usize) -> (Linked, Vec<String>) {
+        let keys: Vec<String> = (0..count)
+            .map(|index| format!("0A01{index:02X}:Test.esm"))
+            .collect();
+        let link = closed_link(
+            base_types().add(poller()),
+            keys.iter()
+                .map(|key| quest_attachment(key, "quest", "Poller"))
+                .collect(),
+            keys.iter().map(|key| quest(key)).collect(),
+        );
+        (link, keys)
+    }
+
+    #[test]
+    fn the_pass_that_gives_up_names_the_first_waiters_and_counts_the_rest() {
+        let waiters = NAMED_WAITERS + 2;
+        let (mut link, keys) = polling_quests(waiters);
+        let logs = SharedBuffer::default();
+        let guard = logs.capture("openfo4::papyrus=debug");
+
+        let gave_up = tick_until(&mut link, TICK, 400, |link| link.link.quest_pass.gave_up());
+        drop(guard);
+        let logs = logs.drain();
+
+        let gave_up_lines: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("still run their OnInit"))
+            .collect();
+        let listed: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("still runs its OnInit"))
+            .collect();
+        assert!(gave_up, "{logs}");
+        assert_eq!(gave_up_lines.len(), 1, "{logs}");
+        assert!(
+            gave_up_lines[0].contains(&format!("{waiters} still run")),
+            "{}",
+            gave_up_lines[0]
+        );
+        assert!(
+            gave_up_lines[0].contains("and 2 more"),
+            "{}",
+            gave_up_lines[0]
+        );
+        assert_eq!(
+            keys.iter()
+                .filter(|key| gave_up_lines[0].contains(key.as_str()))
+                .count(),
+            NAMED_WAITERS
+        );
+        assert_eq!(listed.len(), waiters, "{logs}");
+    }
+
+    #[test]
+    fn a_report_is_a_warning_while_the_start_is_slow_and_an_error_from_the_stall_age_on() {
+        let link = ScriptLink::new(
+            base_types()
+                .add(script("StartScript").parent("Quest"))
+                .source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![quest_attachment(
+            START_GAME_QUEST,
+            "quest",
+            "StartScript",
+        )]))
+        .with_quest_scripts_read(QuestScriptsRead::default());
+        let mut link = closed(link);
+        super::super::quest_seam::install(&mut link.sim, vec![start_game_quest()]);
+        let logs = SharedBuffer::default();
+        let guard = logs.capture("openfo4::papyrus=warn");
+
+        messages_of_ticks(&mut link, TICK, (NO_PROGRESS_TIMEOUT_SECONDS / TICK) as u32);
+        drop(guard);
+        let logs = logs.drain();
+
+        let warnings = not_released_reports(&logs, "WARN");
+        let errors = not_released_reports(&logs, "ERROR");
+        assert_eq!(warnings.len(), 3, "{logs}");
+        assert_eq!(errors.len(), 1, "{logs}");
+        assert!(errors[0].contains("after 120 s"), "{}", errors[0]);
+    }
+
+    #[test]
+    fn a_report_names_the_first_waiters_and_counts_the_rest_and_the_debug_log_lists_every_one() {
+        let waiters = NAMED_WAITERS + 2;
+        let (mut link, keys) = polling_quests(waiters);
+        let logs = SharedBuffer::default();
+        let guard = logs.capture("openfo4::papyrus=debug");
+
+        messages_of_ticks(&mut link, TICK, (INIT_PATIENCE / TICK) as u32);
+        drop(guard);
+        let logs = logs.drain();
+
+        let reports = not_released_reports(&logs, "WARN");
+        assert_eq!(reports.len(), 1, "{logs}");
+        assert!(
+            reports[0].contains(&format!("the OnInit of {waiters} objects")),
+            "{}",
+            reports[0]
+        );
+        assert!(reports[0].contains("and 2 more"), "{}", reports[0]);
+        assert_eq!(reports[0].matches("Poller:").count(), NAMED_WAITERS);
+        let listed: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("still waiting for the OnInit of"))
+            .collect();
+        assert_eq!(listed.len(), waiters, "{logs}");
+        assert!(
+            keys.iter()
+                .all(|key| listed.iter().filter(|line| line.contains(key)).count() == 1),
+            "{listed:?}"
+        );
+    }
+
+    #[test]
+    fn a_stack_that_polls_for_an_engine_raised_effect_is_reported_by_name() {
+        let poller = poller();
         let setter = script("Setter")
             .parent("ObjectReference")
             .variable("::TheQuest_var", "Poller", none())
@@ -1587,7 +1713,7 @@ mod watchdog {
             &trigger_cell(&[("T", Vec3::ZERO, setter_script)]),
         );
         let logs = SharedBuffer::default();
-        let guard = logs.capture("openfo4::papyrus=error");
+        let guard = logs.capture("openfo4::papyrus=warn");
 
         let mut served = messages_of_ticks(&mut link, TICK, 1);
         link.detect_triggers(&player_at(Vec3::ZERO));
@@ -1595,22 +1721,22 @@ mod watchdog {
         served.extend(messages_of_ticks(&mut link, TICK, ticks));
         drop(guard);
         let logs = logs.drain();
-        let errors = not_released_errors(&logs);
+        let reports = not_released_reports(&logs, "WARN");
 
         let held = held_events(&link);
         let held_in_the_log = format!("events held: {}", held.len());
 
-        assert_eq!(errors.len(), 2, "{logs}");
+        assert_eq!(reports.len(), 2, "{logs}");
         assert!(
-            errors[0].contains(START_GAME_QUEST)
-                && errors[0].contains("Poller")
-                && errors[0].contains("sleeping")
-                && errors[0].contains("in the start set by its instance")
-                && errors[0].contains(&held_in_the_log),
+            reports[0].contains(START_GAME_QUEST)
+                && reports[0].contains("Poller")
+                && reports[0].contains("sleeping")
+                && reports[0].contains("in the start set by its instance")
+                && reports[0].contains(&held_in_the_log),
             "{}",
-            errors[0]
+            reports[0]
         );
-        assert!(errors[1].contains("gave up"), "{}", errors[1]);
+        assert!(reports[1].contains("gave up"), "{}", reports[1]);
         assert!(
             link.link.quest_pass.gave_up(),
             "the forced begin at the patience limit"
