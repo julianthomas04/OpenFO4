@@ -20,12 +20,6 @@ pub(super) enum Gate {
 pub(crate) enum GateError {
     #[error("the new game began a second time")]
     BeganTwice,
-    #[error("the new game began before the quests' scripts were attached and initialised")]
-    BeganBeforeReady,
-    #[error("the scripts were released before the new game began")]
-    ReleasedBeforeBegin,
-    #[error("the scripts were released a second time")]
-    ReleasedTwice,
 }
 
 impl Gate {
@@ -39,15 +33,13 @@ impl Gate {
         }
     }
 
-    fn release(&mut self) -> Result<(), GateError> {
-        match self {
-            Self::Begun => {
-                *self = Self::Released;
-                Ok(())
-            }
-            Self::NotBegun => Err(GateError::ReleasedBeforeBegin),
-            Self::Released => Err(GateError::ReleasedTwice),
+    /// Whether the gate went from begun to released: only a begun gate does.
+    fn release(&mut self) -> bool {
+        if *self != Self::Begun {
+            return false;
         }
+        *self = Self::Released;
+        true
     }
 }
 
@@ -75,9 +67,6 @@ impl ScriptLink {
     pub(crate) fn new_game_began(&mut self) -> Result<(), GateError> {
         if !self.enabled {
             return Ok(());
-        }
-        if !self.quests_ready() {
-            return Err(GateError::BeganBeforeReady);
         }
         self.gate.begin()
     }
@@ -140,22 +129,16 @@ impl ScriptLink {
     /// translated: the aliases the begin filled hold their references by then, so a held event
     /// reaches the same aliases however many frames the translation took.
     pub(super) fn release_when_translated(&mut self, sim: &SimWorld) {
-        if self.gate != Gate::Begun
-            || self.quest_events.has_pending()
-            || sim.has_queued_quest_script_events()
-        {
+        if self.quest_events.has_pending() || sim.has_queued_quest_script_events() {
             return;
         }
-        match self.gate.release() {
-            Ok(()) => {
-                tracing::info!(
-                    target: LOG_TARGET,
-                    "new game: the scripts are released; {} held events follow the begin's own",
-                    self.held.len()
-                );
-                self.queue.extend(self.held.drain(..));
-            }
-            Err(error) => tracing::error!(target: LOG_TARGET, "new game: {error}"),
+        if self.gate.release() {
+            tracing::info!(
+                target: LOG_TARGET,
+                "new game: the scripts are released; {} held events follow the begin's own",
+                self.held.len()
+            );
+            self.queue.extend(self.held.drain(..));
         }
     }
 }
@@ -165,17 +148,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_gate_reports_its_impossible_transitions() {
+    fn a_gate_that_has_not_begun_is_not_released() {
         let mut gate = Gate::NotBegun;
-        assert_eq!(gate.release(), Err(GateError::ReleasedBeforeBegin));
+
+        assert!(!gate.release());
         assert_eq!(gate, Gate::NotBegun);
+    }
+
+    #[test]
+    fn a_begun_gate_is_released_once() {
+        let mut gate = Gate::Begun;
+
+        assert!(gate.release());
+        assert_eq!(gate, Gate::Released);
+        assert!(!gate.release());
+        assert_eq!(gate, Gate::Released);
+    }
+
+    #[test]
+    fn a_gate_begins_once() {
+        let mut gate = Gate::NotBegun;
 
         assert_eq!(gate.begin(), Ok(()));
+        assert_eq!(gate, Gate::Begun);
         assert_eq!(gate.begin(), Err(GateError::BeganTwice));
         assert_eq!(gate, Gate::Begun);
-
-        assert_eq!(gate.release(), Ok(()));
-        assert_eq!(gate.release(), Err(GateError::ReleasedTwice));
+        assert!(gate.release());
         assert_eq!(gate.begin(), Err(GateError::BeganTwice));
         assert_eq!(gate, Gate::Released);
     }

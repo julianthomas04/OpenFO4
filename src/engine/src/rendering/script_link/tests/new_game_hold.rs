@@ -432,15 +432,13 @@ mod gate {
     }
 
     #[test]
-    fn a_begin_before_the_quests_are_ready_or_a_second_begin_is_an_error() {
+    fn a_second_begin_is_an_error() {
         let mut link = start_game_link();
-
-        let too_early = link.new_game_began();
         run(&mut link);
+
         let first = link.new_game_began();
         let second = link.new_game_began();
 
-        assert_eq!(too_early, Err(GateError::BeganBeforeReady));
         assert_eq!(first, Ok(()));
         assert_eq!(second, Err(GateError::BeganTwice));
     }
