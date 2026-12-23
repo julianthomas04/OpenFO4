@@ -1957,6 +1957,7 @@ mod starved_frame {
             "no frame spent before the run ended the scripts that woke"
         );
     }
+
     #[test]
     fn a_frame_that_is_not_spent_at_the_first_step_ends_no_more_scripts_than_its_budget_allows() {
         let mut link = sleeping_quests();
@@ -2230,5 +2231,22 @@ mod release_limit {
 
         assert!(link.link.is_released(), "the scripts were never released");
         assert_eq!(texts_of(&served), ["A enter"]);
+    }
+
+    #[test]
+    fn the_run_slice_is_the_links_budget_until_the_release_and_none_after() {
+        let mut link = linked_with(initialiser(TICK));
+        assert_eq!(link.link.run_slice(), Some(link.link.budget));
+        assert!(
+            tick_until(&mut link, TICK, 400, |link| link.quests_ready()),
+            "the pass never ended"
+        );
+        begin(&mut link);
+        assert!(
+            tick_until(&mut link, TICK, 400, |link| link.link.is_released()),
+            "the scripts were never released"
+        );
+
+        assert_eq!(link.link.run_slice(), None);
     }
 }

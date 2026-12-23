@@ -144,6 +144,7 @@ mod tests {
 
         assert!(!allowance.over(&mut frame).take_step());
     }
+
     #[test]
     fn a_frame_spent_at_the_first_step_gets_a_budget_of_its_own() {
         let mut frame = InstructionBudget::new(0);
