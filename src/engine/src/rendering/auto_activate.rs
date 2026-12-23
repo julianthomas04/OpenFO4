@@ -10,6 +10,8 @@
 
 use tracing::warn;
 
+use super::hook_world::HookWorld;
+
 const ENV_VAR: &str = "OPENFO4_AUTO_ACTIVATE";
 
 /// How long a due step waits for its reference, in seconds of frame time: far longer than a cell
@@ -119,9 +121,9 @@ impl AutoActivate {
 
     /// Counts one frame of `dt` seconds and returns the step due now, if any; it stays due until
     /// [`Self::consume`] is called.
-    pub fn due(&mut self, dt: f32, player_spawned: bool) -> Option<(usize, &AutoStep)> {
+    pub fn due(&mut self, dt: f32, world: HookWorld) -> Option<(usize, &AutoStep)> {
         let step = self.steps.get(self.next)?;
-        if !player_spawned {
+        if !world.is_ready() {
             return None;
         }
         self.spawned_seconds += dt;
@@ -165,6 +167,7 @@ impl AutoActivate {
 
 #[cfg(test)]
 mod tests {
+    use super::super::hook_world::{READY, SPAWNED_BEFORE_THE_REVEAL};
     use super::*;
 
     fn step(reference: &str, at: Option<f32>) -> AutoStep {
@@ -208,7 +211,11 @@ mod tests {
     fn due_frames(auto: &mut AutoActivate, frames: u32, spawned_from: u32) -> Vec<(u32, usize)> {
         let mut fired = Vec::new();
         for frame in 1..=frames {
-            if let Some((index, _)) = auto.due(1.0, frame >= spawned_from) {
+            let world = HookWorld {
+                player_spawned: frame >= spawned_from,
+                revealed: true,
+            };
+            if let Some((index, _)) = auto.due(1.0, world) {
                 fired.push((frame, index));
                 auto.consume();
             }
@@ -233,28 +240,39 @@ mod tests {
     #[test]
     fn a_step_that_waits_the_limit_gives_up_and_its_wait_starts_afresh_for_the_next() {
         let mut auto = AutoActivate::new(vec![step("GHOST", None), step("NEXT", None)], 0);
-        assert!(auto.due(1.0, true).is_some());
+        assert!(auto.due(1.0, READY).is_some());
         assert_eq!(auto.wait(), StepWait::Started);
         let mut waits = Vec::new();
         for _ in 0..30 {
-            auto.due(1.0, true);
+            auto.due(1.0, READY);
             waits.push(auto.wait());
         }
 
         assert!(waits[..29].iter().all(|wait| *wait == StepWait::Continues));
         assert_eq!(waits[29], StepWait::GaveUp);
         auto.consume();
-        assert_eq!(auto.due(1.0, true).map(|(index, _)| index), Some(1));
+        assert_eq!(auto.due(1.0, READY).map(|(index, _)| index), Some(1));
         assert_eq!(auto.wait(), StepWait::Started);
+    }
+
+    #[test]
+    fn a_step_is_not_due_before_the_reveal_and_is_due_after_it() {
+        let mut auto = AutoActivate::new(vec![step("A", None)], 0);
+
+        let before = auto.due(1.0, SPAWNED_BEFORE_THE_REVEAL).is_some();
+        let after = auto.due(1.0, READY).map(|(index, _)| index);
+
+        assert!(!before);
+        assert_eq!(after, Some(0));
     }
 
     #[test]
     fn a_due_step_that_is_not_consumed_stays_due() {
         let mut auto = AutoActivate::new(vec![step("A", Some(1.0))], 0);
 
-        assert!(auto.due(1.0, true).is_some());
-        assert!(auto.due(1.0, true).is_some());
+        assert!(auto.due(1.0, READY).is_some());
+        assert!(auto.due(1.0, READY).is_some());
         auto.consume();
-        assert!(auto.due(1.0, true).is_none());
+        assert!(auto.due(1.0, READY).is_none());
     }
 }

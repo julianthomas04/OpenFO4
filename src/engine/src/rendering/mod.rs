@@ -52,6 +52,7 @@ mod grab_input;
 pub mod grass;
 pub mod grass_streaming;
 pub mod hiz;
+mod hook_world;
 pub mod hud;
 pub mod instance;
 mod item_drop;
@@ -96,6 +97,8 @@ pub mod readback_ring;
 pub mod refraction;
 mod refusal_texts;
 pub mod render_pipelines;
+#[cfg(test)]
+mod reveal_tests;
 mod reveal_texture_check;
 mod rollover_prompt;
 pub(crate) mod row_pose;
@@ -279,6 +282,7 @@ use grab_input::{
     AimTarget, CarryContext, GrabAction, GrabInput, ReadyKeyEnd, RefActivation, carry_key_counts,
     spin_gate_open,
 };
+use hook_world::HookWorld;
 use item_drop::{Dropper, dropped_spec, placement};
 use item_feedback::{inventory_log_line, item_sound_of, load_item_sounds};
 use item_pickup::plan_pickup;
@@ -1275,7 +1279,7 @@ impl State {
         }
         let fired = self.walk_in_fired.take();
         let frame = HookFrame {
-            player_spawned: self.sim.player_eye().is_some(),
+            world: HookWorld::of(&self.sim, &self.flow),
             teleport_pending: self.pending_teleport.is_some(),
             fired: fired.as_deref(),
         };
@@ -1449,8 +1453,8 @@ impl State {
     /// door, while a teleport would be refused (loading, a teleport pending); one that waits too
     /// long is skipped with a warning (see `auto_activate`).
     fn drive_auto_activate(&mut self, dt: f32) {
-        let spawned = self.sim.player_eye().is_some();
-        let Some((index, step)) = self.auto_activate.due(dt, spawned) else {
+        let world = HookWorld::of(&self.sim, &self.flow);
+        let Some((index, step)) = self.auto_activate.due(dt, world) else {
             return;
         };
         let reference = step.reference.clone();
@@ -4434,7 +4438,7 @@ impl State {
         }
         self.auto_anim.tick(
             dt,
-            || self.sim.player_eye().is_some(),
+            || HookWorld::of(&self.sim, &self.flow),
             &mut self.animated_objects,
         );
         self.container_menu
