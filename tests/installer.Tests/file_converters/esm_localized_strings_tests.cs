@@ -50,7 +50,15 @@ namespace InstallerTests
             mod.ModHeader.Flags |= Fallout4ModHeader.HeaderFlag.Localized;
             var stimpak = mod.Ingestibles.AddNew("LocalizedStimpak");
             stimpak.Name = new TranslatedString(Language.English, ItemName);
-            var terminal = mod.Terminals.AddNew("LocalizedTerminal");
+            AddLocalizedTerminal(mod, "LocalizedTerminal");
+            mod.WriteToBinary(_esmPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(_stringsFolder)!);
+            Directory.Move(Path.Combine(_directory.Path, "Strings"), _stringsFolder);
+        }
+
+        static void AddLocalizedTerminal(Fallout4Mod mod, string editorId)
+        {
+            var terminal = mod.Terminals.AddNew(editorId);
             terminal.ObjectBounds = new ObjectBounds();
             terminal.Name = new TranslatedString(Language.English, TerminalName);
             terminal.HeaderText = new TranslatedString(Language.English, TerminalHeader);
@@ -65,9 +73,20 @@ namespace InstallerTests
                     DisplayText = new TranslatedString(Language.English, TerminalDisplay),
                 },
             ];
-            mod.WriteToBinary(_esmPath);
-            Directory.CreateDirectory(Path.GetDirectoryName(_stringsFolder)!);
-            Directory.Move(Path.Combine(_directory.Path, "Strings"), _stringsFolder);
+        }
+
+        // The writer cannot produce a text without an id, so the id bytes of a written terminal are cleared: 0 is how a plugin says "no text".
+        static void ClearStringIds(string esmPath, params string[] subrecords)
+        {
+            byte[] bytes = File.ReadAllBytes(esmPath);
+            foreach (string subrecord in subrecords)
+            {
+                byte[] header = [.. System.Text.Encoding.ASCII.GetBytes(subrecord), 4, 0];
+                int at = bytes.AsSpan().IndexOf(header);
+                Assert.True(at >= 0, $"the written plugin has no four byte {subrecord} subrecord");
+                bytes.AsSpan(at + header.Length, sizeof(uint)).Clear();
+            }
+            File.WriteAllBytes(esmPath, bytes);
         }
 
         string DatabasePath => Path.Combine(_directory.Path, "data.db");
@@ -135,6 +154,24 @@ namespace InstallerTests
             string output = await Load(noTables, "terminals", esmPath);
 
             Assert.Null(ConnectionQuery<string?>("SELECT text FROM terminal_body_texts"));
+            Assert.Empty(Warnings(output));
+        }
+
+        [Fact]
+        public async Task Load_LocalizedTerminalWhoseTextsHaveStringIdZero_StoresNullAndWarnsOfNothing()
+        {
+            string directory = Path.Combine(_directory.Path, "zero-ids");
+            Directory.CreateDirectory(directory);
+            string esmPath = Path.Combine(directory, "Fallout4.esm");
+            var mod = new Fallout4Mod(ModKey.FromNameAndExtension("Fallout4.esm"), Fallout4Release.Fallout4);
+            mod.ModHeader.Flags |= Fallout4ModHeader.HeaderFlag.Localized;
+            AddLocalizedTerminal(mod, "ZeroIdTerminal");
+            mod.WriteToBinary(esmPath);
+            ClearStringIds(esmPath, "FULL", "NAM0", "WNAM", "BTXT", "ITXT", "RNAM", "UNAM");
+
+            string output = await Load(_stringsFolder, "terminals", esmPath);
+
+            Assert.Equal<string?>([null, null, null, null, null, null, null], StoredTerminalTexts());
             Assert.Empty(Warnings(output));
         }
 
