@@ -177,6 +177,11 @@ impl SimWorld {
         self.quests.sink().has_script_events()
     }
 
+    /// How many recorded script events wait to be drained.
+    pub(crate) fn queued_quest_script_event_count(&self) -> usize {
+        self.quests.sink().script_event_count()
+    }
+
     /// Every recorded script event since the last drain, oldest first.
     pub fn drain_quest_events(&mut self) -> Vec<QuestEventRecord> {
         self.quests.sink_mut().drain_script_events()

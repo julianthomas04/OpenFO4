@@ -157,6 +157,11 @@ impl QuestEvents {
         !self.pending.is_empty()
     }
 
+    /// How many drained events still wait for their translation.
+    pub(super) fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
     /// Drains the quest system's script events and translates them in sequence order for as long
     /// as the budget lasts, and at least `minimum` of them; the rest wait for the next call.
     pub(super) fn drain(

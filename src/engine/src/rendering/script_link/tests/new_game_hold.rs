@@ -1941,3 +1941,145 @@ mod starved_frame {
         assert!(!link.quests_ready(), "the frame ran past its budget");
     }
 }
+
+mod release_limit {
+    //! The release waits for the events of the begin only for the patience after the begin,
+    //! whether the attach pass gave up or ended.
+
+    use super::*;
+    use crate::audio::test_support::SharedBuffer;
+    use crate::rendering::script_link::quest_scripts::INIT_PATIENCE;
+    use crate::sim::QuestKey;
+    use crate::sim::quests::ScriptContext;
+
+    const TICK: f32 = 0.25;
+    const QUEST: &str = "0A0100:Test.esm";
+    const FIRST_STAGE: u16 = 10;
+    const STAGES: u16 = 400;
+    const NEVER_ENDS: f32 = 1000.0;
+
+    /// A link whose start-game quest has a stage for every tick and whose quest `QUEST` runs
+    /// `script` as its only script.
+    fn linked_with(script: ObjectBuilder) -> Linked {
+        let mut start = start_game_quest();
+        for stage in FIRST_STAGE..FIRST_STAGE + STAGES {
+            start = with_stage(start, stage);
+        }
+        closed_link_of(
+            base_types().add(script),
+            vec![quest_attachment(QUEST, "quest", "Initialiser")],
+            vec![start, quest(QUEST)],
+        )
+    }
+
+    fn initialiser(wait_seconds: f32) -> ObjectBuilder {
+        script("Initialiser")
+            .parent("Quest")
+            .function(wait(func("OnInit"), wait_seconds))
+    }
+
+    fn arriving(link: &Linked) -> usize {
+        link.link.quest_events.pending_count() + link.sim.queued_quest_script_event_count()
+    }
+
+    fn raise_an_event(link: &mut Linked, stage: &mut u16) {
+        link.sim
+            .quest_set_current_stage_id(
+                &QuestKey::new(START_GAME_QUEST),
+                i32::from(*stage),
+                &ScriptContext::without_scripts(),
+            )
+            .expect("the start-game quest takes the stage");
+        *stage += 1;
+    }
+
+    struct Outcome {
+        released_at_tick: Option<u32>,
+        arriving_at_the_release: usize,
+        limit_warnings: Vec<String>,
+    }
+
+    /// Ends the attach pass, begins the new game, then raises a quest event before every tick:
+    /// the tick the scripts are released at, how many events were arriving then, and the
+    /// warnings about the limit up to eight ticks after it.
+    fn begin_and_keep_raising_events(mut link: Linked, pass_gave_up: bool) -> Outcome {
+        assert!(
+            tick_until(&mut link, TICK, 400, |link| link.quests_ready()),
+            "the pass never ended"
+        );
+        assert_eq!(link.quest_pass.gave_up(), pass_gave_up);
+        begin(&mut link);
+        let logs = SharedBuffer::default();
+        let guard = logs.capture("openfo4::papyrus=warn");
+
+        let mut stage = FIRST_STAGE;
+        let mut released_at_tick = None;
+        let mut arriving_at_the_release = 0;
+        for tick in 1..=(3.0 * INIT_PATIENCE / TICK) as u32 {
+            raise_an_event(&mut link, &mut stage);
+            arriving_at_the_release = arriving(&link);
+            link.tick_with_budget(TICK, &mut InstructionBudget::new(100_000));
+            if link.link.is_released() {
+                released_at_tick = Some(tick);
+                break;
+            }
+        }
+        for _ in 0..8 {
+            raise_an_event(&mut link, &mut stage);
+            link.tick_with_budget(TICK, &mut InstructionBudget::new(100_000));
+        }
+        drop(guard);
+        Outcome {
+            released_at_tick,
+            arriving_at_the_release,
+            limit_warnings: logs
+                .drain()
+                .lines()
+                .filter(|line| line.contains("still arriving"))
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+
+    fn assert_released_at_the_limit_with_one_warning(outcome: &Outcome) {
+        assert_eq!(
+            outcome.released_at_tick,
+            Some((INIT_PATIENCE / TICK) as u32),
+            "the release did not come at the patience after the begin"
+        );
+        assert!(outcome.arriving_at_the_release > 0);
+        assert_eq!(
+            outcome.limit_warnings.len(),
+            1,
+            "{:?}",
+            outcome.limit_warnings
+        );
+        let counted = format!(
+            "{} quest events were still arriving",
+            outcome.arriving_at_the_release
+        );
+        assert!(
+            outcome.limit_warnings[0].contains(&counted),
+            "{}",
+            outcome.limit_warnings[0]
+        );
+    }
+
+    #[test]
+    fn events_that_keep_arriving_after_a_give_up_do_not_hold_the_release_past_the_patience() {
+        let link = linked_with(initialiser(NEVER_ENDS));
+
+        let outcome = begin_and_keep_raising_events(link, true);
+
+        assert_released_at_the_limit_with_one_warning(&outcome);
+    }
+
+    #[test]
+    fn events_that_keep_arriving_after_a_normal_end_do_not_hold_the_release_past_the_patience() {
+        let link = linked_with(initialiser(TICK));
+
+        let outcome = begin_and_keep_raising_events(link, false);
+
+        assert_released_at_the_limit_with_one_warning(&outcome);
+    }
+}
