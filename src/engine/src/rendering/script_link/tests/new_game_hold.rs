@@ -1917,7 +1917,9 @@ mod starved_frame {
     #[test]
     fn frames_whose_deadline_passed_before_the_run_still_end_the_scripts_that_woke() {
         let mut link = sleeping_quests();
-        let long_ago = std::time::Instant::now() - Duration::from_secs(60);
+        let long_ago = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .expect("the clock started more than a minute ago");
 
         for _ in 0..40 {
             link.tick_from(TICK, long_ago);
@@ -1925,5 +1927,18 @@ mod starved_frame {
 
         assert!(link.quests_ready(), "the starved frames ran no script");
         assert!(!link.quest_pass.gave_up());
+    }
+
+    #[test]
+    fn a_frame_that_is_not_spent_at_the_first_step_ends_no_more_scripts_than_its_budget_allows() {
+        let mut link = sleeping_quests();
+
+        link.tick_with_own_run_budget(
+            TICK,
+            &mut InstructionBudget::new(3),
+            Some(Duration::from_secs(60)),
+        );
+
+        assert!(!link.quests_ready(), "the frame ran past its budget");
     }
 }

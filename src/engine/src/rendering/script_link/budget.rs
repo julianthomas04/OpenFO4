@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use crate::assets::ini::{GameIni, IniError, IniKey};
+use crate::papyrus::{Budget, TimeBudget};
 
 const NANOS_PER_MILLI: f64 = 1e6;
 const UPDATE_BUDGET: IniKey = IniKey::new("Papyrus", "fUpdateBudgetMS");
@@ -34,12 +35,112 @@ pub(crate) fn update_budget(ini: &GameIni) -> Result<Duration, IniError> {
     ))
 }
 
+/// What the stacks' runs of one frame may use. The first time a run asks whether it may take a
+/// step decides the frame: when the frame's budget is already spent then, the runs of the frame
+/// share a budget of their own, `slice` long, counted from that moment; otherwise they stay on
+/// the frame's budget. Without this the work done before the first run can spend the whole
+/// budget every frame, and no stack ever starts.
+pub(super) struct RunAllowance {
+    slice: Option<Duration>,
+    decided: bool,
+    own: Option<TimeBudget>,
+}
+
+impl RunAllowance {
+    pub(super) fn new(slice: Option<Duration>) -> Self {
+        Self {
+            slice,
+            decided: false,
+            own: None,
+        }
+    }
+
+    pub(super) fn over<'a>(&'a mut self, frame: &'a mut dyn Budget) -> RunBudget<'a> {
+        RunBudget {
+            frame,
+            allowance: self,
+        }
+    }
+}
+
+/// The budget a run takes its instructions and steps from, see [`RunAllowance`].
+pub(super) struct RunBudget<'a> {
+    frame: &'a mut dyn Budget,
+    allowance: &'a mut RunAllowance,
+}
+
+impl RunBudget<'_> {
+    fn decide(&mut self) {
+        if std::mem::replace(&mut self.allowance.decided, true) {
+            return;
+        }
+        if let Some(slice) = self.allowance.slice
+            && !self.frame.take_step()
+        {
+            self.allowance.own = Some(TimeBudget::new(slice));
+        }
+    }
+
+    fn active(&mut self) -> &mut dyn Budget {
+        match self.allowance.own.as_mut() {
+            Some(own) => own,
+            None => &mut *self.frame,
+        }
+    }
+}
+
+impl Budget for RunBudget<'_> {
+    fn take(&mut self) -> bool {
+        self.active().take()
+    }
+
+    fn take_step(&mut self) -> bool {
+        self.decide();
+        self.active().take_step()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::papyrus::InstructionBudget;
 
     fn budget_of(text: &str) -> Result<Duration, IniError> {
         update_budget(&GameIni::from_texts([text]))
+    }
+
+    const SLICE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_frame_spent_at_the_first_step_gets_a_budget_of_its_own() {
+        let mut frame = InstructionBudget::new(0);
+        let mut allowance = RunAllowance::new(Some(SLICE));
+        let mut run = allowance.over(&mut frame);
+
+        assert!(run.take_step());
+        assert!(run.take());
+    }
+
+    #[test]
+    fn a_frame_not_spent_at_the_first_step_stays_on_its_budget_when_it_is_spent_later() {
+        let mut frame = InstructionBudget::new(1);
+        let mut allowance = RunAllowance::new(Some(SLICE));
+        let mut run = allowance.over(&mut frame);
+
+        assert!(run.take_step());
+        assert!(run.take());
+        assert!(!run.take_step());
+        assert!(!run.take());
+    }
+
+    #[test]
+    fn without_a_slice_a_spent_frame_stays_spent() {
+        let mut frame = InstructionBudget::new(0);
+        let mut allowance = RunAllowance::new(None);
+        let mut run = allowance.over(&mut frame);
+
+        assert!(!run.take_step());
+        assert!(!run.take());
     }
 
     #[test]

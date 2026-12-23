@@ -92,10 +92,20 @@ fn installed_new_game(persistent: bool) -> quest_read_ahead::InstalledQuests {
 
 impl Linked {
     fn tick_with_budget(&mut self, dt: f32, budget: &mut dyn Budget) -> Vec<EngineAction> {
+        self.tick_with_own_run_budget(dt, budget, None)
+    }
+
+    fn tick_with_own_run_budget(
+        &mut self,
+        dt: f32,
+        budget: &mut dyn Budget,
+        own_run_budget: Option<Duration>,
+    ) -> Vec<EngineAction> {
         self.link.tick_with_budget(
             self.vm.as_mut(),
             dt,
             budget,
+            own_run_budget,
             &mut self.sim,
             &mut self.sounds,
         )
@@ -8315,6 +8325,7 @@ mod sound_wait {
             link.vm.as_mut(),
             dt,
             &mut InstructionBudget::new(100_000),
+            None,
             &mut link.sim,
             sounds,
         )

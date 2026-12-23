@@ -57,6 +57,7 @@ use crate::rendering::world_streamer::{
 };
 use crate::sim::{AliasKind, PlayerFurniture, QuestKey, ScriptObject, SimWorld};
 
+use budget::RunAllowance;
 pub(crate) use budget::update_budget;
 
 const ON_ACTIVATE: &str = "OnActivate";
@@ -862,9 +863,12 @@ impl ScriptLink {
     /// Feeds the queued work into the machine and runs the scripts for `dt` seconds of game time,
     /// together within the frame's budget, and turns their effects into engine actions. The
     /// budget counts from `started`, the moment the frame began its script work, so following
-    /// cells in and out (`apply_cell_events`) is charged too. The scripts' quest, alias and global
-    /// variable natives change `sim`'s quest system at once, and the sound natives start their
-    /// sounds in `sounds`.
+    /// cells in and out (`apply_cell_events`) is charged too; that rule is our own. A frame whose
+    /// budget is already spent when the machine first tests for a ready stack gives the stacks'
+    /// runs a budget of their own of the same length, counted from that test, so that work before
+    /// the run cannot keep every stack from starting. Attaching, scenes, translating and feeding
+    /// stay on the frame's budget. The scripts' quest, alias and global variable natives change
+    /// `sim`'s quest system at once, and the sound natives start their sounds in `sounds`.
     pub(crate) fn tick(
         &mut self,
         vm: Option<&mut ScriptVm>,
@@ -874,14 +878,17 @@ impl ScriptLink {
         sounds: &mut dyn SoundHost,
     ) -> Vec<EngineAction> {
         let mut budget = TimeBudget::until(started + self.budget);
-        self.tick_with_budget(vm, dt, &mut budget, sim, sounds)
+        self.tick_with_budget(vm, dt, &mut budget, Some(self.budget), sim, sounds)
     }
 
+    /// `own_run_budget` is the length of the budget the runs get when the frame's is spent before
+    /// them; `None` leaves them on the frame's.
     pub(crate) fn tick_with_budget(
         &mut self,
         vm: Option<&mut ScriptVm>,
         dt: f32,
         budget: &mut dyn Budget,
+        own_run_budget: Option<Duration>,
         sim: &mut SimWorld,
         sounds: &mut dyn SoundHost,
     ) -> Vec<EngineAction> {
@@ -907,6 +914,7 @@ impl ScriptLink {
             self.quest_pass.advance(vm, budget, sim);
         }
         self.scope_the_clock(vm);
+        let mut run_allowance = RunAllowance::new(own_run_budget);
         let mut effects = Vec::new();
         let mut step = dt;
         let mut minimum = MIN_TRANSLATED_PER_FRAME;
@@ -916,7 +924,7 @@ impl ScriptLink {
             let fed = self.feed(vm, budget, Lane::Foreground, sim);
             effects.extend(vm.run_with_host(
                 step,
-                budget,
+                &mut run_allowance.over(&mut *budget),
                 &self.world,
                 &mut QuestSeam::new(sim),
                 sounds,
@@ -934,7 +942,7 @@ impl ScriptLink {
         if self.feed(vm, budget, Lane::Startup, sim) {
             effects.extend(vm.run_with_host(
                 0.0,
-                budget,
+                &mut run_allowance.over(&mut *budget),
                 &self.world,
                 &mut QuestSeam::new(sim),
                 sounds,
