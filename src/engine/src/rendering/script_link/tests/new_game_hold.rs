@@ -1928,18 +1928,35 @@ mod starved_frame {
     #[test]
     fn frames_whose_deadline_passed_before_the_run_still_end_the_scripts_that_woke() {
         let mut link = sleeping_quests();
-        let long_ago = std::time::Instant::now()
-            .checked_sub(Duration::from_secs(3600))
-            .expect("the clock started more than an hour ago");
-
         for _ in 0..40 {
-            link.tick_from(TICK, long_ago);
+            link.tick_with_own_run_budget(
+                TICK,
+                &mut InstructionBudget::new(0),
+                Some(OWN_RUN_BUDGET),
+            );
         }
 
         assert!(link.quests_ready(), "the starved frames ran no script");
         assert!(!link.quest_pass.gave_up());
     }
 
+    #[test]
+    fn the_production_tick_gives_the_stacks_of_a_spent_frame_a_budget_of_their_own() {
+        let mut link = sleeping_quests();
+        link.link.budget = Duration::from_millis(1);
+
+        for _ in 0..400 {
+            if link.quests_ready() {
+                break;
+            }
+            tick_in_a_spent_frame(&mut link, TICK);
+        }
+
+        assert!(
+            link.quests_ready(),
+            "no frame spent before the run ended the scripts that woke"
+        );
+    }
     #[test]
     fn a_frame_that_is_not_spent_at_the_first_step_ends_no_more_scripts_than_its_budget_allows() {
         let mut link = sleeping_quests();
@@ -1969,12 +1986,17 @@ mod release_limit {
     /// A link whose start-game quest has a stage for every tick and whose quest `QUEST` runs
     /// `script` as its only script.
     fn linked_with(script: ObjectBuilder) -> Linked {
+        linked_over(base_types().add(script))
+    }
+
+    /// The link of `linked_with` over these scripts, which hold `Initialiser`.
+    fn linked_over(scripts: Scripts) -> Linked {
         let mut start = start_game_quest();
         for stage in FIRST_STAGE..FIRST_STAGE + STAGES {
             start = with_stage(start, stage);
         }
         closed_link_of(
-            base_types().add(script),
+            scripts,
             vec![quest_attachment(QUEST, "quest", "Initialiser")],
             vec![start, quest(QUEST)],
         )
@@ -2154,5 +2176,59 @@ mod release_limit {
             before,
             "a released link ran scripts in frames spent before the run"
         );
+    }
+
+    #[test]
+    fn a_release_without_arriving_events_logs_no_warning_about_the_limit() {
+        let mut link = linked_with(initialiser(TICK));
+        assert!(
+            tick_until(&mut link, TICK, 400, |link| link.quests_ready()),
+            "the pass never ended"
+        );
+        begin(&mut link);
+        let logs = SharedBuffer::default();
+        let guard = logs.capture("openfo4::papyrus=warn");
+
+        let released = tick_until(&mut link, TICK, 400, |link| link.link.is_released());
+        drop(guard);
+
+        assert!(released, "the scripts were never released");
+        let logs = logs.drain();
+        assert!(!logs.contains("still arriving"), "{logs}");
+    }
+
+    #[test]
+    fn events_held_before_the_limit_are_served_after_the_release_at_the_limit() {
+        let mut link = linked_over(
+            base_types()
+                .add(initialiser(TICK))
+                .add(crossing_script("A", "ObjectReference")),
+        );
+        assert!(
+            tick_until(&mut link, TICK, 400, |link| link.quests_ready()),
+            "the pass never ended"
+        );
+        begin(&mut link);
+        load(
+            &mut link,
+            &trigger_cell(&[("A", Vec3::ZERO, attached("A"))]),
+        );
+        let mut stage = FIRST_STAGE;
+        let mut served = Vec::new();
+        raise_an_event(&mut link, &mut stage);
+        served.extend(link.tick_with_budget(TICK, &mut InstructionBudget::new(100_000)));
+        link.detect_triggers(&player_at(Vec3::ZERO));
+
+        for _ in 0..(3.0 * INIT_PATIENCE / TICK) as u32 {
+            raise_an_event(&mut link, &mut stage);
+            served.extend(link.tick_with_budget(TICK, &mut InstructionBudget::new(100_000)));
+            if link.link.is_released() {
+                break;
+            }
+        }
+        served.extend(link.tick_with_budget(TICK, &mut InstructionBudget::new(100_000)));
+
+        assert!(link.link.is_released(), "the scripts were never released");
+        assert_eq!(texts_of(&served), ["A enter"]);
     }
 }

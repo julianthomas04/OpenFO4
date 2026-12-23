@@ -112,6 +112,38 @@ mod tests {
 
     const SLICE: Duration = Duration::from_secs(60);
 
+    struct RefusesSteps;
+
+    impl Budget for RefusesSteps {
+        fn take(&mut self) -> bool {
+            true
+        }
+
+        fn take_step(&mut self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_frame_that_refuses_a_step_is_spent_whatever_it_allows_per_instruction() {
+        let mut frame = RefusesSteps;
+        let mut allowance = RunAllowance::new(Some(SLICE));
+        let mut run = allowance.over(&mut frame);
+
+        assert!(run.take_step());
+    }
+
+    #[test]
+    fn the_budget_of_its_own_ends_after_the_slice_for_every_run_of_the_frame() {
+        let slice = Duration::from_millis(20);
+        let mut frame = InstructionBudget::new(0);
+        let mut allowance = RunAllowance::new(Some(slice));
+        assert!(allowance.over(&mut frame).take_step());
+
+        std::thread::sleep(slice * 3);
+
+        assert!(!allowance.over(&mut frame).take_step());
+    }
     #[test]
     fn a_frame_spent_at_the_first_step_gets_a_budget_of_its_own() {
         let mut frame = InstructionBudget::new(0);
