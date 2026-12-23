@@ -871,7 +871,9 @@ impl ScriptLink {
     /// budget is already spent when the quest attach pass or the machine first asks for a step
     /// gives the pass and the stacks' runs a budget of their own of the same length, counted from
     /// that step, so that work before them cannot keep the pass from attaching or any stack from
-    /// starting. Scenes, translating and feeding stay on the frame's budget. The scripts' quest, alias and global variable natives change
+    /// starting. That holds only until the scripts are released: afterwards a spent frame runs
+    /// nothing, as before the hold existed. Scenes, translating and feeding stay on the frame's
+    /// budget. The scripts' quest, alias and global variable natives change
     /// `sim`'s quest system at once, and the sound natives start their sounds in `sounds`.
     pub(crate) fn tick(
         &mut self,
@@ -882,7 +884,8 @@ impl ScriptLink {
         sounds: &mut dyn SoundHost,
     ) -> Vec<EngineAction> {
         let mut budget = TimeBudget::until(started + self.budget);
-        self.tick_with_budget(vm, dt, &mut budget, Some(self.budget), sim, sounds)
+        let own_run_budget = (!self.is_released()).then_some(self.budget);
+        self.tick_with_budget(vm, dt, &mut budget, own_run_budget, sim, sounds)
     }
 
     /// `own_run_budget` is the length of the budget the runs get when the frame's is spent before
