@@ -81,6 +81,14 @@ impl ScriptLink {
         vm.set_clock_scope(scope);
     }
 
+    /// Counts the game time since the new game began while the scripts are not released: the
+    /// clock of the limit on the release (see [`Self::release_when_translated`]).
+    pub(super) fn count_since_the_begin(&mut self, dt: f32) {
+        if self.gate == Gate::Begun {
+            self.begun_for += dt;
+        }
+    }
+
     /// Counts the game time the scripts are not released and reports at every multiple of
     /// `INIT_PATIENCE` what holds them: a black screen that does not end is named. The report is a
     /// warning while the start is slow and an error from `ERROR_AFTER_SECONDS` on; the waiting
@@ -88,9 +96,6 @@ impl ScriptLink {
     pub(super) fn watch_the_hold(&mut self, vm: &ScriptVm, dt: f32) {
         if self.is_released() {
             return;
-        }
-        if self.gate == Gate::Begun {
-            self.begun_for += dt;
         }
         let periods = |seconds: f32| (seconds / INIT_PATIENCE).floor();
         let before = periods(self.unreleased_for);

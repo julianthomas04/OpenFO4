@@ -905,6 +905,7 @@ impl ScriptLink {
         let Some(vm) = vm else {
             return Vec::new();
         };
+        self.count_since_the_begin(dt);
         self.watch_the_hold(vm, dt);
         sim.set_quest_script_events(true);
         self.release_when_translated(sim);
