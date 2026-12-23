@@ -1879,3 +1879,51 @@ mod causes {
         assert_eq!(texts_of(&served), expected);
     }
 }
+
+mod starved_frame {
+    //! A frame whose script budget is spent before the machine tests its first ready stack still
+    //! runs the scripts.
+
+    use super::*;
+
+    const TICK: f32 = 0.25;
+    const QUESTS: usize = 6;
+
+    /// A link whose quests each wait a moment in `OnInit`, with the stacks attached and asleep.
+    fn sleeping_quests() -> Linked {
+        let keys: Vec<String> = (0..QUESTS)
+            .map(|index| format!("0A01{index:02X}:Test.esm"))
+            .collect();
+        let mut link = closed_link(
+            base_types().add(waiting_quest()),
+            keys.iter()
+                .map(|key| quest_attachment(key, "quest", "Sleeper"))
+                .collect(),
+            keys.iter().map(|key| quest(key)).collect(),
+        );
+        for _ in 0..10 {
+            link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000));
+        }
+        assert!(!link.quests_ready(), "the stacks were not asleep yet");
+        link
+    }
+
+    fn waiting_quest() -> ObjectBuilder {
+        script("Sleeper")
+            .parent("Quest")
+            .function(wait(func("OnInit"), TICK))
+    }
+
+    #[test]
+    fn frames_whose_deadline_passed_before_the_run_still_end_the_scripts_that_woke() {
+        let mut link = sleeping_quests();
+        let long_ago = std::time::Instant::now() - Duration::from_secs(60);
+
+        for _ in 0..40 {
+            link.tick_from(TICK, long_ago);
+        }
+
+        assert!(link.quests_ready(), "the starved frames ran no script");
+        assert!(!link.quest_pass.gave_up());
+    }
+}
