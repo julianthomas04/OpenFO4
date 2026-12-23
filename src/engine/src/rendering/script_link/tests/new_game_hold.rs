@@ -1478,6 +1478,7 @@ mod watchdog {
 
     use super::*;
     use crate::audio::test_support::SharedBuffer;
+    use crate::rendering::script_link::Work;
     use crate::rendering::script_link::quest_scripts::INIT_PATIENCE;
     use crate::rendering::world_streamer::QuestScriptsRead;
 
@@ -1486,6 +1487,19 @@ mod watchdog {
     fn not_released_errors(logs: &str) -> Vec<&str> {
         logs.lines()
             .filter(|line| line.contains("ERROR") && line.contains("the scripts are not released"))
+            .collect()
+    }
+
+    const CELL_LOAD_AND_CROSSING: [&str; 3] = ["OnCellAttach", "OnLoad", "OnTriggerEnter"];
+
+    fn held_events(link: &Linked) -> Vec<&'static str> {
+        link.link
+            .held
+            .iter()
+            .map(|work| match work {
+                Work::Post { event, .. } => *event,
+                _ => "not an event",
+            })
             .collect()
     }
 
@@ -1523,16 +1537,19 @@ mod watchdog {
         let logs = logs.drain();
         let errors = not_released_errors(&logs);
 
+        let held = held_events(&link);
+        let held_in_the_log = format!("events held: {}", held.len());
+
         assert_eq!(errors.len(), 2, "{logs}");
         assert!(
             errors
                 .iter()
                 .all(|line| line.contains("the quest scripts are not read yet")
-                    && line.contains("events held: 3")),
+                    && line.contains(&held_in_the_log)),
             "{errors:?}"
         );
         assert_eq!(served, []);
-        assert_eq!(link.link.held.len(), 3);
+        assert_eq!(held, CELL_LOAD_AND_CROSSING);
         assert!(!link.quests_ready());
     }
     /// The quest's `OnInit` polls for a flag only a trigger handler sets, and the trigger is held.
@@ -1583,13 +1600,16 @@ mod watchdog {
         let logs = logs.drain();
         let errors = not_released_errors(&logs);
 
+        let held = held_events(&link);
+        let held_in_the_log = format!("events held: {}", held.len());
+
         assert_eq!(errors.len(), 2, "{logs}");
         assert!(
             errors[0].contains(START_GAME_QUEST)
                 && errors[0].contains("Poller")
                 && errors[0].contains("sleeping")
                 && errors[0].contains("in the start set by its instance")
-                && errors[0].contains("events held: 3"),
+                && errors[0].contains(&held_in_the_log),
             "{}",
             errors[0]
         );
@@ -1599,6 +1619,6 @@ mod watchdog {
             "the forced begin at the patience limit"
         );
         assert_eq!(served, []);
-        assert_eq!(link.link.held.len(), 3);
+        assert_eq!(held, CELL_LOAD_AND_CROSSING);
     }
 }
