@@ -1880,6 +1880,14 @@ mod causes {
     }
 }
 
+/// Ticks the link in a frame whose script budget is spent before any of its work: the frame
+/// started at the moment the link's budget has passed, however fast the machine is.
+fn tick_in_a_spent_frame(link: &mut Linked, dt: f32) {
+    let started = std::time::Instant::now();
+    while started.elapsed() <= link.link.budget {}
+    link.tick_from(dt, started);
+}
+
 mod starved_frame {
     //! A frame whose script budget is spent before the machine tests its first ready stack still
     //! runs the scripts.
@@ -2081,5 +2089,70 @@ mod release_limit {
         let outcome = begin_and_keep_raising_events(link, false);
 
         assert_released_at_the_limit_with_one_warning(&outcome);
+    }
+
+    fn instructions_executed(link: &Linked) -> u64 {
+        link.vm
+            .as_ref()
+            .expect("the link has a machine")
+            .instructions_executed()
+    }
+
+    /// A quest script that sleeps for a hundred seconds in short waits, each wake needing a run.
+    fn waking_often() -> ObjectBuilder {
+        let mut on_init = func("OnInit");
+        for _ in 0..400 {
+            on_init = wait(on_init, TICK);
+        }
+        script("Initialiser").parent("Quest").function(on_init)
+    }
+
+    #[test]
+    fn an_attach_pass_whose_frames_are_all_spent_before_it_still_ends_and_the_scripts_are_released()
+    {
+        let mut link = linked_with(initialiser(TICK));
+        let mut pending = true;
+
+        for _ in 0..(2.0 * INIT_PATIENCE / TICK) as u32 {
+            tick_in_a_spent_frame(&mut link, TICK);
+            begin_when_ready(
+                &mut pending,
+                &mut link.link,
+                link.vm.as_ref(),
+                &mut link.sim,
+            );
+        }
+
+        assert!(
+            link.quests_ready(),
+            "the attach pass got no step in frames spent before it"
+        );
+        assert!(!pending, "the new game never began");
+        assert!(link.link.is_released(), "the scripts were never released");
+    }
+
+    #[test]
+    fn a_released_link_gives_a_frame_spent_before_the_run_no_budget_of_its_own() {
+        let mut link = linked_with(waking_often());
+        assert!(
+            tick_until(&mut link, TICK, 400, |link| link.quests_ready()),
+            "the pass never ended"
+        );
+        begin(&mut link);
+        assert!(
+            tick_until(&mut link, TICK, 400, |link| link.link.is_released()),
+            "the scripts were never released"
+        );
+        let before = instructions_executed(&link);
+
+        for _ in 0..40 {
+            tick_in_a_spent_frame(&mut link, TICK);
+        }
+
+        assert_eq!(
+            instructions_executed(&link),
+            before,
+            "a released link ran scripts in frames spent before the run"
+        );
     }
 }
