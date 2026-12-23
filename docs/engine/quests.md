@@ -53,15 +53,12 @@ machine's attach pass for quest and alias scripts runs between the installs and
 `begin_new_game`, and `begin_new_game` waits for it, so conditions read the
 variables of scripts that ran `OnInit`.
 
-Until the new game has begun and its own events are translated, script code runs
-only when a script is attached (`OnInit`) and as the direct result of a script's
-own call: the fragments and quest events of a quest it changed, the `OnLoad` or
-`OnUnload` of a reference it enabled or disabled, the fragments of a scene it
-started, a function it started with `CallFunctionNoWait`, an activation it made.
-The rest is held (`rendering/script_link/new_game_gate.rs`): what the world, the
-player and animations raise, timer expiries and the engine's answers to latent
-waits. The game start's own events are served first, then what was held, in the
-order it was raised.
+Until the new game has begun and its own events are translated, the fragments
+and quest events of a quest it changed, the `OnLoad` or `OnUnload` of a
+reference it enabled or disabled, a function it started with
+`CallFunctionNoWait`, an activation it made. What the world and animations raise
+and the engine's answers to latent waits. The game start's own events are served
+first, then what was held, in the order it was raised.
 
 ## Quest state
 

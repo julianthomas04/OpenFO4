@@ -75,11 +75,7 @@ Quest and alias scripts attach when the quest system lists its quests. The new
 game begins once they ran `OnInit`, so the quest conditions that read script
 variables can be answered (`rendering/new_game.rs`).
 
-References attach and run `OnInit` before the new game has begun. Until the
-scripts are released, their other handlers run only for an event a script's own
-call raised (an `Enable`, an `Activate`); what the world, the player and
-animations raise for them, their timers and the engine's answers to their waits
-come after it.
+References attach and run `OnInit` before the new game has begun.
 
 ## Events
 
