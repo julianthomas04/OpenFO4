@@ -1897,7 +1897,9 @@ fn tick_in_a_spent_frame(link: &mut Linked, dt: f32) {
 
 mod starved_frame {
     //! A frame whose script budget is spent before the machine tests its first ready stack still
-    //! runs the scripts; a frame that is not spent then keeps every run of the tick on its budget.
+    //! runs the scripts; a frame that is not spent then keeps every run of the tick on its budget,
+    //! and a frame that was spent at the first step keeps every run of the tick on the one slice it
+    //! took.
 
     use super::*;
     use crate::rendering::script_link::player_form;
@@ -1968,6 +1970,8 @@ mod starved_frame {
 
     const FRAME_INSTRUCTIONS: u64 = 3;
     const BURST: usize = 10;
+    /// A run budget that grants no step: it is spent when it is first read.
+    const NO_SLICE_LEFT: Duration = Duration::ZERO;
 
     /// An activation handler of more instructions than the frame's budget allows.
     fn burst() -> ObjectBuilder {
@@ -1980,12 +1984,18 @@ mod starved_frame {
             .function(on_activate)
     }
 
-    #[test]
-    fn the_runs_of_a_frame_that_was_not_spent_at_the_first_step_all_stay_on_its_budget() {
+    /// A released link with a `Burst` handler on "R" and one activation of it queued.
+    fn link_with_a_burst_activation_queued() -> Linked {
         let mut link = link_with(base_types().add(burst()));
         load(&mut link, &cell(&["R"], &[("R", "Burst")]));
         run(&mut link);
         link.activate("R", Some(&player_form().identity));
+        link
+    }
+
+    #[test]
+    fn the_runs_of_a_frame_that_was_not_spent_at_the_first_step_all_stay_on_its_budget() {
+        let mut link = link_with_a_burst_activation_queued();
         let before = instructions_executed(&link);
 
         link.tick_with_own_run_budget(
@@ -1998,6 +2008,68 @@ mod starved_frame {
             instructions_executed(&link) - before,
             FRAME_INSTRUCTIONS,
             "a later run of the frame took a budget of its own"
+        );
+    }
+
+    /// A frame budget that refuses exactly one step, the one after `grants` granted ones, and
+    /// grants every other step and every instruction: a frame that comes back after being spent.
+    struct RefusesOneStep {
+        grants: usize,
+        refused: bool,
+        asks_after_the_refusal: usize,
+    }
+
+    impl RefusesOneStep {
+        fn after(grants: usize) -> Self {
+            Self {
+                grants,
+                refused: false,
+                asks_after_the_refusal: 0,
+            }
+        }
+    }
+
+    impl Budget for RefusesOneStep {
+        fn take(&mut self) -> bool {
+            true
+        }
+
+        fn take_step(&mut self) -> bool {
+            if self.grants > 0 {
+                self.grants -= 1;
+                return true;
+            }
+            if self.refused {
+                self.asks_after_the_refusal += 1;
+                return true;
+            }
+            self.refused = true;
+            false
+        }
+    }
+
+    #[test]
+    fn the_runs_of_a_frame_spent_at_the_first_step_all_stay_on_the_one_slice_it_took() {
+        let mut link = link_with_a_burst_activation_queued();
+        let mut frame = RefusesOneStep::after(link.queued());
+        let before = instructions_executed(&link);
+
+        link.tick_with_own_run_budget(0.0, &mut frame, Some(NO_SLICE_LEFT));
+
+        assert_eq!(link.queued(), 0, "the activation never reached the machine");
+        assert!(
+            frame.asks_after_the_refusal >= 1,
+            "the frame did not come back after its refusal"
+        );
+        assert_eq!(
+            instructions_executed(&link),
+            before,
+            "a later run of the frame took a budget of its own"
+        );
+        link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000));
+        assert!(
+            instructions_executed(&link) > before,
+            "no stack waited for its run"
         );
     }
     const MOST_STEPS_AN_ATTACH_TAKES: usize = 16;
