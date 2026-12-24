@@ -139,6 +139,13 @@ fn crossing_script(name: &str, parent: &str) -> ObjectBuilder {
         .function(crossing("OnTriggerLeave", format!("{name} leave")))
 }
 
+fn instructions_executed(link: &Linked) -> u64 {
+    link.vm
+        .as_ref()
+        .expect("the link has a machine")
+        .instructions_executed()
+}
+
 fn texts_of(actions: &[EngineAction]) -> Vec<String> {
     actions
         .iter()
@@ -1890,9 +1897,10 @@ fn tick_in_a_spent_frame(link: &mut Linked, dt: f32) {
 
 mod starved_frame {
     //! A frame whose script budget is spent before the machine tests its first ready stack still
-    //! runs the scripts.
+    //! runs the scripts; a frame that is not spent then keeps every run of the tick on its budget.
 
     use super::*;
+    use crate::rendering::script_link::player_form;
 
     const TICK: f32 = 0.25;
     const QUESTS: usize = 6;
@@ -1958,6 +1966,40 @@ mod starved_frame {
         );
     }
 
+    const FRAME_INSTRUCTIONS: u64 = 3;
+    const BURST: usize = 10;
+
+    /// An activation handler of more instructions than the frame's budget allows.
+    fn burst() -> ObjectBuilder {
+        let mut on_activate = func("OnActivate").param("akActionRef", "ObjectReference");
+        for _ in 0..BURST {
+            on_activate = notify(on_activate, "burst");
+        }
+        script("Burst")
+            .parent("ObjectReference")
+            .function(on_activate)
+    }
+
+    #[test]
+    fn the_runs_of_a_frame_that_was_not_spent_at_the_first_step_all_stay_on_its_budget() {
+        let mut link = link_with(base_types().add(burst()));
+        load(&mut link, &cell(&["R"], &[("R", "Burst")]));
+        run(&mut link);
+        link.activate("R", Some(&player_form().identity));
+        let before = instructions_executed(&link);
+
+        link.tick_with_own_run_budget(
+            0.0,
+            &mut InstructionBudget::new(FRAME_INSTRUCTIONS),
+            Some(OWN_RUN_BUDGET),
+        );
+
+        assert_eq!(
+            instructions_executed(&link) - before,
+            FRAME_INSTRUCTIONS,
+            "a later run of the frame took a budget of its own"
+        );
+    }
     #[test]
     fn a_frame_that_is_not_spent_at_the_first_step_ends_no_more_scripts_than_its_budget_allows() {
         let mut link = sleeping_quests();
@@ -2112,13 +2154,6 @@ mod release_limit {
         let outcome = begin_and_keep_raising_events(link, false);
 
         assert_released_at_the_limit_with_one_warning(&outcome);
-    }
-
-    fn instructions_executed(link: &Linked) -> u64 {
-        link.vm
-            .as_ref()
-            .expect("the link has a machine")
-            .instructions_executed()
     }
 
     /// A quest script that sleeps for a hundred seconds in short waits, each wake needing a run.
