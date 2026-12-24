@@ -214,6 +214,31 @@ namespace InstallerTests.Havok
                 new HkBindingSpec("Root", [1], 0, spline),
                 new HkBindingSpec("Root", [0, 1], 0, new HkInterleavedSpec(2f, 2, 3, [new HkAnnotationSpec("E", [(0.5f, "x")])])),
             ]);
+
+            AssertCorruptionFailsOnlyWithHavokExceptions(valid, seed);
+        }
+
+        [Theory]
+        [InlineData(1)]
+        [InlineData(2)]
+        [InlineData(3)]
+        [InlineData(4)]
+        [InlineData(5)]
+        [InlineData(6)]
+        [InlineData(7)]
+        [InlineData(8)]
+        public void ReadFile_CorruptedFileWithAReferenceFrame_FailsOnlyWithHavokExceptions(int seed)
+        {
+            var valid = HkaFile.Build([("Root", Bones)],
+            [
+                new HkBindingSpec("Root", [0, 1], 0, new HkInterleavedSpec(2f, 2, 3) { ReferenceFrame = new HkReferenceFrameSpec(2f, ThreeRows) }),
+            ]);
+
+            AssertCorruptionFailsOnlyWithHavokExceptions(valid, seed);
+        }
+
+        private static void AssertCorruptionFailsOnlyWithHavokExceptions(byte[] valid, int seed)
+        {
             var random = new Random(seed);
 
             for (int attempt = 0; attempt < 400; attempt++)
@@ -287,6 +312,14 @@ namespace InstallerTests.Havok
             var animation = ReadInterleaved(new HkReferenceFrameSpec(2f, ThreeRows[..1]) { DeclaredRowCount = 1_000_000 });
 
             Assert.Contains("reference frame rows", animation.ReferenceFrameProblem, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void ReadAnimation_ReferenceFrameWithRowsPastItsObject_IsRejectedAlone()
+        {
+            var animation = ReadInterleaved(new HkReferenceFrameSpec(2f, ThreeRows[..1]) { DeclaredRowCount = 2 });
+
+            Assert.Contains("past the end of their object", animation.ReferenceFrameProblem, StringComparison.Ordinal);
         }
 
         [Fact]

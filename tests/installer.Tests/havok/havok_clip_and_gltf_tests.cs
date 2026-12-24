@@ -458,6 +458,14 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void RequireWritable_ReferenceFrameWithANegativeDuration_Throws()
+        {
+            var clip = ClipWithReferenceFrame(new HavokReferenceFrame(-1f, [Vector4.Zero, Vector4.Zero]));
+
+            Assert.Throws<HavokFormatException>(() => HavokGltfWriter.RequireWritable(HavokTestData.TwoBoneSkeleton(), clip));
+        }
+
+        [Fact]
         public void RequireWritable_ReferenceFrameAndAProblemTogether_Throws()
         {
             var clip = ClipWithReferenceFrame(new HavokReferenceFrame(1f, [Vector4.Zero, Vector4.Zero])) with { ReferenceFrameProblem = "bad rows" };
