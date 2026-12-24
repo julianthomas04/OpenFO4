@@ -4967,6 +4967,7 @@ mod quest_events {
         //! Defects in how the quest system's events reach the scripts.
 
         use super::*;
+        use crate::rendering::script_link::MIN_TRANSLATED_PER_FRAME;
         use crate::sim::LocationKey;
 
         const LOCATION_ALIAS: u32 = 3;
@@ -5275,6 +5276,54 @@ mod quest_events {
             );
         }
 
+        const QUESTS_STARTED: usize = 20;
+
+        /// A released link whose `count` quests were all started, their events waiting to be
+        /// translated.
+        fn link_with_started_quests(count: usize) -> Linked {
+            let keys: Vec<String> = (0..count)
+                .map(|index| format!("0A02{index:02X}:Test.esm"))
+                .collect();
+            let link = ScriptLink::new(
+                base_types().source(),
+                Box::new(ScriptedRandom::silent()),
+                enables(),
+                Duration::from_millis(1),
+            )
+            .with_quest_scripts(QuestScripts::from_attachments(Vec::new()));
+            let mut linked = started(link);
+            install(&mut linked.sim, keys.iter().map(|key| quest(key)).collect());
+            run(&mut linked);
+            for key in &keys {
+                with_scripts(&mut linked, |sim, scripts| {
+                    sim.quest_start(&QuestKey::new(key.as_str()), scripts)
+                })
+                .unwrap();
+            }
+            linked
+        }
+
+        #[test]
+        fn a_frame_whose_budget_is_spent_translates_exactly_the_floor_of_events_even_on_a_run_slice()
+         {
+            let mut link = link_with_started_quests(QUESTS_STARTED);
+            assert!(
+                link.sim.queued_quest_script_event_count() > 2 * MIN_TRANSLATED_PER_FRAME,
+                "too few events waited for the floor to show"
+            );
+
+            link.tick_with_own_run_budget(
+                0.0,
+                &mut StepLimit { steps: 0 },
+                Some(Duration::from_secs(60)),
+            );
+
+            assert_eq!(
+                link.queued(),
+                MIN_TRANSLATED_PER_FRAME,
+                "the frame did not translate exactly the floor of events"
+            );
+        }
         #[test]
         fn an_event_posted_while_an_alias_held_the_reference_reaches_it_though_it_is_cleared_before_the_serve()
          {
