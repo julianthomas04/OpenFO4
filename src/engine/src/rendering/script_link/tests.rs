@@ -4997,6 +4997,37 @@ mod quest_events {
             vec![attachment("quest", None, script_name)]
         }
 
+        /// A quest whose reset waits for a shutdown handler that sleeps `shutdown_wait` seconds.
+        fn parked_reset(shutdown_wait: f32) -> Linked {
+            let waiter = script("Waiter")
+                .parent("Quest")
+                .function(func("OnQuestShutdown").global_call(
+                    "Utility",
+                    "Wait",
+                    "::nonevar",
+                    vec![crate::papyrus::test_pex::float(shutdown_wait)],
+                ))
+                .function(handler("OnReset", "reset"))
+                .function(handler("OnQuestInit", "quest init"));
+            let mut link = custom(vec![waiter], quest_scripts_on("Waiter"), quest(QUEST));
+            start_quest(&mut link);
+            run(&mut link);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_stop(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000));
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_reset(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            link.tick_with_budget(0.5, &mut InstructionBudget::new(100_000));
+            assert!(
+                !link.resets.is_empty(),
+                "the reset did not wait for the shutdown"
+            );
+            link
+        }
         #[test]
         fn an_alias_filled_just_before_an_activation_still_hears_it_after_its_init() {
             let mut link = started_quest();
@@ -5261,38 +5292,73 @@ mod quest_events {
 
         #[test]
         fn a_reset_waits_for_a_waiting_shutdown_to_finish() {
-            let shutdown = script("Waiter")
-                .parent("Quest")
-                .function(func("OnQuestShutdown").global_call(
-                    "Utility",
-                    "Wait",
-                    "::nonevar",
-                    vec![crate::papyrus::test_pex::float(2.0)],
-                ))
-                .function(handler("OnReset", "reset"));
-            let mut link = custom(vec![shutdown], quest_scripts_on("Waiter"), quest(QUEST));
-            start_quest(&mut link);
-            run(&mut link);
-            with_scripts(&mut link, |sim, scripts| {
-                sim.quest_stop(&QuestKey::new(QUEST), scripts)
-            })
-            .unwrap();
-            link.tick(0.0);
-            with_scripts(&mut link, |sim, scripts| {
-                sim.quest_reset(&QuestKey::new(QUEST), scripts)
-            })
-            .unwrap();
+            let mut link = parked_reset(2.0);
 
-            link.tick(0.5);
-            assert!(
-                !link.resets.is_empty(),
-                "the reset did not wait for the shutdown"
-            );
             for _ in 0..4 {
                 link.tick(1.0);
             }
 
             assert!(link.resets.is_empty());
+        }
+
+        /// Our engine's behaviour: were the release a frame late, `OnReset` and the work held
+        /// behind the reset would reach the scripts a frame later.
+        #[test]
+        fn a_reset_is_released_in_the_frame_its_shutdown_ends_when_the_frame_also_served_other_work()
+         {
+            let mut link = parked_reset(2.0);
+            link.activate("R", Some(&player_form().identity));
+
+            let frame = link.tick_with_budget(2.0, &mut InstructionBudget::new(100_000));
+
+            assert!(frame.contains(&message("reset")), "{frame:?}");
+            assert!(
+                link.resets.is_empty(),
+                "the reset stayed parked a frame after its shutdown ended"
+            );
+            assert_eq!(link.queued(), 0, "the activation was not served");
+        }
+
+        /// Our engine's behaviour: were the release a frame late, scripts calling into the quest
+        /// directly would reach its old instances for one more frame.
+        #[test]
+        fn a_reset_is_released_in_the_frame_its_shutdown_ends_when_the_frame_also_translated_an_event_for_it()
+         {
+            let mut link = parked_reset(2.0);
+            start_quest(&mut link);
+            assert_eq!(
+                link.sim.queued_quest_script_event_count(),
+                1,
+                "the start did not record exactly one event"
+            );
+
+            let frame = link.tick_with_budget(2.0, &mut InstructionBudget::new(100_000));
+
+            assert!(frame.contains(&message("reset")), "{frame:?}");
+            assert!(frame.contains(&message("quest init")), "{frame:?}");
+            assert!(
+                link.resets.is_empty(),
+                "the reset stayed parked a frame after its shutdown ended"
+            );
+        }
+
+        #[test]
+        fn a_reset_counts_the_game_time_of_a_frame_once_though_the_frame_ran_twice() {
+            let mut link = parked_reset(100.0);
+            link.activate("R", Some(&player_form().identity));
+
+            let first = link.tick_with_budget(3.0, &mut InstructionBudget::new(100_000));
+            assert_eq!(link.queued(), 0, "the activation was not served");
+            let second = link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000));
+
+            assert!(
+                !link.resets.is_empty(),
+                "the reset was given up on before its patience of game time ended"
+            );
+            assert!(
+                !first.contains(&message("reset")) && !second.contains(&message("reset")),
+                "{first:?} {second:?}"
+            );
         }
     }
 }
