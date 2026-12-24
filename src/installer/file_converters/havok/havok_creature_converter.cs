@@ -4,7 +4,7 @@ namespace AssetConverter.Havok
 {
     public sealed record HavokCreatureReport(
         string Name, int SkeletonBones, int ClipsOk, int ClipsFailed, int NonAnimationFiles, int Packs, long BytesWritten,
-        IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, int TracksDropped,
+        IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, int TracksDropped, int ReferenceFramesRejected,
         HavokBehaviorReport Behaviors);
 
     /// <summary>
@@ -65,6 +65,7 @@ namespace AssetConverter.Havok
                 Errors: packResults.SelectMany(r => r.Errors).Concat(behaviors.Errors).ToList(),
                 Warnings: packResults.SelectMany(r => r.Warnings).Concat(behaviors.Warnings).ToList(),
                 TracksDropped: packResults.Sum(r => r.TracksDropped),
+                ReferenceFramesRejected: 0,
                 Behaviors: behaviors);
         }
 
