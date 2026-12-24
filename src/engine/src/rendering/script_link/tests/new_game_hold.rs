@@ -2148,29 +2148,48 @@ mod starved_frame {
     }
     const MOST_STEPS_AN_ATTACH_TAKES: usize = 16;
 
+    /// One frame of `steps` steps over `link`.
+    fn frame_over(
+        mut link: Linked,
+        steps: usize,
+        own_run_budget: Option<Duration>,
+    ) -> (Linked, Vec<EngineAction>) {
+        let actions = link.tick_with_own_run_budget(0.0, &mut StepLimit { steps }, own_run_budget);
+        (link, actions)
+    }
+
     /// One frame of `steps` steps over a link whose start-up attaches for `tags` wait.
     fn frame_over_waiting_start_up_attaches(
         tags: &[&str],
         steps: usize,
         own_run_budget: Option<Duration>,
     ) -> (Linked, Vec<EngineAction>) {
-        let mut link = waiting_persistent(tags, tags);
-        let actions = link.tick_with_own_run_budget(0.0, &mut StepLimit { steps }, own_run_budget);
-        (link, actions)
+        frame_over(waiting_persistent(tags, tags), steps, own_run_budget)
     }
 
-    /// The fewest steps a frame needs before `done` holds for the link it leaves.
-    fn fewest_steps_that(
-        tags: &[&str],
+    /// The fewest steps a frame needs before `done` holds for the link it leaves, over links
+    /// made by `build`.
+    fn fewest_steps_over(
+        build: impl Fn() -> Linked,
         own_run_budget: Option<Duration>,
         done: impl Fn(&Linked) -> bool,
     ) -> usize {
         (0..=MOST_STEPS_AN_ATTACH_TAKES)
             .find(|&steps| {
-                let (link, _) = frame_over_waiting_start_up_attaches(tags, steps, own_run_budget);
+                let (link, _) = frame_over(build(), steps, own_run_budget);
                 done(&link)
             })
             .expect("no frame of a few steps reached that state")
+    }
+
+    /// The fewest steps a frame needs before `done` holds for the link it leaves, over links
+    /// whose start-up attaches for `tags` wait.
+    fn fewest_steps_that(
+        tags: &[&str],
+        own_run_budget: Option<Duration>,
+        done: impl Fn(&Linked) -> bool,
+    ) -> usize {
+        fewest_steps_over(|| waiting_persistent(tags, tags), own_run_budget, done)
     }
 
     #[test]
@@ -2226,6 +2245,52 @@ mod starved_frame {
             2,
             "the two ready stacks did not stay alive and unrun"
         );
+    }
+    /// `S`'s `OnInit` waits a second, then reports `S woke`.
+    fn sleeping_reference() -> ObjectBuilder {
+        script("TaggedS")
+            .parent("ObjectReference")
+            .function(notify(wait(func("OnInit"), 1.0), "S woke"))
+    }
+
+    fn waiting_sleeper_and_tagged() -> Linked {
+        let scripts = base_types().add(sleeping_reference()).add(tagged("P"));
+        let (_, references) = tagged_scripts(&["S", "P"]);
+        let mut link = persistent_link(scripts, references);
+        queue_the_persistent_attaches(&mut link);
+        link
+    }
+
+    /// `S`'s `OnInit` ran up to its wait and `P`'s start-up attach still waits.
+    fn link_with_a_sleeper_started_and_a_start_up_attach_waiting() -> Linked {
+        let steps = fewest_steps_over(waiting_sleeper_and_tagged, None, |link| {
+            stacks_alive(link) == 1
+        });
+        let (mut link, _) = frame_over(waiting_sleeper_and_tagged(), steps, None);
+        let before = instructions_executed(&link);
+
+        link.tick_with_budget(0.0, &mut StepLimit { steps: 1 });
+
+        assert!(
+            instructions_executed(&link) > before,
+            "the sleeper's OnInit did not run"
+        );
+        assert_eq!(stacks_alive(&link), 1, "the sleeper's stack is not alive");
+        assert!(link.queued() > 0, "the second attach was served too");
+        link
+    }
+
+    #[test]
+    fn a_sleeper_wakes_by_the_frames_time_once_though_the_start_up_lane_ran_the_machine_again() {
+        let mut link = link_with_a_sleeper_started_and_a_start_up_attach_waiting();
+
+        let frame = link.tick_with_budget(0.6, &mut InstructionBudget::new(100_000));
+
+        assert_eq!(link.queued(), 0, "the start-up attach was not served");
+        assert_eq!(heard_by(&frame, "P"), ["OnInit"]);
+        assert_eq!(heard_by(&frame, "S"), Vec::<&str>::new());
+        let later = link.tick_with_budget(0.5, &mut InstructionBudget::new(100_000));
+        assert_eq!(heard_by(&later, "S"), ["woke"]);
     }
     #[test]
     fn a_frame_that_is_not_spent_at_the_first_step_ends_no_more_scripts_than_its_budget_allows() {

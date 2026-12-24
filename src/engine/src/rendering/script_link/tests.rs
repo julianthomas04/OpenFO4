@@ -5409,6 +5409,35 @@ mod quest_events {
                 "{first:?} {second:?}"
             );
         }
+
+        #[test]
+        fn a_sleeper_wakes_by_the_time_of_a_frame_once_though_the_frame_ran_the_machine_twice() {
+            let sleeper = script("Sleeper").parent("Quest").function(notify(
+                func("OnQuestInit").global_call(
+                    "Utility",
+                    "Wait",
+                    "::nonevar",
+                    vec![crate::papyrus::test_pex::float(1.0)],
+                ),
+                "woke",
+            ));
+            let mut link = custom(vec![sleeper], quest_scripts_on("Sleeper"), quest(QUEST));
+            start_quest(&mut link);
+            assert_eq!(run(&mut link), []);
+            assert_eq!(
+                link.vm.as_ref().unwrap().stats().stacks_alive,
+                1,
+                "the sleeper did not start"
+            );
+            link.activate("R", Some(&player_form().identity));
+
+            let frame = link.tick_with_budget(0.6, &mut InstructionBudget::new(100_000));
+
+            assert_eq!(link.queued(), 0, "the activation was not served");
+            assert_eq!(frame, []);
+            let later = link.tick_with_budget(0.5, &mut InstructionBudget::new(100_000));
+            assert_eq!(later, [message("woke")]);
+        }
     }
 }
 
