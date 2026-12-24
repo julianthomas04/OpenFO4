@@ -8,10 +8,10 @@ Quick start: `pwsh ci.ps1` runs everything CI runs, in the same order, and never
 
 | Tool | Version | Source of truth |
 |---|---|---|
-| Rust | stable, with `rustfmt` and `clippy` | `src/engine/rust-toolchain.toml` |
+| Rust | 1.101.0, with `rustfmt` and `clippy` | `src/engine/rust-toolchain.toml` |
 | .NET SDK | 8.0.400 or newer feature band | `global.json` |
 | ReportGenerator | 5.6.3 (dotnet local tool) | `.config/dotnet-tools.json`, restored by `dotnet tool restore` |
-| cargo-llvm-cov | latest (needs `rustup component add llvm-tools-preview`) | `cargo install cargo-llvm-cov --locked` |
+| cargo-llvm-cov | latest (needs `rustup component add llvm-tools-preview`, run from `src/engine`) | `cargo install cargo-llvm-cov --locked` |
 | cargo-deny, cargo-machete | latest | `cargo install cargo-deny cargo-machete --locked` |
 | naga-cli | the `naga` version in `src/engine/Cargo.lock`, printed by `pwsh tools/naga_version.ps1` | `cargo install naga-cli --version <that version> --locked` |
 
