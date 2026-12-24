@@ -319,7 +319,7 @@ namespace InstallerTests.Havok
         {
             var animation = ReadInterleaved(new HkReferenceFrameSpec(2f, ThreeRows[..1]) { DeclaredRowCount = 2 });
 
-            Assert.Contains("past the end of their object", animation.ReferenceFrameProblem, StringComparison.Ordinal);
+            Assert.Contains("reference frame rows lie outside their object", animation.ReferenceFrameProblem, StringComparison.Ordinal);
         }
 
         [Fact]
