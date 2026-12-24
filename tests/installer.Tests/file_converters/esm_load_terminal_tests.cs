@@ -57,6 +57,25 @@ namespace InstallerTests
         IReadOnlyList<T> Rows<T>(string table, string terminalKey, string columns) =>
             _database.Query<T>($"SELECT {columns} FROM {table} WHERE terminal = @key ORDER BY ord", new { key = terminalKey });
 
+        async Task<TerminalRow> LoadedTerminalRow(Action<Terminal> configure)
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddTerminal("Blank", configure);
+            await _database.LoadAsync(plugin);
+
+            return _database.Query<TerminalRow>(
+                "SELECT name, header_text, welcome_text, model_path, marker_model FROM terminals WHERE form_key = @key", new { key = plugin["Blank"] }).Single();
+        }
+
+        async Task<MenuItemRow> LoadedMenuItemRow(TerminalMenuItem item)
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddTerminal("Blank", terminal => terminal.MenuItems = [item]);
+            await _database.LoadAsync(plugin);
+
+            return Rows<MenuItemRow>("terminal_menu_items", plugin["Blank"], "ord, item_id, item_type, item_text, response_text, display_text, image, submenu").Single();
+        }
+
         [Fact]
         public async Task Terminal_StoresItsTextsAndModelPaths()
         {
@@ -93,6 +112,54 @@ namespace InstallerTests
 
             Assert.Equal(new TerminalRow(null, null, null, null, null), row);
             Assert.Equal(0, childRows);
+        }
+
+        [Fact]
+        public async Task TerminalName_OfOnlyWhitespace_IsStoredAsRead()
+        {
+            var row = await LoadedTerminalRow(terminal => terminal.Name = Text("   "));
+
+            Assert.Equal("   ", row.Name);
+        }
+
+        [Fact]
+        public async Task TerminalHeaderText_OfOnlyWhitespace_IsStoredAsRead()
+        {
+            var row = await LoadedTerminalRow(terminal => terminal.HeaderText = Text("   "));
+
+            Assert.Equal("   ", row.HeaderText);
+        }
+
+        [Fact]
+        public async Task TerminalWelcomeText_OfOnlyWhitespace_IsStoredAsRead()
+        {
+            var row = await LoadedTerminalRow(terminal => terminal.WelcomeText = Text("   "));
+
+            Assert.Equal("   ", row.WelcomeText);
+        }
+
+        [Fact]
+        public async Task MenuItemText_OfOnlyWhitespace_IsStoredAsRead()
+        {
+            var row = await LoadedMenuItemRow(Item(1, 8, "   "));
+
+            Assert.Equal("   ", row.ItemText);
+        }
+
+        [Fact]
+        public async Task MenuItemResponseText_OfOnlyWhitespace_IsStoredAsRead()
+        {
+            var row = await LoadedMenuItemRow(Item(1, 8, "Fixture item", item => item.ResponseText = Text("   ")));
+
+            Assert.Equal("   ", row.ResponseText);
+        }
+
+        [Fact]
+        public async Task MenuItemDisplayText_OfOnlyWhitespace_IsStoredAsRead()
+        {
+            var row = await LoadedMenuItemRow(Item(1, 8, "Fixture item", item => item.DisplayText = Text("   ")));
+
+            Assert.Equal("   ", row.DisplayText);
         }
 
         [Fact]
@@ -159,7 +226,7 @@ namespace InstallerTests
                     }),
                     Item(2, 4, "Open submenu", item => item.Submenu.FormKey = submenu.FormKey),
                     Item(3, 16, "Show picture", item => item.ImageFile = @"Interface\Fixture\Picture.dds"),
-                    Item(4, 5, "Back"),
+                    Item(4, 5, "Doxo"),
                 ];
             });
             await _database.LoadAsync(plugin);
@@ -171,7 +238,7 @@ namespace InstallerTests
                     new MenuItemRow(0, 7, 8, "Read log", "Reading...", "The log text.", null, null),
                     new MenuItemRow(1, 2, 4, "Open submenu", null, null, null, plugin["Submenu"]),
                     new MenuItemRow(2, 3, 16, "Show picture", null, null, @"Interface\Fixture\Picture.dds", null),
-                    new MenuItemRow(3, 4, 5, "Back", null, null, null, null),
+                    new MenuItemRow(3, 4, 5, "Doxo", null, null, null, null),
                 ],
                 rows);
         }
@@ -235,11 +302,11 @@ namespace InstallerTests
             var quest = FormKey.Factory($"0ABC10:{TinyPlugin.PluginFileName}");
             plugin.AddTerminal("Root", terminal =>
             {
-                var first = Item(1, 8, "First");
+                var first = Item(1, 8, "Rukal");
                 first.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.GreaterThanOrEqualTo, 6.5f, Condition.Flag.OR));
                 first.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.LessThan, 18f));
                 first.Conditions.Add(StageDone(quest, 10, 1f));
-                var third = Item(3, 8, "Third");
+                var third = Item(3, 8, "Xufap");
                 third.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.NotEqualTo, 2f));
                 terminal.MenuItems = [first, Item(2, 8, "Second"), third];
             });
@@ -307,7 +374,7 @@ namespace InstallerTests
                 var plugin = new TinyPlugin();
                 plugin.AddTerminal("Root", terminal =>
                 {
-                    var item = Item(1, 8, "Item");
+                    var item = Item(1, 8, "Xaga");
                     for (int index = 0; index < conditionCount; index++)
                         item.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.EqualTo, conditionCount * 10 + index));
                     var body = new TerminalBodyText { Text = Text("Body.") };
@@ -336,7 +403,7 @@ namespace InstallerTests
                 var rejected = Item(2, 8, "Rejected");
                 rejected.Conditions.Add(Literal(Condition.Function.GetCurrentTime, CompareOperator.EqualTo, 1f));
                 rejected.Conditions.Add(new ConditionGlobal { Data = new FunctionConditionData { Function = Condition.Function.GetCurrentTime } });
-                terminal.MenuItems = [Item(1, 8, "Fine"), rejected];
+                terminal.MenuItems = [Item(1, 8, "Xeti"), rejected];
             });
 
             var failure = await Assert.ThrowsAsync<UnsupportedEsmDataException>(() => _database.LoadAsync(plugin));
@@ -376,7 +443,7 @@ namespace InstallerTests
                 });
                 return plugin;
             }
-            await _database.LoadAsync(PluginWith("First", 1));
+            await _database.LoadAsync(PluginWith("Rukal", 1));
             var changed = PluginWith("Second", 3);
 
             await _database.LoadAsync(changed);

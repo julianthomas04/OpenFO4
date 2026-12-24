@@ -158,7 +158,7 @@ namespace InstallerTests
         }
 
         [Fact]
-        public async Task Load_LocalizedTerminalWhoseTextsHaveStringIdZero_StoresNullAndWarnsOfNothing()
+        public async Task Load_LocalizedTerminalWhoseTextsHaveStringIdZero_StoresNullAndPrintsNoWarning()
         {
             string directory = Path.Combine(_directory.Path, "zero-ids");
             Directory.CreateDirectory(directory);
