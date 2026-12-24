@@ -1,6 +1,4 @@
 using AssetConverter.Havok;
-using SharpBSABA2;
-using SharpBSABA2.BA2Util;
 using Xunit;
 
 namespace InstallerTests.Havok
@@ -18,37 +16,15 @@ namespace InstallerTests.Havok
         private const string ExitClipFile = @"\ExitToStand.hkx";
         private const string ReferenceFrameClass = "hkaDefaultAnimatedReferenceFrame";
         private const int ExtractedMotionField = 0x20;
-        private const float DurationTolerance = 1e-5f;
 
         private static readonly string[] AnimationClasses =
             ["hkaSplineCompressedAnimation", "hkaInterleavedUncompressedAnimation", "hkaLosslessCompressedAnimation"];
 
         private static readonly Lazy<Dictionary<string, byte[]>> FurnitureClips = new(ReadFurnitureClips);
 
-        private static Dictionary<string, byte[]> ReadFurnitureClips()
-        {
-            string? game = Environment.GetEnvironmentVariable("OPENFO4_FO4_PATH");
-            Assert.SkipWhen(string.IsNullOrEmpty(game), "OPENFO4_FO4_PATH names no Fallout 4 install.");
-            var ba2 = new BA2(Path.Combine(game!, "Data", Archive));
-            try
-            {
-                var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-                foreach (ArchiveEntry entry in ba2.Files)
-                {
-                    string path = entry.FullPath.Replace('/', '\\');
-                    if (!path.StartsWith(FurnitureFolder, StringComparison.OrdinalIgnoreCase)
-                        || !path.EndsWith(".hkx", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    using var data = entry.GetDataStream();
-                    files.Add(path, data.ToArray());
-                }
-                return files;
-            }
-            finally
-            {
-                ba2.Close();
-            }
-        }
+        private static Dictionary<string, byte[]> ReadFurnitureClips() =>
+            RealInstallArchives.ReadHkxFiles(Archive, path => path.Replace('/', '\\').StartsWith(FurnitureFolder, StringComparison.OrdinalIgnoreCase))
+                .ToDictionary(file => file.Path.Replace('/', '\\'), file => file.Data, StringComparer.OrdinalIgnoreCase);
 
         private static byte[] PodExitClip() => FurnitureClips.Value
             .Single(clip => clip.Key.Contains(PodExitFolder, StringComparison.OrdinalIgnoreCase)
@@ -58,7 +34,7 @@ namespace InstallerTests.Havok
         public void PodExitClip_ExtractedMotionPointer_IsTheReferenceFrameObject()
         {
             var pack = HavokPackfile.Load(PodExitClip());
-            var animation = Assert.Single(pack.Objects.Where(obj => AnimationClasses.Contains(obj.ClassName)));
+            var animation = Assert.Single(pack.Objects, obj => AnimationClasses.Contains(obj.ClassName));
 
             Assert.Equal(ReferenceFrameClass, pack.TryGetObjectAt(pack.ReadPointer(animation.Offset + ExtractedMotionField))?.ClassName);
         }
@@ -71,7 +47,7 @@ namespace InstallerTests.Havok
 
             Assert.Equal(
                 (true, true),
-                (frame.Rows.Count == animation.FrameCount, MathF.Abs(frame.Duration - animation.Duration) <= DurationTolerance * animation.Duration));
+                (frame.Rows.Count == animation.FrameCount, HavokAnimationFileReader.DurationsAgree(frame.Duration, animation.Duration)));
         }
 
         [Fact(Explicit = true)]

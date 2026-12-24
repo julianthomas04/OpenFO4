@@ -341,7 +341,7 @@ namespace AssetConverter.Havok
         private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
         /// <summary>The reference frame stores the animation's duration as a float of its own, so equal means equal to within float precision.</summary>
-        private static bool DurationsAgree(float referenceFrameDuration, float animationDuration) =>
+        internal static bool DurationsAgree(float referenceFrameDuration, float animationDuration) =>
             MathF.Abs(referenceFrameDuration - animationDuration) <= ReferenceFrameDurationTolerance * MathF.Abs(animationDuration);
 
         private static float[] ReadFloats(HavokPackfile pack, int arrayField, string what)
