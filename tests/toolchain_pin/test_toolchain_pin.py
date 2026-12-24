@@ -1,5 +1,7 @@
 """Behaviour of the toolchain pin check: which workflow toolchain installs it accepts and which it rejects."""
 
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -24,11 +26,23 @@ class TempRepo(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    def steps(self, relative, *steps):
+        self.write(relative, "jobs:\n  build:\n    steps:\n" + "".join(f"      {step}\n" for step in steps))
+
     def workflow(self, name, *steps):
-        self.write(f".github/workflows/{name}", "jobs:\n  build:\n    steps:\n" + "".join(f"      {step}\n" for step in steps))
+        self.steps(f".github/workflows/{name}", *steps)
+
+    def action(self, directory, name, *steps):
+        self.steps(f".github/actions/{directory}/{name}", *steps)
 
     def problems(self):
         return toolchain_pin.pin_problems(self.root)
+
+    def run_main(self):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = toolchain_pin.main(["--root", str(self.root)])
+        return code, stdout.getvalue(), stderr.getvalue()
 
 
 class PinCheckTests(TempRepo):
@@ -78,6 +92,93 @@ class PinCheckTests(TempRepo):
     def test_a_cargo_toolchain_override_must_match(self):
         self.workflow("ci.yml", "- run: cargo +nightly fmt")
         self.assertIn("unrecognised toolchain 'nightly'", self.problems()[0])
+
+    def test_a_quoted_action_ref_is_checked(self):
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                self.workflow("ci.yml", f"- uses: {quote}dtolnay/rust-toolchain@stable{quote}")
+                self.assertIn("unrecognised toolchain 'stable'", self.problems()[0])
+
+    def test_a_quoted_action_ref_with_the_pinned_version_passes(self):
+        self.workflow("ci.yml", f"- uses: 'dtolnay/rust-toolchain@{PINNED}'")
+        self.assertEqual([], self.problems())
+
+    def test_rustup_run_must_match(self):
+        self.workflow("ci.yml", "- run: rustup run stable cargo test", "- run: rustup run 1.99.1 cargo test")
+        problems = self.problems()
+        self.assertEqual(2, len(problems))
+        self.assertIn("ci.yml:4: unrecognised toolchain 'stable'", problems[0])
+        self.assertIn("ci.yml:5: pins Rust 1.99.1", problems[1])
+
+    def test_rustup_toolchain_add_must_match(self):
+        self.workflow("ci.yml", "- run: rustup toolchain add nightly")
+        self.assertIn("unrecognised toolchain 'nightly'", self.problems()[0])
+
+    def test_rustc_and_cargo_toolchain_overrides_must_match(self):
+        self.workflow("ci.yml", "- run: rustc +1.99.1 -V", "- run: cargo +1.98.0 fmt", f"- run: cargo +{PINNED} test")
+        self.assertEqual(["ci.yml:4: pins Rust 1.99.1", "ci.yml:5: pins Rust 1.98.0"],
+                         [problem.replace(".github/workflows/", "").split(" but")[0] for problem in self.problems()])
+
+    def test_an_unjudgeable_override_is_an_error_not_a_pass(self):
+        self.workflow("ci.yml", "- run: rustc +$env:TOOLCHAIN -V")
+        self.assertIn("unrecognised toolchain '$env:TOOLCHAIN'", self.problems()[0])
+
+    def test_composite_actions_are_scanned(self):
+        self.workflow("ci.yml", f"- uses: dtolnay/rust-toolchain@{PINNED}")
+        self.action("setup", "action.yml", "- uses: dtolnay/rust-toolchain@1.99.1")
+        self.action("other", "action.yaml", "- run: rustup default stable")
+        self.assertEqual([".github/actions/other/action.yaml:4: unrecognised toolchain 'stable', expected the exact version 1.101.0",
+                          ".github/actions/setup/action.yml:4: pins Rust 1.99.1 but src/engine/rust-toolchain.toml pins 1.101.0"],
+                         self.problems())
+
+    def test_the_canary_exemption_does_not_cover_composite_actions(self):
+        self.workflow("ci.yml", f"- uses: dtolnay/rust-toolchain@{PINNED}")
+        self.action("rust-canary", "action.yml", "- uses: dtolnay/rust-toolchain@stable")
+        self.assertEqual(1, len(self.problems()))
+
+    def test_files_in_composite_action_directories_other_than_the_action_are_ignored(self):
+        self.workflow("ci.yml", f"- uses: dtolnay/rust-toolchain@{PINNED}")
+        self.action("setup", "helper.yml", "- uses: dtolnay/rust-toolchain@stable")
+        self.assertEqual([], self.problems())
+
+    def test_a_yaml_workflow_is_scanned(self):
+        self.workflow("ci.yaml", "- uses: dtolnay/rust-toolchain@1.99.1")
+        self.assertEqual(1, len(self.problems()))
+
+    def test_a_workflow_that_is_not_utf8_is_a_named_error(self):
+        (self.root / ".github/workflows").mkdir(parents=True)
+        (self.root / ".github/workflows/ci.yml").write_bytes(b"name: \xff\n")
+        with self.assertRaisesRegex(toolchain_pin.PinError, r"ci\.yml is not valid UTF-8"):
+            self.problems()
+
+    def test_a_toolchain_file_that_is_not_utf8_is_a_named_error(self):
+        (self.root / "src/engine/rust-toolchain.toml").write_bytes(b"\xff")
+        with self.assertRaisesRegex(toolchain_pin.PinError, r"rust-toolchain\.toml is not valid UTF-8"):
+            self.problems()
+
+    def test_main_exits_0_when_everything_agrees(self):
+        self.workflow("ci.yml", f"- uses: dtolnay/rust-toolchain@{PINNED}")
+        self.assertEqual((0, "", ""), self.run_main())
+
+    def test_main_exits_1_and_prints_every_disagreement(self):
+        self.workflow("ci.yml", "- uses: dtolnay/rust-toolchain@1.99.1")
+        code, stdout, stderr = self.run_main()
+        self.assertEqual((1, ""), (code, stderr))
+        self.assertIn("ci.yml:4: pins Rust 1.99.1", stdout)
+
+    def test_main_exits_2_when_the_pin_cannot_be_read(self):
+        (self.root / "src/engine/rust-toolchain.toml").unlink()
+        code, stdout, stderr = self.run_main()
+        self.assertEqual((2, ""), (code, stdout))
+        self.assertIn("cannot read", stderr)
+
+    def test_main_exits_2_without_a_traceback_for_a_workflow_that_is_not_utf8(self):
+        (self.root / ".github/workflows").mkdir(parents=True)
+        (self.root / ".github/workflows/ci.yml").write_bytes(b"\xff")
+        code, stdout, stderr = self.run_main()
+        self.assertEqual((2, ""), (code, stdout))
+        self.assertRegex(stderr, r"ci\.yml is not valid UTF-8")
+        self.assertNotIn("Traceback", stderr)
 
     def test_forms_that_cannot_be_pinned_are_errors(self):
         self.workflow("a.yml", "- uses: actions-rs/toolchain@v1")
