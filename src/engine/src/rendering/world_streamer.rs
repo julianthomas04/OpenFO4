@@ -254,13 +254,12 @@ fn is_fx_model(model_path: &str, fx_filename_rule: bool) -> bool {
     let below = below_meshes(&lowered);
     if let Some(rest) = below.strip_prefix("effects\\") {
         !rest.starts_with("decalsplaced\\")
-    } else if fx_filename_rule {
-        below
-            .rsplit('\\')
-            .next()
-            .is_some_and(|file| file.starts_with("fx"))
     } else {
-        false
+        fx_filename_rule
+            && below
+                .rsplit('\\')
+                .next()
+                .is_some_and(|file| file.starts_with("fx"))
     }
 }
 
