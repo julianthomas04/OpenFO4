@@ -131,7 +131,7 @@ The Rust version is pinned in `src/engine/rust-toolchain.toml` and every Rust jo
 To move the pin:
 
 1. Change `channel` in `src/engine/rust-toolchain.toml`.
-2. Change the `dtolnay/rust-toolchain@<version>` ref of every job in `.github/workflows/` to the same version. `pwsh ci.ps1` runs `tests/toolchain_pin`, which fails until the file and the workflows agree.
+2. Change every `dtolnay/rust-toolchain@<version>` ref in `.github/workflows/` and `.github/actions/` to the same version. `pwsh ci.ps1` runs `tests/toolchain_pin`, which fails until the file and the workflows agree.
 3. Run `pwsh ci.ps1` and fix the lints and failures the new version brings.
 4. Update the version in the prerequisites above and in `CONTRIBUTING.md`.
 

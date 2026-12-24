@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "tools" / "toolchain_pin"))
@@ -116,8 +117,84 @@ class PinCheckTests(TempRepo):
 
     def test_rustc_and_cargo_toolchain_overrides_must_match(self):
         self.workflow("ci.yml", "- run: rustc +1.99.1 -V", "- run: cargo +1.98.0 fmt", f"- run: cargo +{PINNED} test")
-        self.assertEqual(["ci.yml:4: pins Rust 1.99.1", "ci.yml:5: pins Rust 1.98.0"],
-                         [problem.replace(".github/workflows/", "").split(" but")[0] for problem in self.problems()])
+        problems = self.problems()
+        self.assertEqual(2, len(problems))
+        self.assertIn("ci.yml:4: pins Rust 1.99.1", problems[0])
+        self.assertIn("ci.yml:5: pins Rust 1.98.0", problems[1])
+
+    def test_a_rustup_toolchain_override_must_match(self):
+        self.workflow("ci.yml", "- run: rustup +nightly component add rustfmt")
+        self.assertIn("ci.yml:4: unrecognised toolchain 'nightly'", self.problems()[0])
+
+    def test_the_rustup_toolchain_variable_is_judged_in_every_assignment_form(self):
+        assignments = {
+            "RUSTUP_TOOLCHAIN=stable cargo test": "unrecognised toolchain 'stable'",
+            "$env:RUSTUP_TOOLCHAIN = 'stable'": "unrecognised toolchain 'stable'",
+            '$env:RUSTUP_TOOLCHAIN="1.99.1"; cargo test': "pins Rust 1.99.1",
+            f"RUSTUP_TOOLCHAIN='{PINNED}' cargo test": None,
+        }
+        for assignment, expected in assignments.items():
+            with self.subTest(assignment=assignment):
+                self.workflow("ci.yml", f"- run: {assignment}")
+                problems = self.problems()
+                if expected is None:
+                    self.assertEqual([], problems)
+                else:
+                    self.assertEqual(1, len(problems))
+                    self.assertIn(expected, problems[0])
+
+    def test_rustup_options_before_the_toolchain_are_skipped(self):
+        commands = {
+            "rustup toolchain install --profile minimal stable": "unrecognised toolchain 'stable'",
+            "rustup toolchain install -c clippy -t wasm32-unknown-unknown 1.99.1": "pins Rust 1.99.1",
+            "rustup toolchain install --no-self-update --profile=minimal 1.98.0": "pins Rust 1.98.0",
+            f"rustup toolchain install --profile minimal {PINNED}": None,
+        }
+        for command, expected in commands.items():
+            with self.subTest(command=command):
+                self.workflow("ci.yml", f"- run: {command}")
+                problems = self.problems()
+                if expected is None:
+                    self.assertEqual([], problems)
+                else:
+                    self.assertEqual(1, len(problems))
+                    self.assertIn(expected, problems[0])
+
+    def test_nested_composite_actions_are_scanned(self):
+        self.workflow("ci.yml", f"- uses: dtolnay/rust-toolchain@{PINNED}")
+        self.action("a/b", "action.yml", "- uses: dtolnay/rust-toolchain@1.99.1")
+        problems = self.problems()
+        self.assertEqual(1, len(problems))
+        self.assertIn(".github/actions/a/b/action.yml:4: pins Rust 1.99.1", problems[0])
+
+    def test_a_toolchain_entry_that_is_not_a_table_is_exit_2_without_a_traceback(self):
+        self.write("src/engine/rust-toolchain.toml", "toolchain = 1\n")
+        code, stdout, stderr = self.run_main()
+        self.assertEqual((2, ""), (code, stdout))
+        self.assertIn("[toolchain]", stderr)
+        self.assertNotIn("Traceback", stderr)
+
+    def test_a_channel_that_is_not_a_string_is_a_named_error(self):
+        self.write("src/engine/rust-toolchain.toml", "[toolchain]\nchannel = 1\n")
+        with self.assertRaisesRegex(toolchain_pin.PinError, "exact version"):
+            self.problems()
+
+    def test_a_toolchain_file_that_is_not_toml_is_a_named_error(self):
+        self.write("src/engine/rust-toolchain.toml", "[toolchain\n")
+        with self.assertRaisesRegex(toolchain_pin.PinError, "not valid TOML"):
+            self.problems()
+
+    def test_a_workflows_directory_that_cannot_be_listed_is_a_named_error(self):
+        self.workflow("ci.yml", f"- uses: dtolnay/rust-toolchain@{PINNED}")
+        with mock.patch.object(Path, "iterdir", side_effect=PermissionError("denied")):
+            with self.assertRaisesRegex(toolchain_pin.PinError, "cannot list .*workflows"):
+                self.problems()
+
+    def test_an_actions_directory_that_cannot_be_searched_is_a_named_error(self):
+        self.workflow("ci.yml", f"- uses: dtolnay/rust-toolchain@{PINNED}")
+        with mock.patch.object(Path, "rglob", side_effect=PermissionError("denied")):
+            with self.assertRaisesRegex(toolchain_pin.PinError, "cannot list .*actions"):
+                self.problems()
 
     def test_an_unjudgeable_override_is_an_error_not_a_pass(self):
         self.workflow("ci.yml", "- run: rustc +$env:TOOLCHAIN -V")
