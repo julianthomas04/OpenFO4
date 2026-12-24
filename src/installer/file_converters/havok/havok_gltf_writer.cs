@@ -14,6 +14,9 @@ namespace AssetConverter.Havok
         private const float VectorRestTolerance = 1e-5f;
         private const float RotationRestTolerance = 1e-8f;
         private const string LoopCycle = "loop";
+        private const string ReferenceFrameStateExported = "exported";
+        private const string ReferenceFrameStateNone = "none";
+        private const string ReferenceFrameStateRejected = "rejected";
 
         public static void WriteClipPackGlb(HavokSkeleton skeleton, IReadOnlyList<HavokClip> clips, string path)
         {
@@ -93,6 +96,17 @@ namespace AssetConverter.Havok
                 if (track.Frames.Length != clip.FrameCount)
                     throw new HavokFormatException($"Clip '{clip.Name}' track for bone {track.BoneIndex} has {track.Frames.Length} frames, expected {clip.FrameCount}");
             }
+            RequireWritableReferenceFrame(clip);
+        }
+
+        private static void RequireWritableReferenceFrame(HavokClip clip)
+        {
+            if (clip.ReferenceFrame is not { } frame)
+                return;
+            if (clip.ReferenceFrameProblem is not null)
+                throw new HavokFormatException($"Clip '{clip.Name}' carries a reference frame and also a rejection of it");
+            if (!frame.IsFinite || frame.Duration < 0f)
+                throw new HavokFormatException($"Clip '{clip.Name}' has a reference frame with a non-finite value or a negative duration");
         }
 
         private static void AddClip(ModelRoot model, HavokSkeleton skeleton, Node[] nodes, HavokClip clip)
@@ -158,7 +172,36 @@ namespace AssetConverter.Havok
             {
                 ["cycle"] = LoopCycle,
                 ["annotations"] = annotations,
+                ["reference_frame"] = BuildReferenceFrameExtras(clip),
             };
+        }
+
+        private static JsonObject BuildReferenceFrameExtras(HavokClip clip)
+        {
+            if (clip.ReferenceFrame is not { } frame)
+                return new JsonObject { ["state"] = clip.ReferenceFrameProblem is null ? ReferenceFrameStateNone : ReferenceFrameStateRejected };
+
+            return new JsonObject
+            {
+                ["state"] = ReferenceFrameStateExported,
+                ["step"] = frame.Rows.Count > 1 ? frame.Duration / (frame.Rows.Count - 1) : 0f,
+                ["samples"] = BuildReferenceFrameSamples(frame),
+            };
+        }
+
+        /// <summary>Flat x, y, z, yaw per row: the position in glTF space like every other converted position, the yaw in radians as read.</summary>
+        private static JsonArray BuildReferenceFrameSamples(HavokReferenceFrame frame)
+        {
+            var samples = new JsonArray();
+            foreach (var row in frame.Rows)
+            {
+                var position = GameCoordinates.ToGltfPosition(new Vector3(row.X, row.Y, row.Z));
+                samples.Add(JsonValue.Create(position.X));
+                samples.Add(JsonValue.Create(position.Y));
+                samples.Add(JsonValue.Create(position.Z));
+                samples.Add(JsonValue.Create(row.W));
+            }
+            return samples;
         }
     }
 }
