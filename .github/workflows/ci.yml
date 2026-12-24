@@ -228,6 +228,7 @@ jobs:
           exit $formatExit
       - name: Build (warnings are errors)
         run: dotnet build OpenFO4.sln -c Release --no-restore -warnaserror
+      - uses: dtolnay/rust-toolchain@1.101.0
       - name: Locate naga-cli (same version as the engine's naga)
         run: |
           $version = ./tools/naga_version.ps1
