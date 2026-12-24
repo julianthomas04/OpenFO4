@@ -26,6 +26,7 @@ namespace AssetConverter.Havok
         private const string SplineAnimationClass = "hkaSplineCompressedAnimation";
         private const string InterleavedAnimationClass = "hkaInterleavedUncompressedAnimation";
         private const string LosslessAnimationClass = "hkaLosslessCompressedAnimation";
+        private const string ReferenceFrameClass = "hkaDefaultAnimatedReferenceFrame";
 
         private const int NamedVariantSize = 0x18;
         private const int QsTransformSize = 48;
@@ -35,6 +36,13 @@ namespace AssetConverter.Havok
         private const int QuaternionSize = 16;
         private const int LosslessVectorDescriptorShorts = 4;
         private const int PointerSize = 8;
+        private const int ExtractedMotionField = 0x20;
+        private const int ReferenceFrameUpField = 0x20;
+        private const int ReferenceFrameForwardField = 0x30;
+        private const int ReferenceFrameDurationField = 0x40;
+        private const int ReferenceFrameRowsField = 0x48;
+        private const int ReferenceFrameRowSize = 16;
+        private const float ReferenceFrameDurationTolerance = 1e-5f;
         private const int MaxFrames = 1 << 20;
         private const int MaxTracks = 1 << 14;
 
@@ -182,14 +190,18 @@ namespace AssetConverter.Havok
                 throw new HavokFormatException($"Block offset count {blockOffsets.Count} differs from block count {blockCount}");
             var data = pack.ReadArray(o + 0x98, 1, "spline data");
 
+            float duration = b.F32(o + 0x14);
+            var referenceFrame = ReadReferenceFrame(pack, obj, duration);
             return new HavokSplineAnimation
             {
                 ClassName = obj.ClassName,
-                Duration = b.F32(o + 0x14),
+                Duration = duration,
                 TransformTrackCount = trackCount,
                 FrameCount = frameCount,
                 FrameDuration = b.F32(o + 0x50),
                 AnnotationTracks = ReadAnnotationTracks(pack, o + 0x28),
+                ReferenceFrame = referenceFrame.Frame,
+                ReferenceFrameProblem = referenceFrame.Problem,
                 BlockCount = blockCount,
                 MaxFramesPerBlock = maxFramesPerBlock,
                 MaskAndQuantizationSize = b.I32(o + 0x44),
@@ -209,6 +221,7 @@ namespace AssetConverter.Havok
 
             int frameCount = transforms.Count / trackCount;
             float duration = b.F32(o + 0x14);
+            var referenceFrame = ReadReferenceFrame(pack, obj, duration);
             return new HavokInterleavedAnimation
             {
                 ClassName = obj.ClassName,
@@ -217,6 +230,8 @@ namespace AssetConverter.Havok
                 FrameCount = frameCount,
                 FrameDuration = frameCount > 1 ? duration / (frameCount - 1) : 0f,
                 AnnotationTracks = ReadAnnotationTracks(pack, o + 0x28),
+                ReferenceFrame = referenceFrame.Frame,
+                ReferenceFrameProblem = referenceFrame.Problem,
                 Transforms = ReadTransforms(b, transforms),
             };
         }
@@ -231,6 +246,7 @@ namespace AssetConverter.Havok
                 throw new HavokUnsupportedClassException($"{obj.ClassName} with {floatTrackCount} float tracks", obj.ClassName);
             int frameCount = CheckedCount(b.I32(o + 0xD8), MaxFrames, "frame count");
             float duration = b.F32(o + 0x14);
+            var referenceFrame = ReadReferenceFrame(pack, obj, duration);
 
             return new HavokLosslessAnimation
             {
@@ -240,6 +256,8 @@ namespace AssetConverter.Havok
                 FrameCount = frameCount,
                 FrameDuration = frameCount > 1 ? duration / (frameCount - 1) : 0f,
                 AnnotationTracks = ReadAnnotationTracks(pack, o + 0x28),
+                ReferenceFrame = referenceFrame.Frame,
+                ReferenceFrameProblem = referenceFrame.Problem,
                 DynamicTranslations = ReadFloats(pack, o + 0x38, "dynamic translations"),
                 StaticTranslations = ReadFloats(pack, o + 0x48, "static translations"),
                 TranslationDescriptors = ReadUInt16s(pack, o + 0x58, trackCount, LosslessVectorDescriptorShorts, "translation descriptors"),
@@ -251,6 +269,78 @@ namespace AssetConverter.Havok
                 ScaleDescriptors = ReadUInt16s(pack, o + 0xB8, trackCount, LosslessVectorDescriptorShorts, "scale descriptors"),
             };
         }
+
+        private readonly record struct ReferenceFrameRead(HavokReferenceFrame? Frame, string? Problem)
+        {
+            public static ReferenceFrameRead Rejected(string problem) => new(null, problem);
+        }
+
+        /// <summary>
+        /// A null extracted motion pointer means the animation has no reference frame: neither a frame nor a problem. Any other
+        /// defect of the reference frame object is recorded as its problem and rejects the frame alone; the animation stays readable.
+        /// </summary>
+        private static ReferenceFrameRead ReadReferenceFrame(HavokPackfile pack, HavokObject animation, float animationDuration)
+        {
+            try
+            {
+                int? target = pack.ReadPointer(animation.Offset + ExtractedMotionField);
+                return target is null ? default : ReadReferenceFrameObject(pack, target.Value, animationDuration);
+            }
+            catch (HavokFormatException e)
+            {
+                return ReferenceFrameRead.Rejected(e.Message);
+            }
+        }
+
+        private static ReferenceFrameRead ReadReferenceFrameObject(HavokPackfile pack, int offset, float animationDuration)
+        {
+            var obj = pack.TryGetObjectAt(offset);
+            if (obj is null)
+                return ReferenceFrameRead.Rejected($"extracted motion points at offset {offset}, where no object starts");
+            if (obj.ClassName != ReferenceFrameClass)
+                return ReferenceFrameRead.Rejected($"extracted motion is a {obj.ClassName}, expected {ReferenceFrameClass}");
+
+            var b = pack.Bytes;
+            var rowArray = pack.ReadArray(obj.Offset + ReferenceFrameRowsField, ReferenceFrameRowSize, "reference frame rows");
+            if (rowArray.Count == 0)
+                return ReferenceFrameRead.Rejected("reference frame has no rows");
+
+            var frame = new HavokReferenceFrame(b.F32(obj.Offset + ReferenceFrameDurationField), ReadReferenceFrameRows(b, rowArray));
+            var up = ReadVector3(b, obj.Offset + ReferenceFrameUpField);
+            var forward = ReadVector3(b, obj.Offset + ReferenceFrameForwardField);
+
+            if (!frame.IsFinite || !IsFinite(up) || !IsFinite(forward))
+                return ReferenceFrameRead.Rejected("reference frame holds a non-finite value");
+            if (up != Vector3.UnitZ || forward != Vector3.UnitY)
+                return ReferenceFrameRead.Rejected("reference frame axes are not up (0, 0, 1) and forward (0, 1, 0)");
+            if (frame.Duration < 0f)
+                return ReferenceFrameRead.Rejected($"reference frame duration {frame.Duration} is negative");
+            if (!DurationsAgree(frame.Duration, animationDuration))
+                return ReferenceFrameRead.Rejected($"reference frame duration {frame.Duration} differs from the animation's duration {animationDuration}");
+            if (frame.Rows.Count > 1 && frame.Duration == 0f)
+                return ReferenceFrameRead.Rejected($"reference frame has {frame.Rows.Count} rows over a duration of 0; several rows need a positive duration");
+
+            return new ReferenceFrameRead(frame, null);
+        }
+
+        private static Vector4[] ReadReferenceFrameRows(HavokBytes b, HavokArrayRef array)
+        {
+            var rows = new Vector4[array.Count];
+            for (int i = 0; i < rows.Length; i++)
+            {
+                int row = array.DataOffset + i * ReferenceFrameRowSize;
+                rows[i] = new Vector4(b.F32(row), b.F32(row + 4), b.F32(row + 8), b.F32(row + 12));
+            }
+            return rows;
+        }
+
+        private static Vector3 ReadVector3(HavokBytes b, int offset) => new(b.F32(offset), b.F32(offset + 4), b.F32(offset + 8));
+
+        private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
+
+        /// <summary>The reference frame stores the animation's duration as a float of its own, so equal means equal to within float precision.</summary>
+        private static bool DurationsAgree(float referenceFrameDuration, float animationDuration) =>
+            MathF.Abs(referenceFrameDuration - animationDuration) <= ReferenceFrameDurationTolerance * MathF.Abs(animationDuration);
 
         private static float[] ReadFloats(HavokPackfile pack, int arrayField, string what)
         {

@@ -35,7 +35,10 @@ namespace AssetConverter.Havok
     }
 
     /// <summary>The extracted root motion of an animation: rows of (x, y, z, yaw), x, y and z in game units and yaw in radians, spread evenly over <paramref name="Duration"/>.</summary>
-    public sealed record HavokReferenceFrame(float Duration, IReadOnlyList<Vector4> Rows);
+    public sealed record HavokReferenceFrame(float Duration, IReadOnlyList<Vector4> Rows)
+    {
+        public bool IsFinite => float.IsFinite(Duration) && Rows.All(row => float.IsFinite(row.X) && float.IsFinite(row.Y) && float.IsFinite(row.Z) && float.IsFinite(row.W));
+    }
 
     public abstract class HavokAnimation
     {
