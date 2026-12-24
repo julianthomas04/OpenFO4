@@ -529,13 +529,13 @@ mod tests {
         })
     }
 
-    fn two_bodies_with(constraints: Vec<Value>) -> Value {
+    fn two_bodies_with(constraints: &[Value]) -> Value {
         json!({ "bodies": [body("A"), body("B")], "constraints": constraints })
     }
 
     #[test]
     fn a_plain_hinge_entry_parses_without_friction_or_range() {
-        let spec = parse(&two_bodies_with(vec![plain_hinge(1, 0)])).unwrap();
+        let spec = parse(&two_bodies_with(&[plain_hinge(1, 0)])).unwrap();
         assert!(matches!(spec.constraints[0].kind, JointKind::Hinge));
         assert_eq!(spec.constraints[0].friction, None);
     }
@@ -543,7 +543,7 @@ mod tests {
     #[test]
     fn a_plain_hinge_entry_ignores_a_range_key() {
         let ranged = with(plain_hinge(1, 0), "hinge", json!([-1.0, 0.5]));
-        let spec = parse(&two_bodies_with(vec![ranged])).unwrap();
+        let spec = parse(&two_bodies_with(&[ranged])).unwrap();
         assert!(matches!(spec.constraints[0].kind, JointKind::Hinge));
     }
 
@@ -551,7 +551,7 @@ mod tests {
     fn a_plain_hinge_entry_carrying_friction_is_refused_with_its_reason() {
         let with_friction = with(plain_hinge(1, 0), "friction", json!(0.25));
         assert!(matches!(
-            parse(&two_bodies_with(vec![with_friction])),
+            parse(&two_bodies_with(&[with_friction])),
             Err(RagdollSpecError::Constraint {
                 constraint: 0,
                 reason: "a plain hinge carries no friction"
@@ -566,7 +566,7 @@ mod tests {
             let kind = joint["type"].clone();
             assert!(
                 matches!(
-                    parse(&two_bodies_with(vec![joint])),
+                    parse(&two_bodies_with(&[joint])),
                     Err(RagdollSpecError::Constraint {
                         constraint: 0,
                         reason: "friction missing"
@@ -598,7 +598,7 @@ mod tests {
             ),
         ];
         for (name, bad) in cases {
-            let sidecar = two_bodies_with(vec![plain_hinge(1, 0), bad]);
+            let sidecar = two_bodies_with(&[plain_hinge(1, 0), bad]);
             assert!(
                 matches!(
                     parse(&sidecar),

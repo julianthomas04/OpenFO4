@@ -1482,6 +1482,8 @@ mod interior_spawn_real_install_tests;
 #[cfg(test)]
 mod npc_solid_tests;
 #[cfg(test)]
+mod plain_hinge_real_install_tests;
+#[cfg(test)]
 mod platform_carry_tests;
 #[cfg(test)]
 pub(crate) mod primitive_collision_real_install_tests;

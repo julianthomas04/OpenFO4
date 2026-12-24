@@ -59,9 +59,9 @@ const POKE_DIRECTION: Vec3 = Vec3::new(0.4, 0.6, 0.3);
 /// of them into the radius spreads the body builds over several frames.
 const MAX_SPAWNS_PER_RECONCILE: usize = 8;
 /// A body further than this from its spawn pose (engine units) has moved.
-pub(crate) const MOVED_TRANSLATION: f32 = 0.05;
+pub(super) const MOVED_TRANSLATION: f32 = 0.05;
 /// `1 - |dot|` of spawn and current rotation above which a body has moved.
-pub(crate) const MOVED_ROTATION: f32 = 1.0e-4;
+pub(super) const MOVED_ROTATION: f32 = 1.0e-4;
 /// Moved ragdolls whose last pose is remembered after their cell unloads.
 const MAX_CACHED_POSES: usize = 1024;
 /// Steps a ragdoll that respawns frozen may run gravity-free while rapier folds
