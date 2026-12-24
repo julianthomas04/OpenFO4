@@ -1899,7 +1899,7 @@ mod starved_frame {
     //! A frame whose script budget is spent before the machine tests its first ready stack still
     //! runs the scripts; a frame that is not spent then keeps every run of the tick on its budget,
     //! and a frame that was spent at the first step keeps every run of the tick on the one slice it
-    //! took.
+    //! took, the attach pass included.
 
     use super::*;
     use crate::rendering::script_link::player_form;
@@ -1909,19 +1909,25 @@ mod starved_frame {
     /// Long enough that no machine load ends a frame's own run budget before it ran a stack.
     const OWN_RUN_BUDGET: Duration = Duration::from_secs(60);
 
-    /// A link whose quests each wait a moment in `OnInit`, with the stacks attached and asleep.
-    fn sleeping_quests() -> Linked {
-        let keys: Vec<String> = (0..QUESTS)
+    /// A closed link of `count` quests that each carry `script_name`, none attached yet.
+    fn closed_quests_of(script: ObjectBuilder, script_name: &str, count: usize) -> Linked {
+        let keys: Vec<String> = (0..count)
             .map(|index| format!("0A01{index:02X}:Test.esm"))
             .collect();
         let mut link = closed_link(
-            base_types().add(waiting_quest()),
+            base_types().add(script),
             keys.iter()
-                .map(|key| quest_attachment(key, "quest", "Sleeper"))
+                .map(|key| quest_attachment(key, "quest", script_name))
                 .collect(),
             keys.iter().map(|key| quest(key)).collect(),
         );
         link.link.budget = OWN_RUN_BUDGET;
+        link
+    }
+
+    /// A link whose quests each wait a moment in `OnInit`, with the stacks attached and asleep.
+    fn sleeping_quests() -> Linked {
+        let mut link = closed_quests_of(waiting_quest(), "Sleeper", QUESTS);
         for _ in 0..10 {
             link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000));
         }
@@ -1974,14 +1980,24 @@ mod starved_frame {
     const NO_SLICE_LEFT: Duration = Duration::ZERO;
 
     /// An activation handler of more instructions than the frame's budget allows.
-    fn burst() -> ObjectBuilder {
-        let mut on_activate = func("OnActivate").param("akActionRef", "ObjectReference");
+    fn bursting(mut handler: FunctionBuilder) -> FunctionBuilder {
         for _ in 0..BURST {
-            on_activate = notify(on_activate, "burst");
+            handler = notify(handler, "burst");
         }
-        script("Burst")
-            .parent("ObjectReference")
-            .function(on_activate)
+        handler
+    }
+
+    fn burst() -> ObjectBuilder {
+        script("Burst").parent("ObjectReference").function(bursting(
+            func("OnActivate").param("akActionRef", "ObjectReference"),
+        ))
+    }
+
+    /// A quest script whose `OnInit` runs for more instructions than a spent frame allows.
+    fn bursting_quest() -> ObjectBuilder {
+        script("Burster")
+            .parent("Quest")
+            .function(bursting(func("OnInit")))
     }
 
     /// A released link with a `Burst` handler on "R" and one activation of it queued.
@@ -2070,6 +2086,60 @@ mod starved_frame {
         assert!(
             instructions_executed(&link) > before,
             "no stack waited for its run"
+        );
+    }
+    fn stacks_alive(link: &Linked) -> usize {
+        link.vm
+            .as_ref()
+            .expect("the link has a machine")
+            .stats()
+            .stacks_alive
+    }
+
+    /// Two quests of `Burster`; a frame of one step attached the first and ran nothing, so its
+    /// `OnInit` stack is ready and the second quest waits for the attach pass.
+    fn link_with_one_burst_quest_attached_and_one_waiting() -> Linked {
+        let mut link = closed_quests_of(bursting_quest(), "Burster", 2);
+        let before = instructions_executed(&link);
+
+        link.tick_with_budget(0.0, &mut StepLimit { steps: 1 });
+
+        assert_eq!(stacks_alive(&link), 1, "the frame did not attach one quest");
+        assert_eq!(
+            instructions_executed(&link),
+            before,
+            "the frame ran a stack"
+        );
+        assert!(!link.quests_ready(), "the second quest was attached too");
+        link
+    }
+
+    /// A frame that refuses the attach pass's first step and grants every other one.
+    fn frame_that_refuses_the_first_step(
+        link: &mut Linked,
+        own_run_budget: Option<Duration>,
+    ) -> u64 {
+        let before = instructions_executed(link);
+        link.tick_with_own_run_budget(0.0, &mut RefusesOneStep::after(0), own_run_budget);
+        instructions_executed(link) - before
+    }
+
+    #[test]
+    fn the_attach_pass_and_the_runs_of_a_frame_spent_at_the_first_step_stay_on_the_one_slice_it_took()
+     {
+        let mut without_slice = link_with_one_burst_quest_attached_and_one_waiting();
+        assert!(
+            frame_that_refuses_the_first_step(&mut without_slice, None) > 0,
+            "the ready stack does not run in a frame that comes back, so nothing is pinned"
+        );
+        let mut link = link_with_one_burst_quest_attached_and_one_waiting();
+
+        let run_by_the_frame = frame_that_refuses_the_first_step(&mut link, Some(NO_SLICE_LEFT));
+
+        assert_eq!(stacks_alive(&link), 1, "the pass attached the second quest");
+        assert_eq!(
+            run_by_the_frame, 0,
+            "a later run of the frame took a budget of its own"
         );
     }
     const MOST_STEPS_AN_ATTACH_TAKES: usize = 16;
