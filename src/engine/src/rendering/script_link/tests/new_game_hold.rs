@@ -2148,39 +2148,84 @@ mod starved_frame {
     }
     const MOST_STEPS_AN_ATTACH_TAKES: usize = 16;
 
-    /// One frame of `steps` steps over a link whose start-up attach waits.
-    fn frame_over_the_waiting_start_up_attach(
+    /// One frame of `steps` steps over a link whose start-up attaches for `tags` wait.
+    fn frame_over_waiting_start_up_attaches(
+        tags: &[&str],
         steps: usize,
         own_run_budget: Option<Duration>,
     ) -> (Linked, Vec<EngineAction>) {
-        let mut link = waiting_persistent(&["P"], &["P"]);
+        let mut link = waiting_persistent(tags, tags);
         let actions = link.tick_with_own_run_budget(0.0, &mut StepLimit { steps }, own_run_budget);
         (link, actions)
     }
 
-    /// The fewest steps a frame needs to hand the waiting start-up attach to the machine.
-    fn steps_that_hand_over_the_start_up_attach() -> usize {
+    /// The fewest steps a frame needs before `done` holds for the link it leaves.
+    fn fewest_steps_that(
+        tags: &[&str],
+        own_run_budget: Option<Duration>,
+        done: impl Fn(&Linked) -> bool,
+    ) -> usize {
         (0..=MOST_STEPS_AN_ATTACH_TAKES)
             .find(|&steps| {
-                let (link, _) = frame_over_the_waiting_start_up_attach(steps, Some(OWN_RUN_BUDGET));
-                link.queued() == 0
+                let (link, _) = frame_over_waiting_start_up_attaches(tags, steps, own_run_budget);
+                done(&link)
             })
-            .expect("no frame of a few steps handed the attach over")
+            .expect("no frame of a few steps reached that state")
     }
 
     #[test]
     fn a_start_up_attach_that_takes_the_last_step_of_the_frame_still_runs_its_oninit_on_a_slice_of_its_own()
      {
-        let steps = steps_that_hand_over_the_start_up_attach();
+        let steps = fewest_steps_that(&["P"], Some(OWN_RUN_BUDGET), |link| link.queued() == 0);
 
-        let (_, frame_alone) = frame_over_the_waiting_start_up_attach(steps, None);
-        let (_, with_slice) = frame_over_the_waiting_start_up_attach(steps, Some(OWN_RUN_BUDGET));
+        let (_, frame_alone) = frame_over_waiting_start_up_attaches(&["P"], steps, None);
+        let (_, with_slice) =
+            frame_over_waiting_start_up_attaches(&["P"], steps, Some(OWN_RUN_BUDGET));
 
         assert!(
             heard_by(&frame_alone, "P").is_empty(),
             "the frame was not spent by the attach: {frame_alone:?}"
         );
         assert_eq!(heard_by(&with_slice, "P"), ["OnInit"]);
+    }
+
+    /// Two start-up attaches wait; a frame of the fewest steps that serve the first ran no
+    /// script, so its `OnInit` stack is ready and the second attach still waits.
+    fn link_with_one_start_up_attach_served_and_one_waiting() -> Linked {
+        let tags = ["P1", "P2"];
+        let steps = fewest_steps_that(&tags, None, |link| stacks_alive(link) == 1);
+        let (link, _) = frame_over_waiting_start_up_attaches(&tags, steps, None);
+
+        assert_eq!(stacks_alive(&link), 1, "the frame did not serve one attach");
+        assert!(link.queued() > 0, "the second attach was served too");
+        link
+    }
+
+    #[test]
+    fn a_start_up_run_after_a_run_that_took_the_frames_slice_stays_on_that_slice() {
+        let mut without_slice = link_with_one_start_up_attach_served_and_one_waiting();
+        assert!(
+            frame_that_refuses_the_first_step(&mut without_slice, None) > 0,
+            "the ready stacks do not run in a frame that comes back, so nothing is pinned"
+        );
+        let mut link = link_with_one_start_up_attach_served_and_one_waiting();
+
+        let run_by_the_frame = frame_that_refuses_the_first_step(&mut link, Some(NO_SLICE_LEFT));
+
+        assert_eq!(
+            run_by_the_frame, 0,
+            "a later run of the frame took a budget of its own"
+        );
+        assert_eq!(
+            link.queued(),
+            0,
+            "the start-up feed did not serve the second attach"
+        );
+        assert_eq!(
+            stacks_alive(&link),
+            2,
+            "the two ready stacks did not stay alive and unrun"
+        );
     }
     #[test]
     fn a_frame_that_is_not_spent_at_the_first_step_ends_no_more_scripts_than_its_budget_allows() {
