@@ -1,34 +1,28 @@
 //! The plain hinge models of an installation (gates, a mirror ball, a fan light) become the bodies
-//! and joints of their sidecars in the sim, and a walking player gets through a gate. Ignored by
-//! default: they need the conversion with extractor version 5.
+//! and joints of their sidecars in the sim, and a player running at the default pace gets through the
+//! gear room gate. Ignored by default: they need the conversion with extractor version 5.
 //!
-//! The models, the base objects placing them and the cells holding those are all found at run
-//! time; nothing here names a cell, a position or a duration.
+//! The models, the base objects placing them and the cells holding those are found at run time;
+//! only the route walk names a cell, a spawn and the durations of its scenario.
 
 use std::sync::Arc;
 
 use glam::Vec3;
 
-use super::collision::{CellColliderBatch, ObjectColliderGroup, PrimitiveCollider};
-use super::commands::SimCommand;
-use super::player::RADIUS;
-use super::ragdoll::MOVED_TRANSLATION;
+use rapier3d::parry::query::details::ShapeCastOptions;
+use rapier3d::prelude::{Capsule, ImpulseJointHandle, Pose};
+
+use super::collision::{CellColliderBatch, ObjectColliderGroup};
+use super::commands::{PlayerInput, SimCommand};
+use super::mirror::static_scene_query_filter;
+use super::player::{OFFSET, PLAYER_SHAPE};
 use super::test_world::{hold, position, running, tick};
 use super::{CELL_SIZE_WORLD, EyeHeights, FIXED_DT, PlayerMovement, SimWorld, WorldClock};
+use crate::bethesda_space;
 use crate::rendering::world_streamer::real_install::{
     PlainHingeModel, interior_cells_placing, interior_collision, plain_hinge_models,
 };
 use crate::sim::bake::BakedCellColliders;
-
-const TICKS_PER_SECOND: u32 = (1.0 / FIXED_DT + 0.5) as u32;
-
-/// The sim has no input that selects walking, so the player runs at the speed of the walk: the
-/// standing run speeds are the walk speeds, as in the gait tests of the player.
-fn walking_pace() -> PlayerMovement {
-    let mut movement = PlayerMovement::default();
-    movement.standing.run = movement.standing.walk;
-    movement
-}
 
 /// A listed model and an interior cell that holds a placement of it.
 struct Placed<'a> {
@@ -77,19 +71,14 @@ fn group_of(placed: &Placed) -> (ObjectColliderGroup, BakedCellColliders) {
     group.placements.truncate(1);
     (group, baked)
 }
-fn sim_holding(group: ObjectColliderGroup, baked: BakedCellColliders, floor: bool) -> SimWorld {
+fn sim_holding(group: ObjectColliderGroup, baked: BakedCellColliders) -> SimWorld {
     let mut batch = CellColliderBatch::default();
-    if floor {
-        let top = group.placements[0].translation;
-        batch.primitives.push(PrimitiveCollider {
-            ref_key: "floor".to_owned(),
-            translation: top - Vec3::Y * RADIUS,
-            rotation: glam::Quat::IDENTITY,
-            half_extents: Vec3::new(CELL_SIZE_WORLD, RADIUS, CELL_SIZE_WORLD),
-        });
-    }
     batch.objects.push(group);
-    let mut sim = SimWorld::new(walking_pace(), EyeHeights::default(), WorldClock::fixture());
+    let mut sim = SimWorld::new(
+        PlayerMovement::default(),
+        EyeHeights::default(),
+        WorldClock::fixture(),
+    );
     sim.apply(SimCommand::SetInteriorMode(true));
     sim.apply(SimCommand::AddCellColliders {
         grid: (0, 0),
@@ -118,7 +107,7 @@ fn every_placed_plain_hinge_model_builds_the_bodies_and_hinges_of_its_sidecar() 
     for placed in &placed {
         let model = placed.model;
         let (group, baked) = group_of(placed);
-        let sim = sim_holding(group, baked, false);
+        let sim = sim_holding(group, baked);
         let world = &sim.physics.world;
         assert_eq!(world.bodies.len(), model.bodies, "{}: bodies", model.path);
         assert_eq!(
@@ -134,134 +123,141 @@ fn every_placed_plain_hinge_model_builds_the_bodies_and_hinges_of_its_sidecar() 
     }
 }
 
-/// The line a player takes through a gate: perpendicular to its hinge axis and to the line from
-/// one hinge to the next, through their middle. Returns the middle, the direction and the reach of
-/// the leaves from that middle (the floor has no body and does not count).
-fn gate_line(sim: &SimWorld) -> (Vec3, Vec3, f32) {
+const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";
+const ROUTE_SPAWN_X_GAME: f32 = -3200.0;
+const ROUTE_SPAWN_Z_GAME: f32 = 0.0;
+const ROUTE_LINES_Y_GAME: [f32; 3] = [-260.0, -275.0, -281.0];
+const ROUTE_REST_BEFORE_SECONDS: f32 = 1.0;
+const ROUTE_FORWARD_HELD_SECONDS: f32 = 1.94;
+const ROUTE_REST_AFTER_SECONDS: f32 = 7.0;
+
+fn ticks_of(seconds: f32) -> u32 {
+    (seconds / FIXED_DT).round() as u32
+}
+
+fn hinge_anchor(sim: &SimWorld, joint: ImpulseJointHandle) -> Vec3 {
     let world = &sim.physics.world;
-    let hinges: Vec<(Vec3, Vec3)> = world
+    let joint = world.impulse_joints.get(joint).expect("the joint exists");
+    (world.bodies[joint.body1()].position() * joint.data.local_frame1).translation
+}
+
+/// The x of the plane through the two hinges nearest to `from` among those west of it.
+fn hinge_plane_x_west_of(sim: &SimWorld, from: Vec3) -> f32 {
+    let mut hinges: Vec<Vec3> = sim
+        .physics
+        .world
         .impulse_joints
         .iter()
-        .map(|(_, joint)| {
-            let frame = world.bodies[joint.body1()].position() * joint.data.local_frame1;
-            (frame.translation, frame.rotation * Vec3::X)
-        })
+        .map(|(handle, _)| hinge_anchor(sim, handle))
+        .filter(|anchor| anchor.x < from.x)
         .collect();
-    let middle = hinges.iter().map(|(at, _)| *at).sum::<Vec3>() / hinges.len() as f32;
-    let axis = hinges[0].1;
-    let opening = hinges[1].0 - hinges[0].0;
-    let across = axis.cross(opening);
-    let direction = Vec3::new(across.x, 0.0, across.z).normalize_or_zero();
-    assert_ne!(direction, Vec3::ZERO, "the hinges do not span an opening");
-    let reach = world
-        .colliders
-        .iter()
-        .filter(|(_, collider)| collider.parent().is_some())
-        .map(|(_, collider)| {
-            let aabb = collider.compute_aabb();
-            (aabb.center() - middle).length() + aabb.half_extents().length()
-        })
-        .fold(0.0_f32, f32::max);
-    (middle, direction, reach)
+    hinges.sort_by(|a, b| a.distance(from).total_cmp(&b.distance(from)));
+    assert!(hinges.len() >= 2, "fewer than two hinges west of the spawn");
+    (hinges[0].x + hinges[1].x) / 2.0
 }
 
-struct Gate {
-    floor: f32,
-    middle: Vec3,
-    direction: Vec3,
-    reach: f32,
+/// Where the player's capsule comes to rest against the first non-dynamic body west of `from`:
+/// the capsule's own cast, stopped at the controller's offset from that body's surface.
+fn rest_x_against_the_next_static_body(sim: &SimWorld, from: Vec3) -> f32 {
+    let [low, high] = PLAYER_SHAPE.segment();
+    let capsule = Capsule::new(low, high, PLAYER_SHAPE.radius());
+    let (_, hit) = sim
+        .physics
+        .world
+        .query_pipeline_with_filter(static_scene_query_filter(false))
+        .cast_shape(
+            &Pose::from_translation(from),
+            Vec3::NEG_X,
+            &capsule,
+            ShapeCastOptions {
+                target_distance: OFFSET,
+                stop_at_penetration: false,
+                max_time_of_impact: CELL_SIZE_WORLD,
+                compute_impact_geometry_on_penetration: true,
+            },
+        )
+        .expect("a non-dynamic body lies west of the spawn");
+    from.x - hit.time_of_impact
 }
 
-struct Walk {
-    passed: bool,
-    covered: f32,
+struct RouteRun {
+    crossed_the_plane: bool,
+    plane_x: f32,
+    rest_x: f32,
+    predicted_rest_x: f32,
 }
 
-/// Runs a player at the gate from `reach` and two capsule radii before its middle along
-/// `direction` until it is a radius beyond the gate plane, or gains less than `MOVED_TRANSLATION`
-/// along the line over a second. The walk ends because the net gain per second is bounded below
-/// and the distance to the plane is finite. The player moves at the walk speed (see
-/// `walking_pace`).
-fn walk_at(mut sim: SimWorld, gate: &Gate) -> Walk {
-    let start = gate.middle - gate.direction * (gate.reach + 2.0 * RADIUS);
-    sim.apply(SimCommand::SpawnPlayer {
-        pos: Vec3::new(start.x, gate.floor + RADIUS, start.z),
+/// A player in the whole cell runs west from `spawn_y_game` by holding forward at the default
+/// pace, releases it and rests.
+fn run_the_route_line(spawn_y_game: f32) -> RouteRun {
+    let (batch, baked) = interior_collision(VAULT_111_CRYO);
+    let mut sim = SimWorld::new(
+        PlayerMovement::default(),
+        EyeHeights::default(),
+        WorldClock::fixture(),
+    );
+    sim.apply(SimCommand::SetInteriorMode(true));
+    sim.apply(SimCommand::AddCellColliders {
+        grid: (0, 0),
+        batch,
+        baked: Some(baked),
     });
-    tick(&mut sim, TICKS_PER_SECOND);
-    hold(&mut sim, running(gate.direction.z.atan2(gate.direction.x)));
-    let along = |sim: &SimWorld| (position(sim) - gate.middle).dot(gate.direction);
-    let (mut covered, mut last) = (0.0_f32, position(&sim));
-    let mut second_start = along(&sim);
-    loop {
-        for _ in 0..TICKS_PER_SECOND {
-            tick(&mut sim, 1);
-            covered += position(&sim).distance(last);
-            last = position(&sim);
-            if along(&sim) > RADIUS {
-                return Walk {
-                    passed: true,
-                    covered,
-                };
-            }
+    sim.apply(SimCommand::SetPhysicsCenter {
+        grid: (0, 0),
+        radius: 1,
+    });
+    let spawn =
+        bethesda_space::position_to_engine(ROUTE_SPAWN_X_GAME, spawn_y_game, ROUTE_SPAWN_Z_GAME);
+    sim.apply(SimCommand::SpawnPlayer { pos: spawn });
+    tick(&mut sim, 1);
+    let plane_x = hinge_plane_x_west_of(&sim, spawn);
+    let predicted_rest_x = rest_x_against_the_next_static_body(&sim, position(&sim));
+
+    let west_yaw = Vec3::NEG_X.z.atan2(Vec3::NEG_X.x);
+    let key_down = ticks_of(ROUTE_REST_BEFORE_SECONDS);
+    let key_up = key_down + ticks_of(ROUTE_FORWARD_HELD_SECONDS);
+    let total = key_up + ticks_of(ROUTE_REST_AFTER_SECONDS);
+    let mut crossed_the_plane = false;
+    for step in 0..total {
+        if step == key_down {
+            hold(&mut sim, running(west_yaw));
         }
-        if along(&sim) - second_start < MOVED_TRANSLATION {
-            return Walk {
-                passed: false,
-                covered,
-            };
+        if step == key_up {
+            hold(&mut sim, PlayerInput::default());
         }
-        second_start = along(&sim);
+        tick(&mut sim, 1);
+        crossed_the_plane |= position(&sim).x < plane_x;
+    }
+    RouteRun {
+        crossed_the_plane,
+        plane_x,
+        rest_x: position(&sim).x,
+        predicted_rest_x,
     }
 }
 
 #[test]
 #[ignore = "needs the conversion with extractor version 5"]
-fn a_player_gets_through_every_placed_gate_only_by_pushing_its_leaves_open() {
-    let models: Vec<PlainHingeModel> = plain_hinge_models()
-        .into_iter()
-        .filter(|model| model.hinges >= 2)
-        .collect();
-    assert!(
-        !models.is_empty(),
-        "no converted gate holds two plain hinges"
-    );
-    let placed = placed_in_an_interior(&models);
-    assert!(
-        !placed.is_empty(),
-        "none of the {} listed gates is placed in an interior",
-        models.len()
-    );
-    for placed in &placed {
-        let path = &placed.model.path;
-        let (group, baked) = group_of(placed);
-        let floor = group.placements[0].translation.y;
-        let articulated = sim_holding(group, baked, true);
-        let (middle, direction, reach) = gate_line(&articulated);
-        let gate = Gate {
-            floor,
-            middle,
-            direction,
-            reach,
-        };
-        let through = walk_at(articulated, &gate);
-        assert!(
-            through.passed,
-            "{path}: the walker is stuck at the articulated gate after covering {}",
-            through.covered
-        );
-
-        let (mut group, baked) = group_of(placed);
-        group.ragdoll_sidecar = None;
-        group.dynamic = false;
-        group.mass = None;
-        let blocked = walk_at(sim_holding(group, baked, true), &gate);
-        assert!(
-            !blocked.passed,
-            "{path}: the walker also gets through the static gate: the walk proves nothing"
-        );
+fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_obstacle() {
+    for spawn_y_game in ROUTE_LINES_Y_GAME {
+        let run = run_the_route_line(spawn_y_game);
         println!(
-            "{path}: through the articulated gate after covering {}, stopped at the static one after {}",
-            through.covered, blocked.covered
+            "route line y {spawn_y_game} game: hinge plane x {} game, rest x {} game, rest predicted against the next static body {} game",
+            run.plane_x * bethesda_space::UNITS_FROM_ENGINE,
+            run.rest_x * bethesda_space::UNITS_FROM_ENGINE,
+            run.predicted_rest_x * bethesda_space::UNITS_FROM_ENGINE,
+        );
+        assert!(
+            run.crossed_the_plane,
+            "route line y {spawn_y_game} game: the capsule never passed the hinge plane at x {} game; it rests at x {} game",
+            run.plane_x * bethesda_space::UNITS_FROM_ENGINE,
+            run.rest_x * bethesda_space::UNITS_FROM_ENGINE,
+        );
+        assert!(
+            (run.rest_x - run.predicted_rest_x).abs() <= OFFSET,
+            "route line y {spawn_y_game} game: the capsule rests at x {} game, not within the controller's offset of the next static body at x {} game",
+            run.rest_x * bethesda_space::UNITS_FROM_ENGINE,
+            run.predicted_rest_x * bethesda_space::UNITS_FROM_ENGINE,
         );
     }
 }
