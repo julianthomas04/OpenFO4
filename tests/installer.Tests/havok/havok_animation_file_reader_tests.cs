@@ -228,6 +228,133 @@ namespace InstallerTests.Havok
             }
         }
 
+        [Theory]
+        [InlineData(nameof(HavokSplineAnimation))]
+        [InlineData(nameof(HavokInterleavedAnimation))]
+        [InlineData(nameof(HavokLosslessAnimation))]
+        public void ReadAnimation_ReferenceFrameOfFiveRows_ReadsTheRows(string animationClass)
+        {
+            Vector4[] rows = [new(0, 0, 0, 0), new(1, 2, 3, 0), new(4, 5, 6, 0), new(7, 8, 9, 0), new(10, 11, 12, 0)];
+            var animation = ReadAnimation(AnimationOfClass(animationClass, frames: 5, new HkReferenceFrameSpec(4f, rows)));
+
+            Assert.Equal(rows, animation.ReferenceFrame?.Rows.ToArray());
+        }
+
+        [Fact]
+        public void ReadAnimation_NullExtractedMotionPointer_HasNoReferenceFrame()
+        {
+            var animation = ReadInterleaved(referenceFrame: null);
+
+            Assert.Equal<(HavokReferenceFrame?, string?)>((null, null), (animation.ReferenceFrame, animation.ReferenceFrameProblem));
+        }
+
+        [Fact]
+        public void ReadAnimation_ReferenceFrameWithTwoRowsOverManyFrames_IsAccepted()
+        {
+            var animation = ReadInterleaved(new HkReferenceFrameSpec(5f, [new(0, 0, 0, 0), new(1, 2, 3, 0)]), frames: 6);
+
+            Assert.Equal(2, animation.ReferenceFrame?.Rows.Count);
+        }
+
+        [Fact]
+        public void ReadAnimation_ReferenceFrameOfOneRowAndZeroDuration_IsAccepted()
+        {
+            Vector4[] row = [new(1, 2, 3, 0)];
+            var animation = ReadInterleaved(new HkReferenceFrameSpec(0f, row), frames: 1);
+
+            Assert.Equal(row, animation.ReferenceFrame?.Rows.ToArray());
+        }
+
+        [Fact]
+        public void ReadAnimation_ReferenceFrameOfSeveralRowsAndZeroDuration_IsRejectedAlone()
+        {
+            var animation = ReadInterleaved(new HkReferenceFrameSpec(0f, ThreeRows), animationDuration: 0f);
+
+            Assert.Contains("positive duration", animation.ReferenceFrameProblem, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void ReadAnimation_ReferenceFrameOfAnotherClass_IsRejectedAlone()
+        {
+            var animation = ReadInterleaved(AnotherClass);
+
+            Assert.Contains("hkaMysteryFrame", animation.ReferenceFrameProblem, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void ReadAnimation_ReferenceFrameWithTruncatedRows_IsRejectedAlone()
+        {
+            var animation = ReadInterleaved(new HkReferenceFrameSpec(2f, ThreeRows[..1]) { DeclaredRowCount = 1_000_000 });
+
+            Assert.Contains("reference frame rows", animation.ReferenceFrameProblem, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void ReadAnimation_ReferenceFrameWithZeroRows_IsRejectedAlone()
+        {
+            var animation = ReadInterleaved(new HkReferenceFrameSpec(2f, []));
+
+            Assert.Contains("no rows", animation.ReferenceFrameProblem, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void ReadAnimation_ReferenceFrameWithANonFiniteValue_IsRejectedAlone()
+        {
+            var animation = ReadInterleaved(new HkReferenceFrameSpec(2f, [new(0, 0, 0, 0), new(float.NaN, 0, 0, 0), new(1, 1, 1, 0)]));
+
+            Assert.Contains("non-finite", animation.ReferenceFrameProblem, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void ReadAnimation_ReferenceFrameWithAnotherUpAxis_IsRejectedAlone()
+        {
+            var animation = ReadInterleaved(new HkReferenceFrameSpec(2f, ThreeRows) { Up = Vector3.UnitX });
+
+            Assert.Contains("axes", animation.ReferenceFrameProblem, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void ReadAnimation_ReferenceFrameWithADurationThatDiffersFromTheAnimations_IsRejectedAlone()
+        {
+            var animation = ReadInterleaved(new HkReferenceFrameSpec(3f, ThreeRows));
+
+            Assert.Contains("animation's duration", animation.ReferenceFrameProblem, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void ReadAnimation_ReferenceFrameThatIsRejected_LeavesTheAnimationReadable()
+        {
+            var animation = ReadInterleaved(AnotherClass);
+
+            Assert.Equal(1, animation.TransformTrackCount);
+        }
+
+        private static readonly Vector4[] ThreeRows = [new(0, 0, 0, 0), new(1, 2, 3, 0), new(4, 5, 6, 0)];
+
+        private static HkReferenceFrameSpec AnotherClass => new(2f, ThreeRows) { ClassName = "hkaMysteryFrame" };
+
+        /// <summary>An animation of one track whose duration is its frame count minus one unless given.</summary>
+        private static HavokAnimation ReadInterleaved(HkReferenceFrameSpec? referenceFrame, int frames = 3, float? animationDuration = null) =>
+            ReadAnimation(new HkInterleavedSpec(animationDuration ?? frames - 1, Tracks: 1, Frames: frames) { ReferenceFrame = referenceFrame });
+
+        private static HavokAnimation ReadAnimation(HkAnimationSpec animation)
+        {
+            var binding = new HkBindingSpec("Root", [0], 0, animation);
+            return HavokClipBuilder.ReadFile(HkaFile.Build([("Root", Bones)], [binding])).Bindings[0].Animation;
+        }
+
+        private static HkAnimationSpec AnimationOfClass(string animationClass, int frames, HkReferenceFrameSpec referenceFrame)
+        {
+            float duration = frames - 1;
+            return animationClass switch
+            {
+                nameof(HavokSplineAnimation) => new HkSplineSpec(duration, 1, frames, 1, frames, 4, 1f, [new byte[4]]) { ReferenceFrame = referenceFrame },
+                nameof(HavokInterleavedAnimation) => new HkInterleavedSpec(duration, 1, frames) { ReferenceFrame = referenceFrame },
+                nameof(HavokLosslessAnimation) => new HkLosslessSpec(duration, 1, frames, [], [], [0, 0, 0, 0], [], [], [0]) { ReferenceFrame = referenceFrame },
+                _ => throw new ArgumentOutOfRangeException(nameof(animationClass), animationClass, null),
+            };
+        }
+
         private static void SampleEverything(byte[] bytes)
         {
             foreach (var binding in HavokClipBuilder.ReadFile(bytes).Bindings)
