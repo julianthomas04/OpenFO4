@@ -2136,10 +2136,14 @@ mod starved_frame {
 
         let run_by_the_frame = frame_that_refuses_the_first_step(&mut link, Some(NO_SLICE_LEFT));
 
-        assert_eq!(stacks_alive(&link), 1, "the pass attached the second quest");
         assert_eq!(
             run_by_the_frame, 0,
             "a later run of the frame took a budget of its own"
+        );
+        assert_eq!(
+            stacks_alive(&link),
+            1,
+            "the first quest's ready stack did not stay alive and unrun"
         );
     }
     const MOST_STEPS_AN_ATTACH_TAKES: usize = 16;
