@@ -2000,6 +2000,42 @@ mod starved_frame {
             "a later run of the frame took a budget of its own"
         );
     }
+    const MOST_STEPS_AN_ATTACH_TAKES: usize = 16;
+
+    /// One frame of `steps` steps over a link whose start-up attach waits.
+    fn frame_over_the_waiting_start_up_attach(
+        steps: usize,
+        own_run_budget: Option<Duration>,
+    ) -> (Linked, Vec<EngineAction>) {
+        let mut link = waiting_persistent(&["P"], &["P"]);
+        let actions = link.tick_with_own_run_budget(0.0, &mut StepLimit { steps }, own_run_budget);
+        (link, actions)
+    }
+
+    /// The fewest steps a frame needs to hand the waiting start-up attach to the machine.
+    fn steps_that_hand_over_the_start_up_attach() -> usize {
+        (0..=MOST_STEPS_AN_ATTACH_TAKES)
+            .find(|&steps| {
+                let (link, _) = frame_over_the_waiting_start_up_attach(steps, Some(OWN_RUN_BUDGET));
+                link.queued() == 0
+            })
+            .expect("no frame of a few steps handed the attach over")
+    }
+
+    #[test]
+    fn a_start_up_attach_that_takes_the_last_step_of_the_frame_still_runs_its_oninit_on_a_slice_of_its_own()
+     {
+        let steps = steps_that_hand_over_the_start_up_attach();
+
+        let (_, frame_alone) = frame_over_the_waiting_start_up_attach(steps, None);
+        let (_, with_slice) = frame_over_the_waiting_start_up_attach(steps, Some(OWN_RUN_BUDGET));
+
+        assert!(
+            heard_by(&frame_alone, "P").is_empty(),
+            "the frame was not spent by the attach: {frame_alone:?}"
+        );
+        assert_eq!(heard_by(&with_slice, "P"), ["OnInit"]);
+    }
     #[test]
     fn a_frame_that_is_not_spent_at_the_first_step_ends_no_more_scripts_than_its_budget_allows() {
         let mut link = sleeping_quests();
