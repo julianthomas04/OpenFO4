@@ -26,9 +26,10 @@ namespace InstallerTests.Havok
             RealInstallArchives.ReadHkxFiles(Archive, path => path.Replace('/', '\\').StartsWith(FurnitureFolder, StringComparison.OrdinalIgnoreCase))
                 .ToDictionary(file => file.Path.Replace('/', '\\'), file => file.Data, StringComparer.OrdinalIgnoreCase);
 
-        private static byte[] PodExitClip() => FurnitureClips.Value
-            .Single(clip => clip.Key.Contains(PodExitFolder, StringComparison.OrdinalIgnoreCase)
-                && clip.Key.EndsWith(ExitClipFile, StringComparison.OrdinalIgnoreCase)).Value;
+        private static bool IsPodExitClipName(string path) =>
+            path.Contains(PodExitFolder, StringComparison.OrdinalIgnoreCase) && path.EndsWith(ExitClipFile, StringComparison.OrdinalIgnoreCase);
+
+        private static byte[] PodExitClip() => FurnitureClips.Value.Single(clip => IsPodExitClipName(clip.Key)).Value;
 
         [Fact(Explicit = true)]
         public void PodExitClip_ExtractedMotionPointer_IsTheReferenceFrameObject()
@@ -53,15 +54,26 @@ namespace InstallerTests.Havok
         [Fact(Explicit = true)]
         public void FirstPersonFurnitureClips_ReferenceFrames_AreAllReadWithoutRejection()
         {
-            Assert.Empty(FurnitureClips.Value.SelectMany(RejectedReferenceFrames));
+            var clips = FurnitureClips.Value;
+            Assert.NotEmpty(clips);
+            Assert.Contains(clips.Keys, IsPodExitClipName);
+
+            var animations = ReadAnimations(clips).ToList();
+
+            Assert.NotEmpty(animations);
+            Assert.Contains(animations, clip => clip.Animation.ReferenceFrame is not null);
+            Assert.Empty(animations.Where(clip => clip.Animation.ReferenceFrameProblem is not null).Select(clip => $"{clip.Path}: {clip.Animation.ReferenceFrameProblem}"));
         }
 
-        private static IEnumerable<string> RejectedReferenceFrames(KeyValuePair<string, byte[]> clip)
+        private static IEnumerable<(string Path, HavokAnimation Animation)> ReadAnimations(IReadOnlyDictionary<string, byte[]> clips)
         {
-            if (!HavokClipBuilder.TryReadFile(clip.Value, out var file))
-                yield break;
-            foreach (var binding in file.Bindings.Where(binding => binding.Animation.ReferenceFrameProblem is not null))
-                yield return $"{clip.Key}: {binding.Animation.ReferenceFrameProblem}";
+            foreach (var (path, data) in clips)
+            {
+                if (!HavokClipBuilder.TryReadFile(data, out var file))
+                    continue;
+                foreach (var binding in file.Bindings)
+                    yield return (path, binding.Animation);
+            }
         }
     }
 }
