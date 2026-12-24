@@ -304,6 +304,8 @@ namespace AssetConverter.Havok
             var rowArray = pack.ReadArray(obj.Offset + ReferenceFrameRowsField, ReferenceFrameRowSize, "reference frame rows");
             if (rowArray.Count == 0)
                 return ReferenceFrameRead.Rejected("reference frame has no rows");
+            if (!pack.ObjectDataContains(obj, rowArray.DataOffset, (long)rowArray.Count * ReferenceFrameRowSize))
+                return ReferenceFrameRead.Rejected("reference frame rows lie outside their object");
 
             var frame = new HavokReferenceFrame(b.F32(obj.Offset + ReferenceFrameDurationField), ReadReferenceFrameRows(b, rowArray));
             var up = ReadVector3(b, obj.Offset + ReferenceFrameUpField);
