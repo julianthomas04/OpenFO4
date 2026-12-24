@@ -15,9 +15,9 @@ use rapier3d::prelude::{Capsule, ImpulseJointHandle, Pose};
 use super::collision::{CellColliderBatch, ObjectColliderGroup};
 use super::commands::{PlayerInput, SimCommand};
 use super::mirror::static_scene_query_filter;
-use super::player::{OFFSET, PLAYER_SHAPE};
+use super::player::{PLAYER_SHAPE, WALKING_LIMITS};
 use super::test_world::{hold, position, running, tick};
-use super::{CELL_SIZE_WORLD, EyeHeights, FIXED_DT, PlayerMovement, SimWorld, WorldClock};
+use super::{EyeHeights, FIXED_DT, PlayerMovement, SimWorld, WorldClock};
 use crate::bethesda_space;
 use crate::rendering::world_streamer::real_install::{
     PlainHingeModel, interior_cells_placing, interior_collision, plain_hinge_models,
@@ -156,37 +156,58 @@ fn hinge_plane_x_west_of(sim: &SimWorld, from: Vec3) -> f32 {
     (hinges[0].x + hinges[1].x) / 2.0
 }
 
-/// Where the player's capsule comes to rest against the first non-dynamic body west of `from`:
-/// the capsule's own cast, stopped at the controller's offset from that body's surface.
-fn rest_x_against_the_next_static_body(sim: &SimWorld, from: Vec3) -> f32 {
+/// What the capsule at rest touches to its west, as the controller's own cast through the static
+/// filter finds it.
+struct RestContact {
+    gap: f32,
+    normal: Vec3,
+    model: String,
+    reference: String,
+}
+
+fn file_stem(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name.split('.').next().unwrap_or(name).to_lowercase()
+}
+
+/// The first non-dynamic body west of the capsule resting at `rest`, within the contact band
+/// beyond the offset the controller keeps from every surface (one more offset: the controller's
+/// own band, so a capsule held further off any body has no contact).
+fn contact_west_of_rest(sim: &SimWorld, rest: Vec3) -> Option<RestContact> {
     let [low, high] = PLAYER_SHAPE.segment();
     let capsule = Capsule::new(low, high, PLAYER_SHAPE.radius());
-    let (_, hit) = sim
+    let (collider, hit) = sim
         .physics
         .world
         .query_pipeline_with_filter(static_scene_query_filter(false))
         .cast_shape(
-            &Pose::from_translation(from),
+            &Pose::from_translation(rest),
             Vec3::NEG_X,
             &capsule,
             ShapeCastOptions {
-                target_distance: OFFSET,
+                target_distance: 0.0,
                 stop_at_penetration: false,
-                max_time_of_impact: CELL_SIZE_WORLD,
+                max_time_of_impact: 2.0 * WALKING_LIMITS.offset,
                 compute_impact_geometry_on_penetration: true,
             },
-        )
-        .expect("a non-dynamic body lies west of the spawn");
-    from.x - hit.time_of_impact
+        )?;
+    let (model, reference) = sim
+        .physics
+        .describe_collider(collider)
+        .unwrap_or_else(|| ("unattributed".to_owned(), None));
+    Some(RestContact {
+        gap: hit.time_of_impact,
+        normal: hit.normal1,
+        model,
+        reference: reference.unwrap_or_else(|| "none".to_owned()),
+    })
 }
-
 struct RouteRun {
     crossed_the_plane: bool,
     plane_x: f32,
     rest_x: f32,
-    predicted_rest_x: f32,
+    contact: Option<RestContact>,
 }
-
 /// A player in the whole cell runs west from `spawn_y_game` by holding forward at the default
 /// pace, releases it and rests.
 fn run_the_route_line(spawn_y_game: f32) -> RouteRun {
@@ -211,7 +232,6 @@ fn run_the_route_line(spawn_y_game: f32) -> RouteRun {
     sim.apply(SimCommand::SpawnPlayer { pos: spawn });
     tick(&mut sim, 1);
     let plane_x = hinge_plane_x_west_of(&sim, spawn);
-    let predicted_rest_x = rest_x_against_the_next_static_body(&sim, position(&sim));
 
     let west_yaw = Vec3::NEG_X.z.atan2(Vec3::NEG_X.x);
     let key_down = ticks_of(ROUTE_REST_BEFORE_SECONDS);
@@ -228,36 +248,65 @@ fn run_the_route_line(spawn_y_game: f32) -> RouteRun {
         tick(&mut sim, 1);
         crossed_the_plane |= position(&sim).x < plane_x;
     }
+    let rest = position(&sim);
     RouteRun {
         crossed_the_plane,
         plane_x,
-        rest_x: position(&sim).x,
-        predicted_rest_x,
+        rest_x: rest.x,
+        contact: contact_west_of_rest(&sim, rest),
     }
 }
 
 #[test]
 #[ignore = "needs the conversion with extractor version 5"]
 fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_obstacle() {
+    let gate_models: Vec<String> = plain_hinge_models()
+        .iter()
+        .map(|model| file_stem(&model.path))
+        .collect();
     for spawn_y_game in ROUTE_LINES_Y_GAME {
         let run = run_the_route_line(spawn_y_game);
+        let units = bethesda_space::UNITS_FROM_ENGINE;
         println!(
-            "route line y {spawn_y_game} game: hinge plane x {} game, rest x {} game, rest predicted against the next static body {} game",
-            run.plane_x * bethesda_space::UNITS_FROM_ENGINE,
-            run.rest_x * bethesda_space::UNITS_FROM_ENGINE,
-            run.predicted_rest_x * bethesda_space::UNITS_FROM_ENGINE,
+            "route line y {spawn_y_game} game: hinge plane x {} game, rest x {} game, contact west of the rest: {}",
+            run.plane_x * units,
+            run.rest_x * units,
+            run.contact.as_ref().map_or_else(
+                || "none".to_owned(),
+                |contact| format!(
+                    "{} {} at gap {} game, normal {}",
+                    contact.model,
+                    contact.reference,
+                    contact.gap * units,
+                    bethesda_space::axes_from_engine(contact.normal)
+                )
+            ),
         );
         assert!(
             run.crossed_the_plane,
             "route line y {spawn_y_game} game: the capsule never passed the hinge plane at x {} game; it rests at x {} game",
-            run.plane_x * bethesda_space::UNITS_FROM_ENGINE,
-            run.rest_x * bethesda_space::UNITS_FROM_ENGINE,
+            run.plane_x * units,
+            run.rest_x * units,
+        );
+        let contact = run.contact.unwrap_or_else(|| {
+            panic!(
+                "route line y {spawn_y_game} game: the capsule rests at x {} game with no body within the controller's contact band west of it: it is held short of the next obstacle",
+                run.rest_x * units
+            )
+        });
+        assert!(
+            !gate_models.contains(&file_stem(&contact.model)),
+            "route line y {spawn_y_game} game: the capsule rests against the gate's own body {} {} at x {} game",
+            contact.model,
+            contact.reference,
+            run.rest_x * units,
         );
         assert!(
-            (run.rest_x - run.predicted_rest_x).abs() <= OFFSET,
-            "route line y {spawn_y_game} game: the capsule rests at x {} game, not within the controller's offset of the next static body at x {} game",
-            run.rest_x * bethesda_space::UNITS_FROM_ENGINE,
-            run.predicted_rest_x * bethesda_space::UNITS_FROM_ENGINE,
+            contact.normal.x > 0.0 && contact.normal.y.abs() < WALKING_LIMITS.max_slope_climb.cos(),
+            "route line y {spawn_y_game} game: the body west of the rest, {} {}, is ground or faces away: normal {}",
+            contact.model,
+            contact.reference,
+            bethesda_space::axes_from_engine(contact.normal),
         );
     }
 }

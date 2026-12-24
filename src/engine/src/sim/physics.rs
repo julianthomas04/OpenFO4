@@ -591,6 +591,16 @@ impl PhysicsContext {
         })
     }
 
+    /// The mesh path and reference a collider is attributed to, so a test can name the body a cast hit.
+    #[cfg(test)]
+    pub(crate) fn describe_collider(
+        &self,
+        handle: ColliderHandle,
+    ) -> Option<(String, Option<String>)> {
+        let probe = self.attribute(handle, 0.0)?;
+        Some((probe.mesh_path, probe.ref_id))
+    }
+
     /// The REFR form key a collider's `user_data` names, `None` without attribution.
     fn ref_id_of(&self, user_data: u128) -> Option<String> {
         let mut ref_id = String::new();
