@@ -105,8 +105,11 @@ class RealPlainHingeTests(unittest.TestCase):
     def setUpClass(cls):
         data_dir = Path(os.environ["OPENFO4_FO4_PATH"]) / "Data"
         nifs: Dict[str, bytes] = {}
+        cls.archives: Dict[str, str] = {}
         for archive in MESH_ARCHIVES:
-            nifs.update(read_general_ba2_entries(data_dir / archive, set(cls.HINGE_ONLY_MESHES) - set(nifs)))
+            found = read_general_ba2_entries(data_dir / archive, set(cls.HINGE_ONLY_MESHES) - set(nifs))
+            cls.archives.update({name: archive for name in found})
+            nifs.update(found)
         cls.systems: Dict[str, list] = {}
         cls.sidecars: Dict[str, dict] = {}
         cls.reports: Dict[str, str] = {}
@@ -141,7 +144,7 @@ class RealPlainHingeTests(unittest.TestCase):
         for name, systems in self.systems.items():
             bodies = sum(len(system.motions) for system in systems)
             hinges = sum(len(system.constraints) for system in systems)
-            print(f"plain hinge, articulated: {name}: {bodies} bodies, {hinges} hinges", file=sys.stderr)
+            print(f"plain hinge, articulated: {name} (from {self.archives[name]}): {bodies} bodies, {hinges} hinges", file=sys.stderr)
             with self.subTest(name):
                 sidecar = self.sidecars[name]
                 self.assertEqual(sidecar["version"], 2)
