@@ -55,6 +55,12 @@ impl ScriptLink {
         self.gate == Gate::Released
     }
 
+    /// Whether the scripts still hold what the engine raised: the reverse of
+    /// [`Self::is_released`], named for what a load waits on.
+    pub(crate) fn holds_what_the_engine_raised(&self) -> bool {
+        !self.is_released()
+    }
+
     /// Translates the quest events recorded so far, before the new game's own: they were caused
     /// by the stacks of the game start, which alone operate the quest system before the begin.
     pub(crate) fn before_new_game(&mut self, sim: &mut SimWorld) {
