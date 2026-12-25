@@ -2009,6 +2009,44 @@ mod starved_frame {
         link
     }
 
+    const FRAME_LENGTH: Duration = Duration::from_secs(60);
+
+    /// The queued activation of a released link of frames `FRAME_LENGTH` long, served by one frame
+    /// that began `ago` before now: how many instructions the frame ran.
+    fn instructions_of_a_frame_that_began_ago(ago: Duration) -> (Linked, u64) {
+        let mut link = link_with_a_burst_activation_queued();
+        link.link.budget = FRAME_LENGTH;
+        assert_eq!(link.queued(), 1, "the activation was not queued");
+        let began = std::time::Instant::now()
+            .checked_sub(ago)
+            .expect("the clock does not reach back that far");
+        let before = instructions_executed(&link);
+
+        link.tick_from(0.0, began);
+
+        let ran = instructions_executed(&link) - before;
+        (link, ran)
+    }
+
+    #[test]
+    fn a_frame_that_began_longer_ago_than_the_links_budget_serves_no_work() {
+        let (link, ran) = instructions_of_a_frame_that_began_ago(Duration::from_secs(90));
+
+        assert_eq!(link.queued(), 1, "the frame served work past its budget");
+        assert_eq!(ran, 0, "the frame ran scripts past its budget");
+    }
+
+    #[test]
+    fn a_frame_that_began_less_ago_than_the_links_budget_serves_its_work() {
+        let (link, ran) = instructions_of_a_frame_that_began_ago(Duration::from_secs(45));
+
+        assert_eq!(
+            link.queued(),
+            0,
+            "the frame served no work within its budget"
+        );
+        assert!(ran > 0, "the frame ran no script within its budget");
+    }
     #[test]
     fn the_runs_of_a_frame_that_was_not_spent_at_the_first_step_all_stay_on_its_budget() {
         let mut link = link_with_a_burst_activation_queued();
