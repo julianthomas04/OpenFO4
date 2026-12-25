@@ -42,7 +42,6 @@ namespace AssetConverter.Havok
         private const int ReferenceFrameDurationField = 0x40;
         private const int ReferenceFrameRowsField = 0x48;
         private const int ReferenceFrameRowSize = 16;
-        private const float ReferenceFrameDurationTolerance = 1e-5f;
         private const int MaxFrames = 1 << 20;
         private const int MaxTracks = 1 << 14;
 
@@ -340,9 +339,9 @@ namespace AssetConverter.Havok
 
         private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
-        /// <summary>The reference frame stores the animation's duration as a float of its own, so equal means equal to within float precision.</summary>
+        /// <summary>On the premise that the source stores the animation's duration a second time rather than deriving it, the two agree only when equal; a difference of even one float marks a defective source.</summary>
         internal static bool DurationsAgree(float referenceFrameDuration, float animationDuration) =>
-            MathF.Abs(referenceFrameDuration - animationDuration) <= ReferenceFrameDurationTolerance * MathF.Abs(animationDuration);
+            referenceFrameDuration == animationDuration;
 
         private static float[] ReadFloats(HavokPackfile pack, int arrayField, string what)
         {
