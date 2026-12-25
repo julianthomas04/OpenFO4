@@ -465,6 +465,7 @@ mod tests {
         events.drain(&mut sim, &mut Steps(0), 1);
 
         assert_eq!(events.pending.len(), 1);
+        assert_eq!(events.pending_count(), 1);
     }
 
     #[test]

@@ -160,6 +160,12 @@ fn world_rows() -> QuestWorldRows {
 }
 
 fn sim_with(nodes: Vec<StoryNode>, rows: &QuestWorldRows) -> SimWorld {
+    let mut sim = sim_without_story_manager(rows);
+    sim.install_story_manager(Arc::new(StoryManagerTree::new(nodes).unwrap()));
+    sim
+}
+
+fn sim_without_story_manager(rows: &QuestWorldRows) -> SimWorld {
     let mut sim = SimWorld::new(
         PlayerMovement::default(),
         EyeHeights::default(),
@@ -175,7 +181,6 @@ fn sim_with(nodes: Vec<StoryNode>, rows: &QuestWorldRows) -> SimWorld {
         }),
         MarkerDiscoveryStart::All,
     );
-    sim.install_story_manager(Arc::new(StoryManagerTree::new(nodes).unwrap()));
     sim
 }
 
@@ -343,15 +348,53 @@ fn held_engine_story_events_are_raised_at_the_begin_in_order_with_the_begins_scr
         .filter(|line| line.contains("held until the new game begins"))
         .map(str::to_owned)
         .collect();
-    sim.begin_new_game(&ScriptContext {
-        variables: &variables,
-    });
-    let at_the_begin = started_quests(&mut sim);
+    let at_the_begin = {
+        let _capture = logs.capture("debug");
+        sim.begin_new_game(&ScriptContext {
+            variables: &variables,
+        });
+        started_quests(&mut sim)
+    };
+    let raised: Vec<String> = logs
+        .drain()
+        .lines()
+        .filter(|line| line.contains("engine event"))
+        .map(str::to_owned)
+        .collect();
 
     assert_eq!(before, Vec::<String>::new());
+    assert_eq!(raised.len(), 3, "{raised:?}");
+    assert!(
+        raised[0].contains("AIPL started")
+            && raised[1].contains("CLOC started")
+            && raised[2].contains("REMP started"),
+        "{raised:?}"
+    );
     assert_eq!(holds.len(), 3, "{holds:?}");
     assert!(holds[0].contains("AIPL") && holds[1].contains("CLOC") && holds[2].contains("REMP"));
     assert_eq!(at_the_begin, [Q2, Q1, Q3]);
+}
+
+#[test]
+fn an_engine_event_without_a_story_manager_is_logged_as_raising_nothing() {
+    let mut sim = sim_without_story_manager(&world_rows());
+    sim.begin_new_game(&ScriptContext::without_scripts());
+    let logs = SharedBuffer::default();
+
+    {
+        let _capture = logs.capture("debug");
+        sim.observe_player_place(&old_place());
+        sim.observe_player_place(&new_place());
+    }
+    let raised: Vec<String> = logs
+        .drain()
+        .lines()
+        .filter(|line| line.contains("engine event"))
+        .map(str::to_owned)
+        .collect();
+
+    assert_eq!(raised.len(), 1, "{raised:?}");
+    assert!(raised[0].contains("CLOC raised nothing"), "{raised:?}");
 }
 
 #[test]
