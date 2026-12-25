@@ -131,6 +131,9 @@ const ROUTE_REST_BEFORE_SECONDS: f32 = 1.0;
 const ROUTE_FORWARD_HELD_SECONDS: f32 = 1.94;
 const ROUTE_REST_AFTER_SECONDS: f32 = 7.0;
 const ROUTE_LEAF_PRINT_REST_TICK: u32 = 100;
+/// The leaves are printed after each of the first steps: the ragdoll's fold into its rest pose runs
+/// for a few steps after it is built, and this range, the test's own, is longer than that.
+const ROUTE_LEAF_PRINT_FIRST_STEPS: u32 = 8;
 
 /// The band within which the capsule counts as resting against a body, in controller offsets: the
 /// controller leaves one offset from a surface, the second absorbs the reading of the cast. The
@@ -293,14 +296,15 @@ fn run_the_route_line(spawn_y_game: f32) -> RouteRun {
     let mut crossed_the_plane = false;
     for step in 0..total {
         if step == key_down {
+            print_leaves(&sim, &hinges, "key-down, before the first step with input");
             hold(&mut sim, running(west_yaw));
         }
         if step == key_up {
             hold(&mut sim, PlayerInput::default());
         }
         tick(&mut sim, 1);
-        if step == 0 {
-            print_leaves(&sim, &hinges, "the first tick");
+        if step < ROUTE_LEAF_PRINT_FIRST_STEPS {
+            print_leaves(&sim, &hinges, &format!("step {step}"));
         }
         if !crossed_the_plane && position(&sim).x < plane_x {
             crossed_the_plane = true;
