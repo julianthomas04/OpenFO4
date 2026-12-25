@@ -1,5 +1,6 @@
-# OpenFO4
-Version 0.3.0-alpha
+<p align="center">
+    <image src="assets/title_0.4.0.png" width="800">
+</p>
 
 ## About
 OpenFO4 aims to rewrite the engine of Fallout 4 to achieve greater performance, higher stability, fewer bugs, and improved modability. It uses the Fallout 4 assets but apart from that, everything else is new.
