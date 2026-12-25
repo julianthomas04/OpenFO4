@@ -7,13 +7,14 @@
 
 use std::sync::Arc;
 
-use glam::Vec3;
-
+use glam::{Quat, Vec3};
+use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::details::ShapeCastOptions;
 use rapier3d::prelude::{Capsule, ImpulseJointHandle, Pose};
 
 use super::collision::{CellColliderBatch, ObjectColliderGroup};
 use super::commands::{PlayerInput, SimCommand};
+use super::dynamic_contact::CONTACT_PREDICTION_SKINS;
 use super::mirror::static_scene_query_filter;
 use super::player::{PLAYER_SHAPE, WALKING_LIMITS};
 use super::test_world::{hold, position, running, tick};
@@ -130,6 +131,7 @@ const ROUTE_LINES_Y_GAME: [f32; 3] = [-260.0, -275.0, -281.0];
 const ROUTE_REST_BEFORE_SECONDS: f32 = 1.0;
 const ROUTE_FORWARD_HELD_SECONDS: f32 = 1.94;
 const ROUTE_REST_AFTER_SECONDS: f32 = 7.0;
+const ROUTE_LEAF_PRINT_REST_TICK: u32 = 100;
 
 fn ticks_of(seconds: f32) -> u32 {
     (seconds / FIXED_DT).round() as u32
@@ -141,19 +143,64 @@ fn hinge_anchor(sim: &SimWorld, joint: ImpulseJointHandle) -> Vec3 {
     (world.bodies[joint.body1()].position() * joint.data.local_frame1).translation
 }
 
-/// The x of the plane through the two hinges nearest to `from` among those west of it.
-fn hinge_plane_x_west_of(sim: &SimWorld, from: Vec3) -> f32 {
-    let mut hinges: Vec<Vec3> = sim
+/// The two hinges nearest to `from` among those west of it: the gate the player runs into.
+fn gate_hinges_west_of(sim: &SimWorld, from: Vec3) -> [ImpulseJointHandle; 2] {
+    let mut hinges: Vec<(ImpulseJointHandle, Vec3)> = sim
         .physics
         .world
         .impulse_joints
         .iter()
-        .map(|(handle, _)| hinge_anchor(sim, handle))
-        .filter(|anchor| anchor.x < from.x)
+        .map(|(handle, _)| (handle, hinge_anchor(sim, handle)))
+        .filter(|(_, anchor)| anchor.x < from.x)
         .collect();
-    hinges.sort_by(|a, b| a.distance(from).total_cmp(&b.distance(from)));
+    hinges.sort_by(|a, b| a.1.distance(from).total_cmp(&b.1.distance(from)));
     assert!(hinges.len() >= 2, "fewer than two hinges west of the spawn");
-    (hinges[0].x + hinges[1].x) / 2.0
+    [hinges[0].0, hinges[1].0]
+}
+
+/// The x of the plane through the gate's two hinges.
+fn hinge_plane_x(sim: &SimWorld, hinges: &[ImpulseJointHandle; 2]) -> f32 {
+    hinges
+        .map(|hinge| hinge_anchor(sim, hinge).x)
+        .iter()
+        .sum::<f32>()
+        / 2.0
+}
+
+/// The leaf of a hinge: its rotation about the hinge axis in radians, its world box in game units
+/// (centre and half extents) and its exact linear and angular velocity.
+fn leaf_sample(sim: &SimWorld, hinge: ImpulseJointHandle) -> (f32, Vec3, Vec3, Vec3, Vec3) {
+    let world = &sim.physics.world;
+    let joint = world.impulse_joints.get(hinge).expect("the joint exists");
+    let (parent, child) = (&world.bodies[joint.body1()], &world.bodies[joint.body2()]);
+    let parent_frame: Quat = *parent.rotation() * joint.data.local_frame1.rotation;
+    let child_frame: Quat = *child.rotation() * joint.data.local_frame2.rotation;
+    let relative = parent_frame.inverse() * child_frame;
+    let angle = 2.0 * relative.x.atan2(relative.w);
+    let bounds = child
+        .colliders()
+        .iter()
+        .map(|&collider| world.colliders[collider].compute_aabb())
+        .reduce(|bounds, other| bounds.merged(&other))
+        .expect("a leaf has a collider");
+    let units = bethesda_space::UNITS_FROM_ENGINE;
+    (
+        angle,
+        bethesda_space::position_from_engine(bounds.center()),
+        bethesda_space::axes_from_engine(bounds.half_extents()).abs() * units,
+        child.linvel(),
+        child.angvel(),
+    )
+}
+
+fn print_leaves(sim: &SimWorld, hinges: &[ImpulseJointHandle; 2], when: &str) {
+    for hinge in hinges {
+        let (angle, centre, half, linvel, angvel) = leaf_sample(sim, *hinge);
+        println!(
+            "  leaf at {when}: rotation {angle:.4} rad, box centre {centre} half {half} game, linvel [{:e}, {:e}, {:e}], angvel [{:e}, {:e}, {:e}]",
+            linvel.x, linvel.y, linvel.z, angvel.x, angvel.y, angvel.z
+        );
+    }
 }
 
 /// What the capsule at rest touches to its west, as the controller's own cast through the static
@@ -170,9 +217,10 @@ fn file_stem(path: &str) -> String {
     name.split('.').next().unwrap_or(name).to_lowercase()
 }
 
-/// The first non-dynamic body west of the capsule resting at `rest`, within the contact band
-/// beyond the offset the controller keeps from every surface (one more offset: the controller's
-/// own band, so a capsule held further off any body has no contact).
+/// The first non-dynamic body west of the capsule resting at `rest`, within the band the shove
+/// pass counts as touching (`CONTACT_PREDICTION_SKINS` skins, the controller's offset being the
+/// skin): the engine's own horizontal contact band. A capsule held further off every body has no
+/// contact. The controller rests at one offset from a surface, inside the band.
 fn contact_west_of_rest(sim: &SimWorld, rest: Vec3) -> Option<RestContact> {
     let [low, high] = PLAYER_SHAPE.segment();
     let capsule = Capsule::new(low, high, PLAYER_SHAPE.radius());
@@ -187,7 +235,7 @@ fn contact_west_of_rest(sim: &SimWorld, rest: Vec3) -> Option<RestContact> {
             ShapeCastOptions {
                 target_distance: 0.0,
                 stop_at_penetration: false,
-                max_time_of_impact: 2.0 * WALKING_LIMITS.offset,
+                max_time_of_impact: WALKING_LIMITS.offset * CONTACT_PREDICTION_SKINS,
                 compute_impact_geometry_on_penetration: true,
             },
         )?;
@@ -202,12 +250,14 @@ fn contact_west_of_rest(sim: &SimWorld, rest: Vec3) -> Option<RestContact> {
         reference: reference.unwrap_or_else(|| "none".to_owned()),
     })
 }
+
 struct RouteRun {
     crossed_the_plane: bool,
     plane_x: f32,
     rest_x: f32,
     contact: Option<RestContact>,
 }
+
 /// A player in the whole cell runs west from `spawn_y_game` by holding forward at the default
 /// pace, releases it and rests.
 fn run_the_route_line(spawn_y_game: f32) -> RouteRun {
@@ -231,7 +281,8 @@ fn run_the_route_line(spawn_y_game: f32) -> RouteRun {
         bethesda_space::position_to_engine(ROUTE_SPAWN_X_GAME, spawn_y_game, ROUTE_SPAWN_Z_GAME);
     sim.apply(SimCommand::SpawnPlayer { pos: spawn });
     tick(&mut sim, 1);
-    let plane_x = hinge_plane_x_west_of(&sim, spawn);
+    let hinges = gate_hinges_west_of(&sim, spawn);
+    let plane_x = hinge_plane_x(&sim, &hinges);
 
     let west_yaw = Vec3::NEG_X.z.atan2(Vec3::NEG_X.x);
     let key_down = ticks_of(ROUTE_REST_BEFORE_SECONDS);
@@ -246,7 +297,20 @@ fn run_the_route_line(spawn_y_game: f32) -> RouteRun {
             hold(&mut sim, PlayerInput::default());
         }
         tick(&mut sim, 1);
-        crossed_the_plane |= position(&sim).x < plane_x;
+        if step == 0 {
+            print_leaves(&sim, &hinges, "the first tick");
+        }
+        if !crossed_the_plane && position(&sim).x < plane_x {
+            crossed_the_plane = true;
+            print_leaves(&sim, &hinges, &format!("the plane-crossing tick {step}"));
+        }
+        if step == key_up + ROUTE_LEAF_PRINT_REST_TICK {
+            print_leaves(
+                &sim,
+                &hinges,
+                &format!("rest tick {ROUTE_LEAF_PRINT_REST_TICK}"),
+            );
+        }
     }
     let rest = position(&sim);
     RouteRun {

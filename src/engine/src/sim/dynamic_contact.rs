@@ -25,7 +25,7 @@ const PUSH_DAMPING: f32 = 0.9;
 /// and as extra closing speed on the body (Jolt's `cPenetrationResolution`).
 const PENETRATION_RESOLUTION: f32 = 0.4;
 /// Contacts are gathered this many skins out so a stopped character keeps seeing the body.
-const CONTACT_PREDICTION_SKINS: f32 = 1.5;
+pub(super) const CONTACT_PREDICTION_SKINS: f32 = 1.5;
 /// Height above the feet, in skins, below which a body is ground rather than an obstacle.
 const FOOT_BAND_SKINS: f32 = 2.0;
 
