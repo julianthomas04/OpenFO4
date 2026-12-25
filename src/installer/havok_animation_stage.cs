@@ -29,7 +29,7 @@ namespace AssetConverter
 
         public sealed record Summary(
             int Creatures, int CreaturesFailed, int Skeletons, int ClipsOk, int ClipsFailed, int NonAnimationFiles,
-            int TracksDropped, int Packs, long Bytes, TimeSpan Elapsed, int BehaviorsConverted, int BehaviorsFailed,
+            int TracksDropped, int ReferenceFramesRejected, int Packs, long Bytes, TimeSpan Elapsed, int BehaviorsConverted, int BehaviorsFailed,
             int NonBehaviorFiles, IReadOnlyDictionary<string, int> OpaqueClasses, int GraphUnits);
 
         /// <summary>The .hkx files of the animation archive, as the staging extraction takes them; the archive's text files are left out.</summary>
@@ -105,7 +105,8 @@ namespace AssetConverter
             var summary = new Summary(
                 Creatures: units.Count, CreaturesFailed: failedCreatures, Skeletons: reports.Count,
                 ClipsOk: reports.Sum(r => r.ClipsOk), ClipsFailed: reports.Sum(r => r.ClipsFailed) + orphanClips.Sum(o => o.Count),
-                NonAnimationFiles: reports.Sum(r => r.NonAnimationFiles), TracksDropped: reports.Sum(r => r.TracksDropped), Packs: reports.Sum(r => r.Packs),
+                NonAnimationFiles: reports.Sum(r => r.NonAnimationFiles), TracksDropped: reports.Sum(r => r.TracksDropped),
+                ReferenceFramesRejected: reports.Sum(r => r.ReferenceFramesRejected), Packs: reports.Sum(r => r.Packs),
                 Bytes: reports.Sum(r => r.BytesWritten), Elapsed: timer.Elapsed,
                 BehaviorsConverted: behaviorReports.Sum(r => r.Converted), BehaviorsFailed: behaviorReports.Sum(r => r.Failed),
                 NonBehaviorFiles: behaviorReports.Sum(r => r.NotBehaviorFiles), OpaqueClasses: SumOpaqueClasses(behaviorReports),
@@ -113,7 +114,7 @@ namespace AssetConverter
             Console.WriteLine(
                 $"Havok animations: {summary.Creatures} creatures ({summary.CreaturesFailed} failed), {summary.Skeletons} skeletons, " +
                 $"{summary.ClipsOk} clips ok / {summary.ClipsFailed} failed, {summary.NonAnimationFiles} non-animation files skipped, {summary.TracksDropped} out-of-skeleton tracks dropped, " +
-                $"{summary.Packs} packs, {ByteFormat.Format(summary.Bytes)}, {summary.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)}s");
+                $"{summary.ReferenceFramesRejected} reference frames rejected, {summary.Packs} packs, {ByteFormat.Format(summary.Bytes)}, {summary.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)}s");
             Console.WriteLine(
                 $"Havok behaviors: {summary.BehaviorsConverted} files converted ({summary.GraphUnits} graph-only units without a skeleton), {summary.BehaviorsFailed} failed, {summary.NonBehaviorFiles} other .hkx files skipped, " +
                 $"{summary.OpaqueClasses.Values.Sum()} objects of {summary.OpaqueClasses.Count} classes kept opaque{OpaqueClassList(summary.OpaqueClasses)}");

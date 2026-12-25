@@ -4,7 +4,7 @@ namespace AssetConverter.Havok
 {
     public sealed record HavokCreatureReport(
         string Name, int SkeletonBones, int ClipsOk, int ClipsFailed, int NonAnimationFiles, int Packs, long BytesWritten,
-        IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, int TracksDropped,
+        IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, int TracksDropped, int ReferenceFramesRejected,
         HavokBehaviorReport Behaviors);
 
     /// <summary>
@@ -27,7 +27,8 @@ namespace AssetConverter.Havok
 
         private sealed record ClipSource(string Name, string Path, string Pack);
 
-        private sealed record ClipOutcome(ClipSource Source, IReadOnlyList<HavokClip>? Clips, string? Error, bool NonAnimation, string? Warning = null, int DroppedTracks = 0);
+        private sealed record ClipOutcome(ClipSource Source, IReadOnlyList<HavokClip>? Clips, string? Error, bool NonAnimation,
+            IReadOnlyList<string>? Warnings = null, int DroppedTracks = 0, int ReferenceFramesRejected = 0);
 
         /// <param name="AdditiveClips">The clips whose animation binding blend hint is additive or additiveDeprecated; every other clip is a normal pose clip.</param>
         /// <param name="ClipBlendHints">The blend hint of each clip, parallel to <paramref name="Clips"/>: normal, additive or additiveDeprecated.</param>
@@ -65,11 +66,12 @@ namespace AssetConverter.Havok
                 Errors: packResults.SelectMany(r => r.Errors).Concat(behaviors.Errors).ToList(),
                 Warnings: packResults.SelectMany(r => r.Warnings).Concat(behaviors.Warnings).ToList(),
                 TracksDropped: packResults.Sum(r => r.TracksDropped),
+                ReferenceFramesRejected: packResults.Sum(r => r.ReferenceFramesRejected),
                 Behaviors: behaviors);
         }
 
         private sealed record PackResult(PackIndexEntry? Index, long Bytes, int ClipsOk, int ClipsFailed, int NonAnimation, IReadOnlyList<string> Errors,
-            IReadOnlyList<string> Warnings, int TracksDropped);
+            IReadOnlyList<string> Warnings, int TracksDropped, int ReferenceFramesRejected);
 
         private static List<ClipSource> EnumerateClipSources(string animationsDir)
         {
@@ -134,6 +136,7 @@ namespace AssetConverter.Havok
             var errors = new List<string>();
             var warnings = new List<string>();
             int tracksDropped = 0;
+            int referenceFramesRejected = 0;
             var clipNames = new List<string>();
             var additiveClips = new List<string>();
             var blendHints = new List<string>();
@@ -144,8 +147,9 @@ namespace AssetConverter.Havok
             foreach (var outcome in DecodeInOrder(skeleton, sources, options))
             {
                 if (outcome.NonAnimation) nonAnimation++;
-                if (outcome.Warning is not null) warnings.Add(outcome.Warning);
+                if (outcome.Warnings is not null) warnings.AddRange(outcome.Warnings);
                 tracksDropped += outcome.DroppedTracks;
+                referenceFramesRejected += outcome.ReferenceFramesRejected;
                 if (outcome.Error is not null)
                 {
                     errors.Add(outcome.Error);
@@ -161,7 +165,7 @@ namespace AssetConverter.Havok
             }
 
             if (clipNames.Count == 0)
-                return new PackResult(null, 0, 0, decodeFailures, nonAnimation, errors, warnings, tracksDropped);
+                return new PackResult(null, 0, 0, decodeFailures, nonAnimation, errors, warnings, tracksDropped, referenceFramesRejected);
 
             string fileName = pack + PackSuffix;
             string path = Path.Combine(assetsOut, fileName);
@@ -172,9 +176,9 @@ namespace AssetConverter.Havok
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 errors.Add($"{pack}: pack not written: {e.GetType().Name}: {e.Message}");
-                return new PackResult(null, 0, 0, decodeFailures + clipNames.Count, nonAnimation, errors, warnings, tracksDropped);
+                return new PackResult(null, 0, 0, decodeFailures + clipNames.Count, nonAnimation, errors, warnings, tracksDropped, referenceFramesRejected);
             }
-            return new PackResult(new PackIndexEntry(fileName, clipNames, additiveClips, blendHints), new FileInfo(path).Length, clipNames.Count, decodeFailures, nonAnimation, errors, warnings, tracksDropped);
+            return new PackResult(new PackIndexEntry(fileName, clipNames, additiveClips, blendHints), new FileInfo(path).Length, clipNames.Count, decodeFailures, nonAnimation, errors, warnings, tracksDropped, referenceFramesRejected);
         }
 
         private static string BlendHintName(HavokBlendHint hint) => hint switch
@@ -234,6 +238,7 @@ namespace AssetConverter.Havok
                     return new ClipOutcome(source, null, null, NonAnimation: true);
 
                 var clips = new List<HavokClip>();
+                var rejections = new List<string>();
                 int dropped = 0;
                 foreach (var built in HavokClipBuilder.BuildAll(file, source.Name))
                 {
@@ -243,10 +248,14 @@ namespace AssetConverter.Havok
                     HavokGltfWriter.RequireWritable(skeleton, clip);
                     clips.Add(clip);
                     dropped += clipDropped;
+                    if (clip.ReferenceFrameProblem is not null)
+                        rejections.Add($"{clip.Name}: reference frame rejected, converted without body travel: {clip.ReferenceFrameProblem}");
                 }
-                string? warning = dropped == 0 ? null
-                    : $"{source.Name}: dropped {dropped} track(s) driving bones beyond the {skeleton.BoneNames.Count}-bone skeleton (clip authored for a larger skeleton)";
-                return new ClipOutcome(source, clips, null, NonAnimation: false, warning, dropped);
+                var warnings = new List<string>();
+                if (dropped > 0)
+                    warnings.Add($"{source.Name}: dropped {dropped} track(s) driving bones beyond the {skeleton.BoneNames.Count}-bone skeleton (clip authored for a larger skeleton)");
+                warnings.AddRange(rejections);
+                return new ClipOutcome(source, clips, null, NonAnimation: false, warnings, dropped, rejections.Count);
             }
             catch (HavokException e)
             {

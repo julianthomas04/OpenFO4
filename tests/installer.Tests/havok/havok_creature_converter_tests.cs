@@ -56,10 +56,11 @@ namespace InstallerTests.Havok
             return this;
         }
 
-        public CreatureFixture WithClip(string relativePath, string skeletonName = "Root", short[]? trackToBone = null, int frames = 3, byte blendHint = 0)
+        public CreatureFixture WithClip(string relativePath, string skeletonName = "Root", short[]? trackToBone = null, int frames = 3, byte blendHint = 0,
+            HkReferenceFrameSpec? referenceFrame = null)
         {
             var map = trackToBone ?? [0, 1, 2];
-            var animation = new HkInterleavedSpec(Duration: frames - 1, Tracks: map.Length, Frames: frames);
+            var animation = new HkInterleavedSpec(Duration: frames - 1, Tracks: map.Length, Frames: frames) { ReferenceFrame = referenceFrame };
             WriteSource("Animations/" + relativePath, HkaFile.Build([], [new HkBindingSpec(skeletonName, map, blendHint, animation)]));
             return this;
         }
@@ -228,6 +229,77 @@ namespace InstallerTests.Havok
             Assert.Contains("dropped 1 track", Assert.Single(report.Warnings), StringComparison.Ordinal);
             Assert.Equal(1, report.ClipsOk);
         }
+
+        [Fact]
+        public void Convert_ClipWithAReferenceFrame_WritesItIntoThePack()
+        {
+            using var fx = new CreatureFixture().WithSkeleton().WithRenderSkeleton()
+                .WithClip("Door.hkx", referenceFrame: new HkReferenceFrameSpec(2f, [new(0, 0, 0, 0), new(1, 2, 3, 0), new(4, 5, 6, 0)]));
+
+            fx.Convert(ct: Ct);
+
+            var key = HavokTestData.ReferenceFrameKey(ModelRoot.Load(Path.Combine(fx.CreatureOutput, "root.anims.glb")));
+            Assert.Equal(3, HavokTestData.ReferenceFrameSamples(key).Length / 4);
+        }
+
+        [Fact]
+        public void Convert_ClipWithARejectedReferenceFrame_ConvertsTheClip()
+        {
+            using var fx = new CreatureFixture().WithSkeleton().WithRenderSkeleton().WithClip("Door.hkx", referenceFrame: RejectedReferenceFrame);
+
+            var report = fx.Convert(ct: Ct);
+
+            Assert.Equal((1, 0), (report.ClipsOk, report.ClipsFailed));
+        }
+
+        [Fact]
+        public void Convert_ClipWithARejectedReferenceFrame_WritesStateRejected()
+        {
+            using var fx = new CreatureFixture().WithSkeleton().WithRenderSkeleton().WithClip("Door.hkx", referenceFrame: RejectedReferenceFrame);
+
+            fx.Convert(ct: Ct);
+
+            string extras = ModelRoot.Load(Path.Combine(fx.CreatureOutput, "root.anims.glb")).LogicalAnimations.Single().Extras.ToJsonString();
+            Assert.Contains("\"state\":\"rejected\"", extras, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void Convert_ClipWithARejectedReferenceFrame_WarnsWithTheClipNameAndTheReason()
+        {
+            using var fx = new CreatureFixture().WithSkeleton().WithRenderSkeleton().WithClip("Door.hkx", referenceFrame: RejectedReferenceFrame);
+
+            var report = fx.Convert(ct: Ct);
+
+            Assert.Equal(
+                "Door: reference frame rejected, converted without body travel: extracted motion is a hkaMysteryFrame, expected hkaDefaultAnimatedReferenceFrame",
+                Assert.Single(report.Warnings));
+        }
+
+        [Fact]
+        public void Convert_ClipWithARejectedReferenceFrame_CountsIt()
+        {
+            using var fx = new CreatureFixture().WithSkeleton().WithRenderSkeleton().WithClip("Door.hkx", referenceFrame: RejectedReferenceFrame);
+
+            var report = fx.Convert(ct: Ct);
+
+            Assert.Equal(1, report.ReferenceFramesRejected);
+        }
+
+        [Fact]
+        public void Convert_ClipWithDroppedTracksAndARejectedReferenceFrame_ReportsBothWarnings()
+        {
+            using var fx = new CreatureFixture().WithSkeleton().WithRenderSkeleton()
+                .WithClip("Human.hkx", trackToBone: [0, 1, 2, 50], referenceFrame: RejectedReferenceFrame);
+
+            var report = fx.Convert(ct: Ct);
+
+            Assert.Collection(report.Warnings,
+                warning => Assert.Contains("dropped 1 track", warning, StringComparison.Ordinal),
+                warning => Assert.Contains("reference frame rejected", warning, StringComparison.Ordinal));
+        }
+
+        private static HkReferenceFrameSpec RejectedReferenceFrame =>
+            new(2f, [new(0, 0, 0, 0), new(1, 2, 3, 0), new(4, 5, 6, 0)]) { ClassName = "hkaMysteryFrame" };
 
         [Fact]
         public void Convert_UnitWithoutRenderSkeleton_ThrowsRenderSkeletonMissing()

@@ -34,6 +34,12 @@ namespace AssetConverter.Havok
         public required HavokAnimation Animation { get; init; }
     }
 
+    /// <summary>The extracted root motion of an animation: rows of (x, y, z, yaw), x, y and z in game units and yaw in radians, spread evenly over <paramref name="Duration"/>.</summary>
+    public sealed record HavokReferenceFrame(float Duration, IReadOnlyList<Vector4> Rows)
+    {
+        public bool IsFinite => float.IsFinite(Duration) && Rows.All(row => float.IsFinite(row.X) && float.IsFinite(row.Y) && float.IsFinite(row.Z) && float.IsFinite(row.W));
+    }
+
     public abstract class HavokAnimation
     {
         public required string ClassName { get; init; }
@@ -42,6 +48,12 @@ namespace AssetConverter.Havok
         public int FrameCount { get; init; }
         public float FrameDuration { get; init; }
         public required IReadOnlyList<HavokAnnotationTrack> AnnotationTracks { get; init; }
+
+        /// <summary>Null when the animation has no extracted motion or it was rejected.</summary>
+        public HavokReferenceFrame? ReferenceFrame { get; init; }
+
+        /// <summary>Why the extracted motion was rejected; null unless it was.</summary>
+        public string? ReferenceFrameProblem { get; init; }
 
         /// <summary>Samples every transform track at every frame: result[track][frame].</summary>
         public abstract HavokTransform[][] SampleTracks();
@@ -109,5 +121,7 @@ namespace AssetConverter.Havok
         public string? OriginalSkeletonName { get; init; }
         public required IReadOnlyList<HavokClipTrack> Tracks { get; init; }
         public required IReadOnlyList<HavokAnnotation> Annotations { get; init; }
+        public HavokReferenceFrame? ReferenceFrame { get; init; }
+        public string? ReferenceFrameProblem { get; init; }
     }
 }

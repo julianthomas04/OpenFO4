@@ -1,7 +1,5 @@
 using AssetConverter.Havok;
 using AssetConverter.Havok.Behavior;
-using SharpBSABA2;
-using SharpBSABA2.BA2Util;
 using Xunit;
 
 namespace InstallerTests.Havok
@@ -22,26 +20,15 @@ namespace InstallerTests.Havok
         private static List<(string Path, TDocument Document)> ConvertAll<TDocument>(HavokBehaviorFileKind kind)
             where TDocument : IBehaviorDocument
         {
-            string? game = Environment.GetEnvironmentVariable("OPENFO4_FO4_PATH");
-            Assert.SkipWhen(string.IsNullOrEmpty(game), "OPENFO4_FO4_PATH names no Fallout 4 install.");
             var graphs = new List<(string, TDocument)>();
             foreach (string archive in Archives)
             {
-                var ba2 = new BA2(Path.Combine(game!, "Data", archive));
-                try
+                foreach (var (path, data) in RealInstallArchives.ReadHkxFiles(archive, _ => true))
                 {
-                    foreach (ArchiveEntry entry in ba2.Files.Where(e => e.FullPath.EndsWith(".hkx", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        using var stream = entry.GetDataStream();
-                        var pack = HavokPackfile.Load(stream.ToArray());
-                        if (HavokBehaviorConverter.DetectKind(pack) != kind) continue;
-                        var conversion = HavokBehaviorConverter.Convert(pack, entry.FullPath, [], BehaviorDecoderRegistry.Default);
-                        graphs.Add((entry.FullPath, Assert.IsType<TDocument>(conversion.Document)));
-                    }
-                }
-                finally
-                {
-                    ba2.Close();
+                    var pack = HavokPackfile.Load(data);
+                    if (HavokBehaviorConverter.DetectKind(pack) != kind) continue;
+                    var conversion = HavokBehaviorConverter.Convert(pack, path, [], BehaviorDecoderRegistry.Default);
+                    graphs.Add((path, Assert.IsType<TDocument>(conversion.Document)));
                 }
             }
             return graphs;

@@ -217,8 +217,24 @@ namespace InstallerTests.Havok
 
     internal sealed record HkAnnotationSpec(string TrackName, (float Time, string Text)[] Annotations);
 
-    /// <summary>Common fields every animation object carries (duration, track count, annotation tracks).</summary>
-    internal abstract record HkAnimationSpec(float Duration, int Tracks, HkAnnotationSpec[]? Annotations = null);
+    /// <summary>The object an animation's extracted motion pointer targets: up and forward axes, duration and rows of (x, y, z, yaw).</summary>
+    internal sealed record HkReferenceFrameSpec(float Duration, Vector4[] Rows)
+    {
+        public string ClassName { get; init; } = "hkaDefaultAnimatedReferenceFrame";
+
+        public Vector3 Up { get; init; } = Vector3.UnitZ;
+
+        public Vector3 Forward { get; init; } = Vector3.UnitY;
+
+        /// <summary>Written as the array's element count instead of the rows' length, to build truncated arrays.</summary>
+        public int? DeclaredRowCount { get; init; }
+    }
+
+    /// <summary>Common fields every animation object carries (duration, track count, annotation tracks); the reference frame is optional and absent by default (a null extracted motion pointer).</summary>
+    internal abstract record HkAnimationSpec(float Duration, int Tracks, HkAnnotationSpec[]? Annotations = null)
+    {
+        public HkReferenceFrameSpec? ReferenceFrame { get; init; }
+    }
 
     internal sealed record HkInterleavedSpec(float Duration, int Tracks, int Frames, HkAnnotationSpec[]? Annotations = null)
         : HkAnimationSpec(Duration, Tracks, Annotations);
@@ -239,6 +255,10 @@ namespace InstallerTests.Havok
     /// <summary>Assembles an hkRootLevelContainer / hkaAnimationContainer packfile out of skeletons and bindings.</summary>
     internal static class HkaFile
     {
+        private const int ExtractedMotionField = 0x20;
+        private const int ReferenceFrameObjectSize = 0x60;
+        private const int ReferenceFrameRowSize = 16;
+
         public static byte[] Build(IReadOnlyList<(string Name, HkBone[] Bones)> skeletons, IReadOnlyList<HkBindingSpec> bindings,
             Action<HkxBuilder, HkaLayout>? tweak = null)
         {
@@ -312,13 +332,38 @@ namespace InstallerTests.Havok
             return binding;
         }
 
-        private static int WriteAnimation(HkxBuilder b, HkAnimationSpec spec) => spec switch
+        private static int WriteAnimation(HkxBuilder b, HkAnimationSpec spec)
         {
-            HkInterleavedSpec s => WriteInterleaved(b, s),
-            HkSplineSpec s => WriteSpline(b, s),
-            HkLosslessSpec s => WriteLossless(b, s),
-            _ => throw new ArgumentOutOfRangeException(nameof(spec)),
-        };
+            int animation = spec switch
+            {
+                HkInterleavedSpec s => WriteInterleaved(b, s),
+                HkSplineSpec s => WriteSpline(b, s),
+                HkLosslessSpec s => WriteLossless(b, s),
+                _ => throw new ArgumentOutOfRangeException(nameof(spec)),
+            };
+            if (spec.ReferenceFrame is { } referenceFrame)
+                b.ObjectPtr(animation + ExtractedMotionField, WriteReferenceFrame(b, referenceFrame));
+            return animation;
+        }
+
+        private static int WriteReferenceFrame(HkxBuilder b, HkReferenceFrameSpec s)
+        {
+            int obj = b.NewObject(s.ClassName, ReferenceFrameObjectSize);
+            b.Vec3(obj + 0x20, s.Up);
+            b.Vec3(obj + 0x30, s.Forward);
+            b.F32(obj + 0x40, s.Duration);
+            int rows = b.Array(obj + 0x48, ReferenceFrameRowSize, s.Rows.Length);
+            for (int i = 0; i < s.Rows.Length; i++)
+            {
+                b.F32(rows + i * ReferenceFrameRowSize, s.Rows[i].X);
+                b.F32(rows + i * ReferenceFrameRowSize + 4, s.Rows[i].Y);
+                b.F32(rows + i * ReferenceFrameRowSize + 8, s.Rows[i].Z);
+                b.F32(rows + i * ReferenceFrameRowSize + 12, s.Rows[i].W);
+            }
+            if (s.DeclaredRowCount is { } declared)
+                b.U32(obj + 0x50, (uint)declared);
+            return obj;
+        }
 
         private static int WriteInterleaved(HkxBuilder b, HkInterleavedSpec s)
         {

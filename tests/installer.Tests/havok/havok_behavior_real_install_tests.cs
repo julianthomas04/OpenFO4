@@ -1,7 +1,5 @@
 using AssetConverter.Havok;
 using AssetConverter.Havok.Behavior;
-using SharpBSABA2;
-using SharpBSABA2.BA2Util;
 using Xunit;
 
 namespace InstallerTests.Havok
@@ -20,30 +18,15 @@ namespace InstallerTests.Havok
 
         private static readonly Lazy<Dictionary<string, byte[]>> FirstPersonFiles = new(ReadFirstPersonFiles);
 
-        private static Dictionary<string, byte[]> ReadFirstPersonFiles()
+        private static Dictionary<string, byte[]> ReadFirstPersonFiles() =>
+            RealInstallArchives.ReadHkxFiles(Archive, IsFirstPersonFile)
+                .ToDictionary(file => file.Path.Replace('/', '\\'), file => file.Data, StringComparer.OrdinalIgnoreCase);
+
+        private static bool IsFirstPersonFile(string archivePath)
         {
-            string? game = Environment.GetEnvironmentVariable("OPENFO4_FO4_PATH");
-            Assert.SkipWhen(string.IsNullOrEmpty(game), "OPENFO4_FO4_PATH names no Fallout 4 install.");
-            var ba2 = new BA2(Path.Combine(game!, "Data", Archive));
-            try
-            {
-                var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-                foreach (ArchiveEntry entry in ba2.Files)
-                {
-                    string path = entry.FullPath.Replace('/', '\\');
-                    if (!path.StartsWith(FirstPersonFolder, StringComparison.OrdinalIgnoreCase)
-                        || path.StartsWith(AnimationsFolder, StringComparison.OrdinalIgnoreCase)
-                        || !path.EndsWith(".hkx", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    using var data = entry.GetDataStream();
-                    files.Add(path, data.ToArray());
-                }
-                return files;
-            }
-            finally
-            {
-                ba2.Close();
-            }
+            string path = archivePath.Replace('/', '\\');
+            return path.StartsWith(FirstPersonFolder, StringComparison.OrdinalIgnoreCase)
+                && !path.StartsWith(AnimationsFolder, StringComparison.OrdinalIgnoreCase);
         }
 
         private static IReadOnlyList<string> BoneNames() =>
