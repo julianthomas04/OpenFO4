@@ -14,7 +14,6 @@ use rapier3d::prelude::{Capsule, ImpulseJointHandle, Pose};
 
 use super::collision::{CellColliderBatch, ObjectColliderGroup};
 use super::commands::{PlayerInput, SimCommand};
-use super::dynamic_contact::CONTACT_PREDICTION_SKINS;
 use super::mirror::static_scene_query_filter;
 use super::player::{PLAYER_SHAPE, WALKING_LIMITS};
 use super::test_world::{hold, position, running, tick};
@@ -133,6 +132,11 @@ const ROUTE_FORWARD_HELD_SECONDS: f32 = 1.94;
 const ROUTE_REST_AFTER_SECONDS: f32 = 7.0;
 const ROUTE_LEAF_PRINT_REST_TICK: u32 = 100;
 
+/// The band within which the capsule counts as resting against a body, in controller offsets: the
+/// controller leaves one offset from a surface, the second absorbs the reading of the cast. The
+/// weight of the assertion is on which body the cast hits, not on this length.
+const RESTING_BAND_IN_OFFSETS: f32 = 2.0;
+
 fn ticks_of(seconds: f32) -> u32 {
     (seconds / FIXED_DT).round() as u32
 }
@@ -217,10 +221,8 @@ fn file_stem(path: &str) -> String {
     name.split('.').next().unwrap_or(name).to_lowercase()
 }
 
-/// The first non-dynamic body west of the capsule resting at `rest`, within the band the shove
-/// pass counts as touching (`CONTACT_PREDICTION_SKINS` skins, the controller's offset being the
-/// skin): the engine's own horizontal contact band. A capsule held further off every body has no
-/// contact. The controller rests at one offset from a surface, inside the band.
+/// The first non-dynamic body west of the capsule resting at `rest`, within `RESTING_BAND_IN_OFFSETS`.
+/// A capsule held further off every body has no contact.
 fn contact_west_of_rest(sim: &SimWorld, rest: Vec3) -> Option<RestContact> {
     let [low, high] = PLAYER_SHAPE.segment();
     let capsule = Capsule::new(low, high, PLAYER_SHAPE.radius());
@@ -235,7 +237,7 @@ fn contact_west_of_rest(sim: &SimWorld, rest: Vec3) -> Option<RestContact> {
             ShapeCastOptions {
                 target_distance: 0.0,
                 stop_at_penetration: false,
-                max_time_of_impact: WALKING_LIMITS.offset * CONTACT_PREDICTION_SKINS,
+                max_time_of_impact: WALKING_LIMITS.offset * RESTING_BAND_IN_OFFSETS,
                 compute_impact_geometry_on_penetration: true,
             },
         )?;
