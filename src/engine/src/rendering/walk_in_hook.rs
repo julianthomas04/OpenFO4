@@ -331,6 +331,47 @@ mod tests {
     }
 
     #[test]
+    fn it_does_not_cross_while_the_world_is_unrevealed_after_the_placement() {
+        let mut hook = hook("A");
+        let before_the_reveal = HookFrame {
+            world: SPAWNED_BEFORE_THE_REVEAL,
+            ..idle()
+        };
+        assert_eq!(hook.tick(idle()), action("place", "A"));
+
+        let unrevealed: Vec<_> = (0..SETTLE_FRAMES + 5)
+            .map(|_| hook.tick(before_the_reveal))
+            .collect();
+
+        assert_eq!(
+            unrevealed,
+            vec![HookAction::None; (SETTLE_FRAMES + 5) as usize]
+        );
+        assert_eq!(next_action(&mut hook, idle()), action("cross", "A"));
+    }
+
+    #[test]
+    fn it_does_not_report_the_arrival_while_the_world_is_unrevealed() {
+        let mut hook = hook("A");
+        let before_the_reveal = HookFrame {
+            world: SPAWNED_BEFORE_THE_REVEAL,
+            ..idle()
+        };
+        placed_and_crossing(&mut hook);
+        assert_eq!(hook.tick(firing("A")), action("fired", "A"));
+
+        let unrevealed: Vec<_> = (0..SETTLE_FRAMES + 5)
+            .map(|_| hook.tick(before_the_reveal))
+            .collect();
+
+        assert_eq!(
+            unrevealed,
+            vec![HookAction::None; (SETTLE_FRAMES + 5) as usize]
+        );
+        assert_eq!(next_action(&mut hook, idle()), action("arrived", "A"));
+    }
+
+    #[test]
     fn a_door_that_never_fires_is_reported_and_the_next_one_follows() {
         let mut hook = hook("A,B");
         placed_and_crossing(&mut hook);

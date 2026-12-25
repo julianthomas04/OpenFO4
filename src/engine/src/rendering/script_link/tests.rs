@@ -8440,6 +8440,25 @@ mod sound_wait {
     }
 
     #[test]
+    fn completing_a_sound_wait_no_script_stack_waits_on_is_a_warning() {
+        let mut link = user("PlayAndWait", Host::Loops);
+        link.apply(vec![ScriptEffect::SoundWait {
+            token: crate::papyrus::LatentToken(999),
+            id: 1,
+            seconds: None,
+        }]);
+        link.sounds_cut();
+
+        let (_, log) = log_while(|| run(&mut link));
+
+        assert_eq!(
+            log.lines_at(tracing::Level::WARN),
+            ["no script waits on the latent token LatentToken(999)"]
+        );
+        assert_eq!(log.lines_at(tracing::Level::ERROR), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_looping_sound_holds_the_script_until_the_sounds_are_cut() {
         let mut link = user("PlayAndWait", Host::Loops);
         activate(&mut link);

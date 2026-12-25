@@ -131,6 +131,16 @@ mod tests {
         full_ring_complete: bool,
         budget: Duration,
     ) -> Readiness {
+        readiness_with(sim, commands, full_ring_complete, budget, false)
+    }
+
+    fn readiness_with(
+        sim: &mut SimWorld,
+        commands: Vec<SimCommand>,
+        full_ring_complete: bool,
+        budget: Duration,
+        scripts_held: bool,
+    ) -> Readiness {
         let settled = settle_colliders(sim, commands, budget);
         readiness(
             settled,
@@ -141,8 +151,19 @@ mod tests {
                 counts: StreamCounts::default(),
                 spawn_cell: SPAWN_CELL,
             },
-            false,
+            scripts_held,
         )
+    }
+
+    #[test]
+    fn the_readiness_carries_whether_the_scripts_hold_what_the_engine_raised() {
+        let mut sim = held_sim();
+
+        let held = readiness_with(&mut sim, Vec::new(), false, Duration::ZERO, true);
+        let released = readiness_with(&mut sim, Vec::new(), false, Duration::ZERO, false);
+
+        assert!(held.scripts_held);
+        assert!(!released.scripts_held);
     }
 
     #[test]

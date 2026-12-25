@@ -3,8 +3,8 @@
 
 use super::quest_seam::{quest, with_alias, with_stage};
 use super::*;
-use crate::assets::db::quests::Quest;
-use crate::assets::db::scripts::QuestAttachment;
+use crate::assets::db::quests::{LogEntry, Quest};
+use crate::assets::db::scripts::{QuestAttachment, ScriptFragment};
 use crate::papyrus::test_pex::float;
 use crate::papyrus::test_vm::wait;
 use crate::rendering::new_game::begin_when_ready;
@@ -22,6 +22,17 @@ fn start_game_quest() -> Quest {
     let mut start_game = with_stage(quest(START_GAME_QUEST), START_GAME_STAGE);
     start_game.flags = START_GAME_ENABLED;
     start_game
+}
+
+fn open_entry() -> LogEntry {
+    LogEntry {
+        row_id: 1,
+        index: 0,
+        flags: 0,
+        text: None,
+        next_quest: None,
+        conditions: Vec::new(),
+    }
 }
 
 fn quest_attachment(owner: &str, kind: &str, script: &str) -> QuestAttachment {
@@ -47,13 +58,24 @@ fn closed_link_of(
     attachments: Vec<QuestAttachment>,
     installed: Vec<Quest>,
 ) -> Linked {
+    closed_link_with_fragments(scripts, attachments, installed, Vec::new())
+}
+
+/// A closed link as `closed_link_of` makes it, whose quest stages run these fragments.
+fn closed_link_with_fragments(
+    scripts: Scripts,
+    attachments: Vec<QuestAttachment>,
+    installed: Vec<Quest>,
+    fragments: Vec<ScriptFragment>,
+) -> Linked {
     let link = ScriptLink::new(
         scripts.source(),
         Box::new(ScriptedRandom::silent()),
         enables(),
         Duration::from_millis(1),
     )
-    .with_quest_scripts(QuestScripts::from_attachments(attachments));
+    .with_quest_scripts(QuestScripts::from_attachments(attachments))
+    .with_stage_fragments(fragments);
     let mut linked = closed(link);
     super::quest_seam::install(&mut linked.sim, installed);
     linked.sim.set_quest_script_events(true);
@@ -197,7 +219,7 @@ mod clock {
         notify(func("OnTimer").param("aiTimerID", "Int"), text)
     }
 
-    fn timed<'a>(name: &'a str, parent: &str, seconds: f32) -> (&'a str, ObjectBuilder) {
+    pub(super) fn timed<'a>(name: &'a str, parent: &str, seconds: f32) -> (&'a str, ObjectBuilder) {
         let builder = script(name)
             .parent(parent)
             .function(start_timer(func("OnInit"), seconds))
@@ -214,7 +236,7 @@ mod clock {
 
     /// A start-game quest whose script is `quest_script`, and the reference `R` of a drawn cell
     /// whose script is `reference_script`.
-    fn quest_and_reference(
+    pub(super) fn quest_and_reference(
         (quest_name, quest_script): (&str, ObjectBuilder),
         (reference_name, reference_script): (&str, ObjectBuilder),
     ) -> Linked {
@@ -393,6 +415,8 @@ mod clock {
 
 mod gate {
     use super::*;
+    use crate::sim::QuestKey;
+    use crate::sim::quests::ScriptContext;
 
     /// The start-game quest with a script that does nothing, not attached yet.
     fn start_game_link() -> Linked {
@@ -448,15 +472,56 @@ mod gate {
         assert!(first);
         assert!(!second);
     }
+
+    #[test]
+    fn the_scripts_hold_what_the_engine_raised_until_they_are_released() {
+        let mut link = start_game_link();
+
+        let at_construction = link.holds_what_the_engine_raised();
+        begin_and_release(&mut link);
+        let after_the_release = link.holds_what_the_engine_raised();
+
+        assert!(at_construction, "not held at construction");
+        assert!(!after_the_release, "still held after the release");
+    }
+
+    #[test]
+    fn a_quest_event_recorded_before_the_begin_reaches_its_script_with_the_begin() {
+        let stage_listener = script("StageListener").parent("Quest").function(notify(
+            func("OnStageSet")
+                .param("auiStageID", "Int")
+                .param("auiItemID", "Int"),
+            "stage set",
+        ));
+        let mut link = closed_link(
+            base_types().add(stage_listener),
+            vec![quest_attachment(START_GAME_QUEST, "quest", "StageListener")],
+            Vec::new(),
+        );
+        assert!(
+            tick_until(&mut link, 0.0, 10, |link| link.quests_ready()),
+            "the quests never got ready"
+        );
+        link.sim
+            .quest_set_current_stage_id(
+                &QuestKey::new(START_GAME_QUEST),
+                i32::from(START_GAME_STAGE),
+                &ScriptContext::without_scripts(),
+            )
+            .expect("the start-game quest takes the stage before the begin");
+
+        let served = begin_and_release(&mut link);
+
+        assert_eq!(texts_of(&served), ["stage set"]);
+    }
 }
 
 mod trigger {
     //! A trigger crossed before the release is held and served after the begin's own work.
 
     use super::*;
-    use crate::assets::db::quests::{AliasFill, AliasKind, LogEntry, QuestCatalog};
+    use crate::assets::db::quests::{AliasFill, AliasKind, QuestCatalog};
     use crate::assets::db::scenes::{Scene, SceneCatalog, ScenePhase};
-    use crate::assets::db::scripts::ScriptFragment;
     use crate::sim::{QuestKey, RefTypes};
 
     const TRIGGERED_QUEST: &str = "0A0002:Test.esm";
@@ -505,17 +570,6 @@ mod trigger {
             "Quest",
         )
         .function(enter)
-    }
-
-    fn open_entry() -> LogEntry {
-        LogEntry {
-            row_id: 1,
-            index: 0,
-            flags: 0,
-            text: None,
-            next_quest: None,
-            conditions: Vec::new(),
-        }
     }
 
     /// The start-game quest, whose scene sets its stage at the end, and the triggered quest.
@@ -744,6 +798,8 @@ mod cell_events {
     //! A cell attached, loaded or unloaded before the release is held, in the order it happened.
 
     use super::*;
+    use crate::papyrus::ScriptEffect;
+    use crate::rendering::script_link::{identity, player_form};
 
     const REFERENCE: &str = "R";
     const TICK: f32 = 0.25;
@@ -759,6 +815,57 @@ mod cell_events {
                 func("OnTriggerEnter").param("akActionRef", "ObjectReference"),
                 "OnTriggerEnter",
             ))
+            .function(notify(
+                func("OnContainerChanged")
+                    .param("akNewContainer", "ObjectReference")
+                    .param("akOldContainer", "ObjectReference"),
+                "OnContainerChanged",
+            ))
+    }
+
+    fn watching() -> Linked {
+        let mut link = closed_link(base_types().add(watcher()), Vec::new(), Vec::new());
+        load(&mut link, &cell(&[REFERENCE], &[(REFERENCE, "Watcher")]));
+        link
+    }
+
+    #[test]
+    fn a_reference_the_engine_cannot_draw_hears_its_unload_only_with_the_release() {
+        let mut link = watching();
+
+        link.engine_cannot_draw(REFERENCE);
+        let before = messages_of_ticks(&mut link, TICK, 4);
+        let released = begin_and_release(&mut link);
+        let after = [released, messages_of_ticks(&mut link, 0.0, 2)].concat();
+
+        assert_eq!(before, []);
+        assert_eq!(texts_of(&after), ["OnCellAttach", "OnLoad", "OnUnload"]);
+    }
+
+    #[test]
+    fn a_reference_the_player_takes_hears_its_unload_and_its_container_change_before_the_release() {
+        let mut link = watching();
+
+        link.taken(REFERENCE, &player_form().identity);
+        let before = messages_of_ticks(&mut link, TICK, 4);
+        let released = begin_and_release(&mut link);
+        let after = [released, messages_of_ticks(&mut link, 0.0, 2)].concat();
+
+        assert_eq!(texts_of(&before), ["OnUnload", "OnContainerChanged"]);
+        assert_eq!(texts_of(&after), ["OnCellAttach", "OnLoad"]);
+    }
+
+    #[test]
+    fn a_reference_a_script_disables_hears_its_unload_before_the_release() {
+        let mut link = watching();
+
+        link.apply(vec![ScriptEffect::SetEnabled {
+            target: identity(REFERENCE),
+            enabled: false,
+        }]);
+        let before = messages_of_ticks(&mut link, TICK, 4);
+
+        assert_eq!(texts_of(&before), ["OnUnload"]);
     }
 
     #[test]
@@ -1480,13 +1587,18 @@ mod world {
 mod watchdog {
     //! A new game that is not released is named in the log at every multiple of the patience.
 
+    use super::clock::{quest_and_reference, timed};
     use super::*;
+    use crate::assets::db::quests::{AliasFill, AliasKind};
     use crate::audio::test_support::SharedBuffer;
     use crate::game_flow::NO_PROGRESS_TIMEOUT_SECONDS;
+    use crate::papyrus::ScriptEffect;
     use crate::platform::logging::DEFAULT_LOG_FILTER;
-    use crate::rendering::script_link::Work;
     use crate::rendering::script_link::quest_scripts::{INIT_PATIENCE, NAMED_WAITERS};
+    use crate::rendering::script_link::{Work, identity, player_form};
     use crate::rendering::world_streamer::QuestScriptsRead;
+    use crate::sim::QuestKey;
+    use crate::sim::quests::ScriptContext;
 
     const TICK: f32 = 0.25;
 
@@ -1814,6 +1926,190 @@ mod watchdog {
         assert_eq!(served, []);
         assert_eq!(held, CELL_LOAD_AND_CROSSING);
     }
+
+    #[test]
+    fn the_report_of_an_unreleased_hold_counts_the_timers_waiting() {
+        let mut link = quest_and_reference(
+            timed("QuestTimer", "Quest", 2.0),
+            timed("ReferenceTimer", "ObjectReference", 2.0),
+        );
+        let logs = SharedBuffer::default();
+        let guard = logs.capture("openfo4::papyrus=warn");
+
+        messages_of_ticks(&mut link, TICK, (INIT_PATIENCE / TICK) as u32 + 1);
+        drop(guard);
+        let logs = logs.drain();
+
+        let reports = not_released_reports(&logs, "WARN");
+        assert_eq!(reports.len(), 1, "{logs}");
+        assert!(reports[0].contains("timers waiting: 2"), "{}", reports[0]);
+    }
+
+    const SITE_WAIT: f32 = 1000.0;
+    const PASS_WAIT: f32 = 2.0;
+
+    /// Keeps the attach pass waiting for a moment, so that a stack started meanwhile is one the
+    /// pass waits for.
+    fn pass_holder() -> ObjectBuilder {
+        script("PassHolder")
+            .parent("Quest")
+            .function(wait(func("OnInit"), PASS_WAIT))
+    }
+
+    fn pass_is_waiting(link: &Linked) -> bool {
+        link.vm
+            .as_ref()
+            .is_some_and(|vm| !link.link.quest_pass.busy_entries(vm).is_empty())
+    }
+
+    /// How the first report of the hold says that the stack of `script` keeps the clock, when
+    /// `start` started it while the attach pass waited.
+    fn clock_of_the_stack_in_the_first_report(
+        link: &mut Linked,
+        script: &str,
+        start: impl FnOnce(&mut Linked),
+    ) -> String {
+        let logs = SharedBuffer::default();
+        let guard = logs.capture("openfo4::papyrus=warn");
+        assert!(
+            tick_until(link, TICK, 40, pass_is_waiting),
+            "the pass never waited"
+        );
+        start(link);
+        messages_of_ticks(link, TICK, (2.0 * INIT_PATIENCE / TICK) as u32);
+        drop(guard);
+        let logs = logs.drain();
+
+        let reports = not_released_reports(&logs, "WARN");
+        let report = reports
+            .first()
+            .unwrap_or_else(|| panic!("no report: {logs}"));
+        let from_the_stack = report
+            .split(&format!("{script}: "))
+            .nth(1)
+            .unwrap_or_else(|| panic!("{script} is not in the report: {report}"));
+        let line = from_the_stack.split([';', ')']).next().unwrap_or_default();
+        line.rsplit(", ").next().unwrap_or_default().to_owned()
+    }
+
+    fn start_the_start_game_quest(link: &mut Linked) {
+        link.sim
+            .quest_start(
+                &QuestKey::new(START_GAME_QUEST),
+                &ScriptContext::without_scripts(),
+            )
+            .expect("the start-game quest starts");
+    }
+
+    #[test]
+    fn a_stack_a_quest_event_starts_is_reported_in_the_start_set_by_its_mark() {
+        let handler = script("Handler")
+            .parent("Quest")
+            .function(wait(func("OnQuestInit"), SITE_WAIT));
+        let mut link = closed_link(
+            base_types().add(pass_holder()).add(handler),
+            vec![
+                quest_attachment(START_GAME_QUEST, "quest", "PassHolder"),
+                quest_attachment(START_GAME_QUEST, "quest", "Handler"),
+            ],
+            Vec::new(),
+        );
+
+        let clock = clock_of_the_stack_in_the_first_report(
+            &mut link,
+            "Handler",
+            start_the_start_game_quest,
+        );
+
+        assert_eq!(clock, "in the start set by its mark");
+    }
+
+    #[test]
+    fn a_stack_a_stage_fragment_starts_is_reported_in_the_start_set_by_its_mark() {
+        const FRAGMENT: &str = "Fragment_Stage_0050";
+        let handler = script("Handler")
+            .parent("Quest")
+            .function(wait(func(FRAGMENT), SITE_WAIT));
+        let mut start = start_game_quest();
+        start
+            .stages
+            .get_mut(&START_GAME_STAGE)
+            .expect("the start-game quest has its stage")
+            .log_entries
+            .push(open_entry());
+        let fragment = ScriptFragment {
+            owner: START_GAME_QUEST.to_owned(),
+            kind: "quest_stage".to_owned(),
+            stage: Some(i64::from(START_GAME_STAGE)),
+            stage_index: Some(0),
+            fragment_index: Some(0),
+            flags: None,
+            script: "Handler".to_owned(),
+            function: FRAGMENT.to_owned(),
+        };
+        let mut link = closed_link_with_fragments(
+            base_types().add(pass_holder()).add(handler),
+            vec![
+                quest_attachment(START_GAME_QUEST, "quest", "PassHolder"),
+                quest_attachment(START_GAME_QUEST, "fragment", "Handler"),
+            ],
+            vec![start],
+            vec![fragment],
+        );
+
+        let clock = clock_of_the_stack_in_the_first_report(&mut link, "Handler", |link| {
+            link.sim
+                .quest_set_current_stage_id(
+                    &QuestKey::new(START_GAME_QUEST),
+                    i32::from(START_GAME_STAGE),
+                    &ScriptContext::without_scripts(),
+                )
+                .expect("the start-game quest takes its stage");
+        });
+
+        assert_eq!(clock, "in the start set by its mark");
+    }
+
+    #[test]
+    fn a_stack_an_event_forwarded_to_an_alias_starts_is_reported_in_the_start_set_by_its_mark() {
+        const HELD: &str = "R0";
+        const ALIAS: u32 = 0;
+        let handler = script("Handler").parent("ReferenceAlias").function(wait(
+            func("OnActivate").param("akActivator", "ObjectReference"),
+            SITE_WAIT,
+        ));
+        let mut quest = with_alias(start_game_quest(), ALIAS, AliasKind::Reference);
+        quest
+            .aliases
+            .get_mut(&ALIAS)
+            .expect("the quest has its alias")
+            .fill = AliasFill::Forced {
+            reference: HELD.to_owned(),
+        };
+        let mut link = closed_link_of(
+            base_types().add(pass_holder()).add(handler),
+            vec![
+                quest_attachment(START_GAME_QUEST, "quest", "PassHolder"),
+                QuestAttachment {
+                    alias_id: Some(i64::from(ALIAS)),
+                    ..quest_attachment(START_GAME_QUEST, "alias", "Handler")
+                },
+            ],
+            vec![quest],
+        );
+
+        let clock = clock_of_the_stack_in_the_first_report(&mut link, "Handler", |link| {
+            start_the_start_game_quest(link);
+            messages_of_ticks(link, TICK, 2);
+            link.apply(vec![ScriptEffect::Activate {
+                target: identity(HELD),
+                activator: Some(player_form().identity),
+                default_processing_only: false,
+            }]);
+        });
+
+        assert_eq!(clock, "in the start set by its mark");
+    }
 }
 
 mod causes {
@@ -1859,6 +2155,50 @@ mod causes {
 
         assert_eq!(texts_of(&before), ["activated"]);
         assert_eq!(texts_of(&after), ["loaded"]);
+    }
+
+    #[test]
+    fn a_scripts_activation_runs_on_the_game_starts_clock_and_the_engines_stands_still_until_the_release()
+     {
+        const BY_SCRIPT: &str = "S";
+        const BY_ENGINE: &str = "E";
+        let waiting_on_activation = |name: &str| {
+            script(name).parent("ObjectReference").function(notify(
+                wait(
+                    func("OnActivate").param("akActionRef", "ObjectReference"),
+                    0.0,
+                ),
+                name,
+            ))
+        };
+        let mut link = closed_link(
+            base_types()
+                .add(waiting_on_activation("ByScript"))
+                .add(waiting_on_activation("ByEngine")),
+            Vec::new(),
+            Vec::new(),
+        );
+        load(
+            &mut link,
+            &cell(
+                &[BY_SCRIPT, BY_ENGINE],
+                &[(BY_SCRIPT, "ByScript"), (BY_ENGINE, "ByEngine")],
+            ),
+        );
+        let player = player_form().identity;
+
+        link.apply(vec![ScriptEffect::Activate {
+            target: identity(BY_SCRIPT),
+            activator: Some(player.clone()),
+            default_processing_only: false,
+        }]);
+        link.activate(BY_ENGINE, Some(&player));
+        let before = messages_of_ticks(&mut link, TICK, 4);
+        let released = begin_and_release(&mut link);
+        let after = [released, messages_of_ticks(&mut link, 0.0, 2)].concat();
+
+        assert_eq!(texts_of(&before), ["ByScript"]);
+        assert_eq!(texts_of(&after), ["ByEngine"]);
     }
 
     #[test]

@@ -210,15 +210,20 @@ fn an_event_the_scope_sends_keeps_the_mark_while_it_waits_behind_an_oninit() {
     assert_eq!(harness.vm.stats().errors, 0);
 }
 
+/// A script whose handler or function `entry` waits a second, then traces the script's name.
+fn waiting_on(entry: &str, name: &str) -> ObjectBuilder {
+    script(name)
+        .parent("ObjectReference")
+        .function(wait(func(entry), 1.0).trace(string(name)))
+}
+
 #[test]
 fn an_engine_event_outside_the_scope_is_not_marked_and_a_game_start_one_is() {
     use crate::papyrus::Origin;
-    let waiting = |name: &str| {
-        script(name)
-            .parent("ObjectReference")
-            .function(wait(func("OnPing"), 1.0).trace(string(name)))
-    };
-    let mut harness = harness([waiting("ByEngine"), waiting("ByStart")]);
+    let mut harness = harness([
+        waiting_on("OnPing", "ByEngine"),
+        waiting_on("OnPing", "ByStart"),
+    ]);
     harness.attach("engine", "ByEngine");
     harness.attach("script", "ByStart");
     harness.run();
@@ -230,6 +235,37 @@ fn an_engine_event_outside_the_scope_is_not_marked_and_a_game_start_one_is() {
     harness
         .vm
         .post_event("OnPing", &identity("script"), &[], Origin::GameStart);
+    let scoped = run_seconds(&mut harness, 2.0);
+
+    assert_eq!(scoped, ["ByStart"]);
+}
+
+#[test]
+fn a_function_called_by_the_engine_outside_the_scope_is_not_marked_and_a_game_start_one_is() {
+    use crate::papyrus::Origin;
+    let mut harness = harness([
+        waiting_on("Ping", "ByEngine"),
+        waiting_on("Ping", "ByStart"),
+    ]);
+    harness.attach("engine", "ByEngine");
+    harness.attach("script", "ByStart");
+    harness.run();
+    scope_to(&mut harness, &[]);
+
+    harness
+        .vm
+        .call_function(&identity("engine"), "ByEngine", "Ping", &[], Origin::Engine)
+        .expect("the engine's call starts");
+    harness
+        .vm
+        .call_function(
+            &identity("script"),
+            "ByStart",
+            "Ping",
+            &[],
+            Origin::GameStart,
+        )
+        .expect("the game start's call starts");
     let scoped = run_seconds(&mut harness, 2.0);
 
     assert_eq!(scoped, ["ByStart"]);
