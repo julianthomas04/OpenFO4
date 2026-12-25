@@ -48,3 +48,8 @@ justification = "Microsoft's license documents as published: a TLSH page-hash me
 paths = ["tools/licensing/reviewed-packages.json"]
 rules = ["oversized-text"]
 justification = "Generated licence review manifest: one entry with licence file hashes per reviewed dependency package."
+
+[[allow]]
+paths = ["tools/licensing/licenses/native/rust-*/COPYRIGHT-library.html"]
+rules = ["oversized-text"]
+justification = "The Rust standard library's copyright inventory as shipped in the toolchain's share/doc/rust: one notice per vendored crate, pinned by hash in tools/licensing/rust-components.json."
