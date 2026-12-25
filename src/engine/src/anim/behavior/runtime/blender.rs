@@ -469,7 +469,7 @@ pub(super) fn sync_duration(
         .fold((0.0, 0.0), |(weights, durations), (weight, duration)| {
             (weights + weight, durations + duration)
         });
-    (weight_sum > 0.0).then(|| weighted / weight_sum)
+    (weight_sum > 0.0).then_some(weighted / weight_sum)
 }
 
 pub(super) fn set_phase(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, phase: f32) {
