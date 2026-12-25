@@ -650,6 +650,10 @@ namespace AssetConverter
             ("region_music", "record_order", "INTEGER NOT NULL DEFAULT 0"),
             ("music_track_conditions", "flags", "INTEGER NOT NULL DEFAULT 0"),
             ("sound_descriptor_conditions", "flags", "INTEGER NOT NULL DEFAULT 0"),
+            ("terminals", "header_text", "TEXT"),
+            ("terminals", "welcome_text", "TEXT"),
+            ("terminals", "model_path", "TEXT"),
+            ("terminals", "marker_model", "TEXT"),
             ("sound_descriptors", "descriptor_type", "INTEGER"),
             ("sound_descriptors", "base_descriptor", "TEXT"),
             ("sound_descriptors", "freq_shift_pct", "INTEGER"),
@@ -986,6 +990,10 @@ namespace AssetConverter
 
         /// <summary>A display name that is empty or only whitespace is no name: SQL NULL.</summary>
         protected static string? NullWhenBlank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text;
+
+        /// <summary>One warning for a row the processor leaves out of <paramref name="table"/>; the rest of the record still loads.</summary>
+        protected void WarnSkippedRow(string table, string rowKey, string cause) =>
+            Console.WriteLine($"  WARNING: {table} {rowKey}: row skipped, {cause}");
 
         // Absent data is SQL NULL. A failed serialization is reported against the
         // record and column (the caller's argument expression) and also stored as
@@ -2987,12 +2995,7 @@ namespace AssetConverter
                 Name = record.Name?.ToString(),
                 ModelPath = record.Model?.File,
                 FurnitureFlags = SafeSerialize(record.Flags),
-                Markers = SafeSerialize(record.MarkerParameters?.Select(m => new
-                {
-                    Offset = new { m.Offset.X, m.Offset.Y, m.Offset.Z },
-                    m.RotationZ,
-                    Keyword = m.Keyword.IsNull ? null : m.Keyword.FormKey.ToString()
-                }).ToList()),
+                Markers = SafeSerialize(record.MarkerParameters?.Select(marker => FurnitureMarkerJson.Of(FurnitureMarker.Of(marker))).ToList()),
                 IsMarker = (record.MajorRecordFlagsRaw & 0x800000) != 0 ? 1 : 0
             }, transaction);
         }
@@ -4108,23 +4111,6 @@ namespace AssetConverter
                 EditorId = record.EditorID,
                 Title = record.Name?.ToString(),
                 Body = NullWhenBlank(record.Description.String),
-                Flags = SafeSerialize(record.Flags)
-            }, transaction);
-        }
-    }
-
-    public class TerminalProcessor : BaseRecordProcessor<ITerminalGetter>
-    {
-        protected override async Task ProcessSpecificRecordAsync(ITerminalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
-        {
-            const string sql = @"INSERT OR REPLACE INTO terminals (form_key, editor_id, name, description, flags)
-                VALUES (@FormKey, @EditorId, @Name, @Description, @Flags)";
-            await conn.ExecuteAsync(sql, new
-            {
-                FormKey = formKey,
-                EditorId = record.EditorID,
-                Name = record.Name?.ToString(),
-                Description = (string?)null,
                 Flags = SafeSerialize(record.Flags)
             }, transaction);
         }

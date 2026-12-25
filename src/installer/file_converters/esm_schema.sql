@@ -1530,14 +1530,112 @@ CREATE TABLE IF NOT EXISTS messages (
     flags TEXT                          -- JSON
 );
 
+-- Terminal texts are resolved in the installed language and stored as read; a text that is absent or does not resolve is NULL.
+-- Not stored (as the xEdit TERM definition lists the record): OBND, PTRN, the model's MODT, MODC, MODS and MODF, keywords (KWDA),
+-- properties (PRPS), PNAM, the looping sound (SNAM), the FNAM flags, the MNAM flags and WBDT. The scripts (VMAD) are in the script tables,
+-- the conditions of the body texts and menu items in terminal_body_text_conditions and terminal_menu_item_conditions. A consumer of
+-- any of the unstored data needs a later installer change.
+-- marker_model is lower-cased by the loader, model_path by the model path normaliser of a finished database; the menu item
+-- image is stored as authored.
 CREATE TABLE IF NOT EXISTS terminals (
     form_key TEXT PRIMARY KEY REFERENCES records(form_key),
     editor_id TEXT,
-    name TEXT,
-    description TEXT,
-    flags TEXT                          -- JSON
+    name TEXT,                          -- FULL
+    header_text TEXT,                   -- NAM0
+    welcome_text TEXT,                  -- WNAM
+    model_path TEXT,                    -- MODL
+    marker_model TEXT                   -- XMRK, lower-case
 );
 
+-- The record's furniture marker parameters (SNAM), in record order. Same layout as the markers JSON of furniture,
+-- plus the entry types bit field.
+CREATE TABLE IF NOT EXISTS terminal_markers (
+    terminal TEXT NOT NULL,             -- terminals.form_key
+    ord INTEGER NOT NULL,
+    offset_x REAL NOT NULL,
+    offset_y REAL NOT NULL,
+    offset_z REAL NOT NULL,
+    rotation_z REAL NOT NULL,
+    keyword TEXT,                       -- FormKey
+    entry_types INTEGER NOT NULL,       -- Furniture.EntryParameterType bit field
+    PRIMARY KEY (terminal, ord)
+);
+
+-- The menu items (ISIZ and the item subrecords), in record order.
+CREATE TABLE IF NOT EXISTS terminal_menu_items (
+    terminal TEXT NOT NULL,             -- terminals.form_key
+    ord INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,           -- ITID; the fragment function of the item is Fragment_Terminal_<item_id as two digits, zero-padded>
+    item_type INTEGER NOT NULL,         -- ANAM: 4 submenu, 5 return to top, 6 force redraw, 8 display text, 16 display image
+    item_text TEXT,                     -- ITXT
+    response_text TEXT,                 -- RNAM
+    display_text TEXT,                  -- UNAM
+    image TEXT,                         -- VNAM
+    submenu TEXT,                       -- TNAM, terminals.form_key; the xEdit definition marks it required for no item type
+    PRIMARY KEY (terminal, ord)
+);
+
+-- The body texts (BSIZ and BTXT), in record order.
+CREATE TABLE IF NOT EXISTS terminal_body_texts (
+    terminal TEXT NOT NULL,             -- terminals.form_key
+    ord INTEGER NOT NULL,
+    text TEXT,                          -- BTXT
+    PRIMARY KEY (terminal, ord)
+);
+
+-- The holotapes a terminal holds (COCT and CNTO), in record order.
+CREATE TABLE IF NOT EXISTS terminal_holotapes (
+    terminal TEXT NOT NULL,             -- terminals.form_key
+    ord INTEGER NOT NULL,
+    holotape TEXT NOT NULL,             -- FormKey
+    count INTEGER NOT NULL,
+    PRIMARY KEY (terminal, ord)
+);
+
+-- The conditions of each menu item (the CTDA records of its entry), in record order; item_ord is terminal_menu_items.ord.
+CREATE TABLE IF NOT EXISTS terminal_menu_item_conditions (
+    terminal TEXT NOT NULL,             -- terminals.form_key
+    item_ord INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition columns as in quest_dialogue_conditions
+    compare_op INTEGER NOT NULL,
+    or_flag INTEGER NOT NULL,
+    flags INTEGER NOT NULL DEFAULT 0,
+    compare_value REAL,
+    compare_global TEXT,
+    run_on INTEGER NOT NULL,
+    reference TEXT,
+    param1_num INTEGER,
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (terminal, item_ord, ord)
+);
+-- The conditions of each body text (the CTDA records of its entry), in record order; body_ord is terminal_body_texts.ord.
+CREATE TABLE IF NOT EXISTS terminal_body_text_conditions (
+    terminal TEXT NOT NULL,             -- terminals.form_key
+    body_ord INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition columns as in quest_dialogue_conditions
+    compare_op INTEGER NOT NULL,
+    or_flag INTEGER NOT NULL,
+    flags INTEGER NOT NULL DEFAULT 0,
+    compare_value REAL,
+    compare_global TEXT,
+    run_on INTEGER NOT NULL,
+    reference TEXT,
+    param1_num INTEGER,
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (terminal, body_ord, ord)
+);
 -- ============================================
 -- NAVIGATION
 -- ============================================

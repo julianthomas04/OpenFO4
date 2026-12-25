@@ -623,6 +623,23 @@ namespace InstallerTests
             return record;
         }
 
+        public Furniture AddFurniture(string editorId, Action<Furniture> configure)
+        {
+            var record = _mod.Furniture.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Terminal AddTerminal(string editorId, Action<Terminal> configure)
+        {
+            var record = _mod.Terminals.AddNew(editorId);
+            record.ObjectBounds = new ObjectBounds();
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         public LocationReferenceType AddLocationReferenceType(string editorId)
         {
             var record = _mod.LocationReferenceTypes.AddNew(editorId);
