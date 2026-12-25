@@ -133,7 +133,8 @@ To move the pin:
 1. Change `channel` in `src/engine/rust-toolchain.toml`.
 2. Change every `dtolnay/rust-toolchain@<version>` ref in `.github/workflows/` and `.github/actions/` to the same version. `pwsh ci.ps1` runs `tests/toolchain_pin`, which fails until the file and the workflows agree.
 3. Run `pwsh ci.ps1` and fix the lints and failures the new version brings.
-4. Update the version in the prerequisites above and in `CONTRIBUTING.md`.
+4. Replace the standard library licence evidence: rename `tools/licensing/licenses/native/rust-<old version>/` to `rust-<version>/`, refresh its files from the new toolchain (`share/doc/rust/COPYRIGHT-library.html` and `share/doc/rust/licenses/` of the installed toolchain, `LICENSE.txt` and `compiler-builtins/Cargo.toml` in `lib/rustlib/src/rust/library/compiler-builtins/`), and update the version, revision, archive URLs and hashes in `tools/licensing/rust-components.json`. `tests/licensing` fails until the ledger names the pinned version and every file matches its recorded hash.
+5. Update the version in the prerequisites above and in `CONTRIBUTING.md`.
 
 
 ### Repo guard
