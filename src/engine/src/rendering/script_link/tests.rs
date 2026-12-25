@@ -29,6 +29,30 @@ const ROACH: &str = "09F3F1:Fallout4.esm";
 const OPPOSITE: &str = "000AAA:Test.esm";
 const LEVER: &str = "0A17A5:Fallout4.esm";
 
+/// Prints what the scripts log under `filter` when dropped, so a run with `--nocapture` shows it.
+/// The audio log capture owns the global tracing subscriber of the test process, so a test that
+/// wants to see logs must not install one of its own.
+#[must_use = "the logs are only captured while the value lives"]
+struct PrintedLogs<Capture> {
+    logs: crate::audio::test_support::SharedBuffer,
+    _capture: Capture,
+}
+
+fn printed_logs(filter: &str) -> PrintedLogs<impl Sized> {
+    let logs = crate::audio::test_support::SharedBuffer::default();
+    let capture = logs.capture(filter);
+    PrintedLogs {
+        logs,
+        _capture: capture,
+    }
+}
+
+impl<Capture> Drop for PrintedLogs<Capture> {
+    fn drop(&mut self) {
+        print!("{}", self.logs.drain());
+    }
+}
+
 /// A link with the machine the platform app would build from it.
 struct Linked {
     link: ScriptLink,
@@ -1173,10 +1197,7 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
     use crate::assets::{AssetRootEnv, resolve_asset_root};
     use crate::rendering::world_streamer::ScriptData;
 
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter("openfo4::papyrus=info")
-        .with_test_writer()
-        .try_init();
+    let _logs = printed_logs("openfo4::papyrus=info");
     let root = resolve_asset_root(
         &AssetRootEnv::from_process(),
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
@@ -2756,10 +2777,7 @@ const TRIPWIRE: &str = "21A157:Fallout4.esm";
 #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
 fn real_install_the_player_walking_across_the_tripwire_sets_it_off() {
     use crate::bethesda_space::position_to_engine;
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter("openfo4::papyrus=info")
-        .with_test_writer()
-        .try_init();
+    let _logs = printed_logs("openfo4::papyrus=info");
     let installed = InstalledCells::open();
     print_volumes(VAULT_111_CRYO, &installed.interior(VAULT_111_CRYO));
     let cell = installed.interior(BACK_STREET_APPAREL);
@@ -5848,10 +5866,7 @@ mod quest_read_ahead {
     #[test]
     #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
     fn real_install_a_new_game_start_makes_no_screen_fade() {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter("openfo4::papyrus=warn")
-            .with_test_writer()
-            .try_init();
+        let _logs = printed_logs("openfo4::papyrus=warn");
         let mut session = installed_quests();
         let mut actions = Vec::new();
         let mut frames = 0_u32;
