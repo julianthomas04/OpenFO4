@@ -124,6 +124,7 @@ fn every_placed_plain_hinge_model_builds_the_bodies_and_hinges_of_its_sidecar() 
 }
 
 const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";
+const GATE_REFERENCE: &str = "02FE24:Fallout4.esm";
 const ROUTE_SPAWN_X_GAME: f32 = -3200.0;
 const ROUTE_SPAWN_Z_GAME: f32 = 0.0;
 const ROUTE_LINES_Y_GAME: [f32; 3] = [-260.0, -275.0, -281.0];
@@ -150,19 +151,31 @@ fn hinge_anchor(sim: &SimWorld, joint: ImpulseJointHandle) -> Vec3 {
     (world.bodies[joint.body1()].position() * joint.data.local_frame1).translation
 }
 
-/// The two hinges nearest to `from` among those west of it: the gate the player runs into.
-fn gate_hinges_west_of(sim: &SimWorld, from: Vec3) -> [ImpulseJointHandle; 2] {
-    let mut hinges: Vec<(ImpulseJointHandle, Vec3)> = sim
+/// The reference of the placement a hinge's leaf is attributed to.
+fn placement_of_hinge(sim: &SimWorld, hinge: ImpulseJointHandle) -> Option<String> {
+    let world = &sim.physics.world;
+    let joint = world.impulse_joints.get(hinge).expect("the joint exists");
+    let leaf_collider = *world.bodies[joint.body2()].colliders().first()?;
+    sim.physics.describe_collider(leaf_collider)?.1
+}
+
+/// The two hinges of the gear room gate, found by the reference of its placement.
+fn gate_hinges(sim: &SimWorld) -> [ImpulseJointHandle; 2] {
+    let hinges: Vec<ImpulseJointHandle> = sim
         .physics
         .world
         .impulse_joints
         .iter()
-        .map(|(handle, _)| (handle, hinge_anchor(sim, handle)))
-        .filter(|(_, anchor)| anchor.x < from.x)
+        .map(|(handle, _)| handle)
+        .filter(|&handle| placement_of_hinge(sim, handle).as_deref() == Some(GATE_REFERENCE))
         .collect();
-    hinges.sort_by(|a, b| a.1.distance(from).total_cmp(&b.1.distance(from)));
-    assert!(hinges.len() >= 2, "fewer than two hinges west of the spawn");
-    [hinges[0].0, hinges[1].0]
+    let [first, second] = hinges[..] else {
+        panic!(
+            "expected exactly two hinges of {GATE_REFERENCE}, found {}",
+            hinges.len()
+        );
+    };
+    [first, second]
 }
 
 /// The x of the plane through the gate's two hinges.
@@ -286,7 +299,7 @@ fn run_the_route_line(spawn_y_game: f32) -> RouteRun {
         bethesda_space::position_to_engine(ROUTE_SPAWN_X_GAME, spawn_y_game, ROUTE_SPAWN_Z_GAME);
     sim.apply(SimCommand::SpawnPlayer { pos: spawn });
     tick(&mut sim, 1);
-    let hinges = gate_hinges_west_of(&sim, spawn);
+    let hinges = gate_hinges(&sim);
     let plane_x = hinge_plane_x(&sim, &hinges);
 
     let west_yaw = Vec3::NEG_X.z.atan2(Vec3::NEG_X.x);
