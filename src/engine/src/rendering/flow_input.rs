@@ -160,7 +160,12 @@ impl State {
             },
             spawn_cell: self.load_spawn_cell,
         };
-        let readiness = stream_settle::readiness(settled, &self.sim, report);
+        let readiness = stream_settle::readiness(
+            settled,
+            &self.sim,
+            report,
+            self.scripts.holds_what_the_engine_raised(),
+        );
         let action = self.flow.readiness(readiness);
         self.dispatch(action);
     }

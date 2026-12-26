@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use tracing::{info, warn};
 
 use super::animated_objects::{ActivationError, AnimatedObjects};
+use super::hook_world::HookWorld;
 use crate::sim::refr_entity_id;
 
 const ENV_VAR: &str = "OPENFO4_AUTO_ANIM";
@@ -35,10 +36,15 @@ impl AutoAnim {
         }
     }
 
-    /// `ready` reports whether the player has spawned into loaded content; it is
-    /// only consulted when refs are configured.
-    pub fn tick(&mut self, dt: f32, ready: impl FnOnce() -> bool, objects: &mut AnimatedObjects) {
-        if self.refs.is_empty() || !ready() {
+    /// `world` reports the world the hook acts on; it is only consulted when refs are
+    /// configured.
+    pub fn tick(
+        &mut self,
+        dt: f32,
+        world: impl FnOnce() -> HookWorld,
+        objects: &mut AnimatedObjects,
+    ) {
+        if self.refs.is_empty() || !world().is_ready() {
             return;
         }
         self.elapsed += dt;
@@ -59,5 +65,36 @@ impl AutoAnim {
                 Err(error) => warn!("{ENV_VAR}: {error}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::hook_world::{READY, SPAWNED_BEFORE_THE_REVEAL};
+    use super::*;
+
+    fn auto_anim() -> AutoAnim {
+        AutoAnim {
+            refs: vec!["0A0001:Test.esm".to_owned()],
+            elapsed: 0.0,
+            reported_absent: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn nothing_is_toggled_before_the_reveal_and_the_objects_are_tried_after_it() {
+        let mut auto_anim = auto_anim();
+        let mut objects = AnimatedObjects::default();
+
+        auto_anim.tick(
+            TOGGLE_INTERVAL_SECONDS,
+            || SPAWNED_BEFORE_THE_REVEAL,
+            &mut objects,
+        );
+        let tried_before = auto_anim.reported_absent.len();
+        auto_anim.tick(TOGGLE_INTERVAL_SECONDS, || READY, &mut objects);
+
+        assert_eq!(tried_before, 0);
+        assert_eq!(auto_anim.reported_absent.len(), 1);
     }
 }

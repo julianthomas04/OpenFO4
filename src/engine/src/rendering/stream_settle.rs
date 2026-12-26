@@ -58,11 +58,13 @@ pub(super) struct StreamReport {
     pub spawn_cell: (i32, i32),
 }
 
-/// What the streamer and the simulation have ready after this frame's colliders settled.
+/// What the streamer and the simulation have ready after this frame's colliders settled, and
+/// whether the scripts still hold what the engine raised for them.
 pub(super) fn readiness(
     _settled: ColliderSettle,
     sim: &SimWorld,
     stream: StreamReport,
+    scripts_held: bool,
 ) -> Readiness {
     Readiness {
         full_ring_complete: stream.full_ring_complete,
@@ -77,6 +79,7 @@ pub(super) fn readiness(
             stream: stream.counts,
             installed_colliders: sim.stats().collider_count,
         },
+        scripts_held,
     }
 }
 
@@ -128,6 +131,16 @@ mod tests {
         full_ring_complete: bool,
         budget: Duration,
     ) -> Readiness {
+        readiness_with(sim, commands, full_ring_complete, budget, false)
+    }
+
+    fn readiness_with(
+        sim: &mut SimWorld,
+        commands: Vec<SimCommand>,
+        full_ring_complete: bool,
+        budget: Duration,
+        scripts_held: bool,
+    ) -> Readiness {
         let settled = settle_colliders(sim, commands, budget);
         readiness(
             settled,
@@ -138,7 +151,19 @@ mod tests {
                 counts: StreamCounts::default(),
                 spawn_cell: SPAWN_CELL,
             },
+            scripts_held,
         )
+    }
+
+    #[test]
+    fn the_readiness_carries_whether_the_scripts_hold_what_the_engine_raised() {
+        let mut sim = held_sim();
+
+        let held = readiness_with(&mut sim, Vec::new(), false, Duration::ZERO, true);
+        let released = readiness_with(&mut sim, Vec::new(), false, Duration::ZERO, false);
+
+        assert!(held.scripts_held);
+        assert!(!released.scripts_held);
     }
 
     #[test]
@@ -185,14 +210,14 @@ mod tests {
             spawn_cell: SPAWN_CELL,
         };
         let settled = settle_colliders(&mut sim, Vec::new(), Duration::ZERO);
-        let empty = readiness(settled, &sim, report(false));
+        let empty = readiness(settled, &sim, report(false), false);
         assert_eq!(empty.progress.stream, counts);
 
         let settled = settle_colliders(&mut sim, vec![ground_cell((0, 0))], Duration::MAX);
         // The terrain collider is built by the fold, which a held sim postpones.
         sim.set_fold_hold(false);
         sim.flush_colliders();
-        let filled = readiness(settled, &sim, report(false));
+        let filled = readiness(settled, &sim, report(false), false);
 
         assert!(filled.progress.installed_colliders > empty.progress.installed_colliders);
     }

@@ -16,7 +16,11 @@ use tracing_subscriber::{Layer, Registry};
 
 pub const LOGS_DIR: &str = "logs";
 pub const SESSIONS_KEPT: usize = 10;
-const DEFAULT_LOG_FILTER: &str = "warn,openfo4=debug";
+/// Everything of the game at debug level, except the per-script lines of a slow new game start
+/// (one line per waiting script, thousands per report); a `RUST_LOG` that names that target at
+/// debug level brings them back.
+pub(crate) const DEFAULT_LOG_FILTER: &str =
+    "warn,openfo4=debug,openfo4::papyrus::stall_waiters=info";
 const FILE_PREFIX: &str = "openfo4-";
 const FILE_EXTENSION: &str = ".log";
 const LINE_TIMESTAMP_FORMAT: &[BorrowedFormatItem<'static>] =

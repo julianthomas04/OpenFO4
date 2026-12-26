@@ -222,6 +222,10 @@ impl Instances {
         slot.instance.as_mut()
     }
 
+    pub fn values(&self) -> impl Iterator<Item = &Instance> {
+        self.slots.iter().filter_map(|slot| slot.instance.as_ref())
+    }
+
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (InstanceId, &mut Instance)> {
         self.slots
             .iter_mut()

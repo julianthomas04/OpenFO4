@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::quests::reference_form;
-use super::{EventArg, ON_ACTIVATE, Route, Work, identity};
+use super::{Cause, EventArg, ON_ACTIVATE, Route, Work, identity};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::papyrus::{Budget, LOG_TARGET, ScriptVm};
 use crate::sim::{
@@ -152,6 +152,11 @@ impl QuestEvents {
         }
     }
 
+    /// How many drained events still wait for their translation.
+    pub(super) fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
     /// Drains the quest system's script events and translates them in sequence order for as long
     /// as the budget lasts, and at least `minimum` of them; the rest wait for the next call.
     pub(super) fn drain(
@@ -246,6 +251,7 @@ impl QuestEvents {
                             script: fragment.script.clone(),
                             function: fragment.function.clone(),
                             args: Vec::new(),
+                            cause: Cause::Script,
                         }),
                 );
                 let item = entries
@@ -318,6 +324,7 @@ fn post(event: &'static str, key: &str, args: Vec<EventArg>) -> Work {
         key: key.to_owned(),
         args,
         route: Route::Direct,
+        cause: Cause::Script,
     }
 }
 
@@ -458,6 +465,7 @@ mod tests {
         events.drain(&mut sim, &mut Steps(0), 1);
 
         assert_eq!(events.pending.len(), 1);
+        assert_eq!(events.pending_count(), 1);
     }
 
     #[test]

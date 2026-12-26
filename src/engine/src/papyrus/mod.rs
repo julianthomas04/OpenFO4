@@ -14,6 +14,8 @@ mod attack_tests;
 #[cfg(test)]
 mod call_trace_tests;
 mod class;
+#[cfg(test)]
+mod clock_scope_tests;
 mod code;
 pub mod controls;
 pub mod effects;
@@ -59,7 +61,7 @@ pub use name::Name;
 pub use opcode::Opcode;
 pub use pex::PexFile;
 pub use properties::{PropertyError, PropertyInput, PropertyValue, parse_properties};
-pub use scheduler::{Budget, InstructionBudget, LatentToken, TimeBudget};
+pub use scheduler::{Budget, InstructionBudget, LatentToken, Origin, TimeBudget};
 pub use value::Value;
 pub use vm::{
     AttachError, CallError, ListenChange, ScriptVariable, ScriptVm, UnknownLatent, UnknownVariable,

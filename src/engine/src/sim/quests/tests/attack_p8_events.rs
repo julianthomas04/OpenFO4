@@ -1,11 +1,13 @@
 //! Attacks on the engine hooks that raise story events: a change of location, items joining and
 //! leaving the player, and the `storyevent` debug command.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::assets::db::conditions::{Comparand, CompareOp, Condition, ConditionParam};
 use crate::assets::db::quest_world::{CellRow, QuestWorldRows};
 use crate::assets::db::story_manager::{NodeQuest, StoryManagerTree, StoryNode, StoryNodeKind};
+use crate::audio::test_support::SharedBuffer;
 use crate::conditions::test_support::{condition, record_param, with_params};
 use crate::conditions::{GET_EVENT_DATA, GET_IN_CURRENT_LOCATION};
 use crate::sim::inventory::{InventoryCategory, ItemDefinition, ItemDetails, ItemKind};
@@ -13,8 +15,11 @@ use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyCatalog};
 use crate::sim::quests::debug_commands::{
     DebugCommandError, DebugQuestCommand, parse_debug_script,
 };
+use crate::sim::quests::events::QuestEvent;
 use crate::sim::quests::script_vars::ScriptContext;
-use crate::sim::quests::test_support::{Q1, Q2, Q3, catalog, qk, quest};
+use crate::sim::quests::test_support::{
+    Q1, Q2, Q3, TableVariables, catalog, qk, quest, quest_variable_is,
+};
 use crate::sim::quests::{RefTypes, WorldFacts};
 use crate::sim::{
     EntityId, EyeHeights, InventoryEvent, PlayerMovement, PlayerPlace, SimWorld, WorldClock,
@@ -155,6 +160,12 @@ fn world_rows() -> QuestWorldRows {
 }
 
 fn sim_with(nodes: Vec<StoryNode>, rows: &QuestWorldRows) -> SimWorld {
+    let mut sim = sim_without_story_manager(rows);
+    sim.install_story_manager(Arc::new(StoryManagerTree::new(nodes).unwrap()));
+    sim
+}
+
+fn sim_without_story_manager(rows: &QuestWorldRows) -> SimWorld {
     let mut sim = SimWorld::new(
         PlayerMovement::default(),
         EyeHeights::default(),
@@ -170,7 +181,6 @@ fn sim_with(nodes: Vec<StoryNode>, rows: &QuestWorldRows) -> SimWorld {
         }),
         MarkerDiscoveryStart::All,
     );
-    sim.install_story_manager(Arc::new(StoryManagerTree::new(nodes).unwrap()));
     sim
 }
 
@@ -263,18 +273,128 @@ fn a_player_in_no_location_is_not_in_any_location() {
 }
 
 #[test]
-fn nothing_is_raised_before_the_new_game_and_the_place_seen_then_is_remembered() {
+fn the_place_seen_before_the_new_game_is_remembered() {
     let nodes = event_tree(*b"CLOC", vec![(Q1, vec![is_form(*b"L1", NEW_LOCATION)])]);
     let mut sim = sim_with(nodes, &world_rows());
     sim.observe_player_place(&new_place());
-    sim.observe_player_place(&old_place());
-    assert!(!running(&sim, Q1));
-    sim.observe_player_place(&new_place());
     sim.begin_new_game(&ScriptContext::without_scripts());
+    assert!(!running(&sim, Q1), "the first place is no change");
 
     sim.observe_player_place(&old_place());
 
     assert!(running(&sim, Q1));
+}
+
+/// One event node per `(code, quest, conditions)`, each with its quest node below it.
+fn event_trees(trees: Vec<([u8; 4], &str, Vec<Condition>)>) -> Vec<StoryNode> {
+    trees
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, (code, quest, conditions))| {
+            let root = node(&format!("ROOT{index}"), StoryNodeKind::Event(code));
+            let child = StoryNode {
+                parent: Some(root.form_key.clone()),
+                conditions,
+                quests: vec![NodeQuest {
+                    quest: quest.to_owned(),
+                    flags: None,
+                    hours_until_reset: None,
+                }],
+                ..node(&format!("CHILD{index}"), StoryNodeKind::Quest)
+            };
+            [root, child]
+        })
+        .collect()
+}
+
+fn started_quests(sim: &mut SimWorld) -> Vec<String> {
+    sim.drain_quest_events()
+        .into_iter()
+        .filter_map(|record| match record.event {
+            QuestEvent::Started { quest, .. } => Some(quest.as_str().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn held_engine_story_events_are_raised_at_the_begin_in_order_with_the_begins_script_context() {
+    const READY: &str = "::ready_var";
+    let nodes = event_trees(vec![
+        (*b"AIPL", Q2, vec![]),
+        (*b"CLOC", Q1, vec![quest_variable_is(Q1, READY, 1.0)]),
+        (*b"REMP", Q3, vec![]),
+    ]);
+    let mut sim = sim_with(nodes, &world_rows());
+    sim.set_quest_script_events(true);
+    let variables = TableVariables(HashMap::from([((Q1.to_owned(), READY.to_owned()), 1.0)]));
+    let logs = SharedBuffer::default();
+
+    let before = {
+        let _capture = logs.capture("debug");
+        sim.observe_player_place(&new_place());
+        sim.pick_up_item(EntityId(1), ITEM, 1).unwrap();
+        sim.observe_player_place(&old_place());
+        sim.record_inventory_event(InventoryEvent::Dropped {
+            form_key: ITEM.to_owned(),
+            count: 1,
+        });
+        sim.confirm_item_drop(ITEM, 1);
+        started_quests(&mut sim)
+    };
+    let holds: Vec<String> = logs
+        .drain()
+        .lines()
+        .filter(|line| line.contains("held until the new game begins"))
+        .map(str::to_owned)
+        .collect();
+    let at_the_begin = {
+        let _capture = logs.capture("debug");
+        sim.begin_new_game(&ScriptContext {
+            variables: &variables,
+        });
+        started_quests(&mut sim)
+    };
+    let raised: Vec<String> = logs
+        .drain()
+        .lines()
+        .filter(|line| line.contains("engine event"))
+        .map(str::to_owned)
+        .collect();
+
+    assert_eq!(before, Vec::<String>::new());
+    assert_eq!(raised.len(), 3, "{raised:?}");
+    assert!(
+        raised[0].contains("AIPL started")
+            && raised[1].contains("CLOC started")
+            && raised[2].contains("REMP started"),
+        "{raised:?}"
+    );
+    assert_eq!(holds.len(), 3, "{holds:?}");
+    assert!(holds[0].contains("AIPL") && holds[1].contains("CLOC") && holds[2].contains("REMP"));
+    assert_eq!(at_the_begin, [Q2, Q1, Q3]);
+}
+
+#[test]
+fn an_engine_event_without_a_story_manager_is_logged_as_raising_nothing() {
+    let mut sim = sim_without_story_manager(&world_rows());
+    sim.begin_new_game(&ScriptContext::without_scripts());
+    let logs = SharedBuffer::default();
+
+    {
+        let _capture = logs.capture("debug");
+        sim.observe_player_place(&old_place());
+        sim.observe_player_place(&new_place());
+    }
+    let raised: Vec<String> = logs
+        .drain()
+        .lines()
+        .filter(|line| line.contains("engine event"))
+        .map(str::to_owned)
+        .collect();
+
+    assert_eq!(raised.len(), 1, "{raised:?}");
+    assert!(raised[0].contains("CLOC raised nothing"), "{raised:?}");
 }
 
 #[test]

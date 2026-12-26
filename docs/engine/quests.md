@@ -41,7 +41,10 @@ this order:
 
 1. Every start-game quest starts, in the order of `rules::start_order`. A quest
    that does not start is logged with the reason.
-2. The engine begins to raise story events. None is raised before this.
+2. The engine begins to raise story events. Those it would have raised before
+   are raised now, in the order they came, so a Story Manager condition that
+   reads a script's variable sees the value the script has at the start of the
+   game.
 3. The commands of the `OPENFO4_QUESTS` switch run (see
    [debugging](debugging.md#quests)).
 
@@ -49,6 +52,16 @@ The first moment any quest condition is evaluated is step 1. The script
 machine's attach pass for quest and alias scripts runs between the installs and
 `begin_new_game`, and `begin_new_game` waits for it, so conditions read the
 variables of scripts that ran `OnInit`.
+
+Held until the new game has begun and its own events are translated: what the
+world and animations raise and the engine's answers to latent waits. The game
+start's own events are served first, then what was held, in the order it was
+raised.
+
+Not held, as the result of a script's own call: the fragments and quest events
+of a quest it changed, the `OnLoad` or `OnUnload` of a reference it enabled or
+disabled, a function it started with `CallFunctionNoWait`, an activation it
+made.
 
 ## Quest state
 

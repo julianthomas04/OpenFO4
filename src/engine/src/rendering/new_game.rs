@@ -8,12 +8,13 @@ use crate::sim::{DebugQuestRunner, NoScriptVariables, ScriptContext, ScriptVaria
 const QUESTS_VAR: &str = "OPENFO4_QUESTS";
 
 /// Begins the new game once `pending` says it is due and the quest and alias scripts are in
-/// place, which is the quest system's first moment to read their variables. With scripts off
-/// nothing waits. The caller asks every frame. Returns the `OPENFO4_QUESTS` script to run, which
-/// the caller ticks from the same frame on.
+/// place, which is the quest system's first moment to read their variables, and tells the
+/// scripts, which hold what the engine raises until the begin's own events are translated. With
+/// scripts off nothing waits. The caller asks every frame. Returns the `OPENFO4_QUESTS` script
+/// to run, which the caller ticks from the same frame on.
 pub(super) fn begin_when_ready(
     pending: &mut bool,
-    scripts: &ScriptLink,
+    scripts: &mut ScriptLink,
     vm: Option<&ScriptVm>,
     sim: &mut SimWorld,
 ) -> Option<DebugQuestRunner> {
@@ -22,10 +23,12 @@ pub(super) fn begin_when_ready(
     }
     *pending = false;
     tracing::info!("new game begins");
+    scripts.before_new_game(sim);
     match vm {
         Some(vm) => begin_new_game(sim, &VmVariables(vm)),
         None => begin_new_game(sim, &NoScriptVariables),
     }
+    scripts.new_game_began();
     debug_runner(std::env::var(QUESTS_VAR))
 }
 

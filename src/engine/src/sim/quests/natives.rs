@@ -70,11 +70,14 @@ impl SimWorld {
         self.world_facts = facts;
     }
 
-    /// Starts every start-game quest: the first moment any quest condition is evaluated. Returns
-    /// the quests that did not start, which it also logs.
+    /// Starts every start-game quest: the first moment any quest condition is evaluated. Then
+    /// raises the engine's story events held since the session started, in the order they came,
+    /// with `scripts`. Returns the quests that did not start, which it also logs.
     pub fn begin_new_game(&mut self, scripts: &ScriptContext<'_>) -> Vec<(QuestKey, StartError)> {
         let failures = self.quests.begin_new_game(&world!(self), scripts);
-        self.quests.open_engine_story_events();
+        for event in self.quests.open_engine_story_events() {
+            self.raise_engine_event(&event, scripts);
+        }
         let mut by_cause: BTreeMap<String, usize> = BTreeMap::new();
         for (quest, error) in &failures {
             let label = self
@@ -172,6 +175,11 @@ impl SimWorld {
     /// Whether there are recorded script events waiting to be drained.
     pub(crate) fn has_queued_quest_script_events(&self) -> bool {
         self.quests.sink().has_script_events()
+    }
+
+    /// How many recorded script events wait to be drained.
+    pub(crate) fn queued_quest_script_event_count(&self) -> usize {
+        self.quests.sink().script_event_count()
     }
 
     /// Every recorded script event since the last drain, oldest first.

@@ -75,6 +75,8 @@ Quest and alias scripts attach when the quest system lists its quests. The new
 game begins once they ran `OnInit`, so the quest conditions that read script
 variables can be answered (`rendering/new_game.rs`).
 
+References attach and run `OnInit` before the new game has begun.
+
 ## Events
 
 | Event | Sent when |

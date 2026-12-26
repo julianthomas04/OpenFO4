@@ -50,6 +50,9 @@ pub struct Readiness {
     pub player_ready: bool,
     pub player: PlayerWait,
     pub progress: ProgressCounts,
+    /// The scripts still hold what the engine raised for them: the world is not revealed until
+    /// they are released.
+    pub scripts_held: bool,
 }
 
 /// The step of the ready sequence a load is stuck on.
@@ -63,6 +66,8 @@ pub enum Gate {
     World,
     /// The world is drawn but the player has not spawned.
     Player,
+    /// The world is drawn and the player stands in it, but the scripts are not released.
+    Scripts,
 }
 
 /// A load that made no progress for [`NO_PROGRESS_TIMEOUT_SECONDS`], reported once per stall.
@@ -112,6 +117,9 @@ impl fmt::Display for Stall {
                     progress.installed_colliders,
                 )
             }
+            Gate::Scripts => f.write_str(
+                "the world is drawn and the player has spawned but the scripts are not released",
+            ),
         }
     }
 }
@@ -208,7 +216,7 @@ impl LoadGate {
         };
         let player_ready = self.consecutive_ready_frames >= READY_FRAMES;
         self.note_phase(player_ready, |phases| &mut phases.player);
-        let reveal = player_ready && self.world_complete;
+        let reveal = player_ready && self.world_complete && !readiness.scripts_held;
         self.note_phase(reveal, |phases| &mut phases.reveal);
         GateStep {
             release_fold_hold: false,
@@ -237,18 +245,20 @@ impl LoadGate {
         }
         self.stall_reported = true;
         Some(Stall {
-            gate: self.blocking_gate(),
+            gate: self.blocking_gate(readiness),
             readiness,
         })
     }
 
-    fn blocking_gate(&self) -> Gate {
+    fn blocking_gate(&self, readiness: Readiness) -> Gate {
         if !self.full_ring_complete {
             Gate::Stream
         } else if !self.fold_hold_released {
             Gate::Colliders
         } else if !self.world_complete {
             Gate::World
+        } else if readiness.scripts_held && self.consecutive_ready_frames >= READY_FRAMES {
+            Gate::Scripts
         } else {
             Gate::Player
         }
@@ -602,6 +612,30 @@ mod tests {
     }
 
     #[test]
+    fn the_stall_names_the_scripts_once_the_player_stands_in_the_drawn_world() {
+        let mut gate = LoadGate::default();
+        let held = Readiness {
+            scripts_held: true,
+            ..with_player(complete())
+        };
+        let stall = stall_within(&mut gate, held, NO_PROGRESS_TIMEOUT_SECONDS + 5.0);
+        assert_eq!(stall.map(|stall| stall.gate), Some(Gate::Scripts));
+    }
+
+    #[test]
+    fn the_scripts_stall_message_names_the_scripts() {
+        let message = Stall {
+            gate: Gate::Scripts,
+            readiness: Readiness::default(),
+        }
+        .to_string();
+        assert_eq!(
+            message,
+            "the world is drawn and the player has spawned but the scripts are not released"
+        );
+    }
+
+    #[test]
     fn the_stream_stall_message_lists_the_cell_counts() {
         let message = Stall {
             gate: Gate::Stream,
@@ -665,6 +699,23 @@ mod tests {
             "the world is drawn but the player has not spawned \
              (waiting_for_ground=true spawn_cell=(-3, 12) installed_colliders=42)"
         );
+    }
+
+    #[test]
+    fn a_drawn_world_with_its_player_is_not_revealed_while_the_scripts_are_held() {
+        let mut gate = LoadGate::default();
+        let ready = with_player(complete());
+        let held = Readiness {
+            scripts_held: true,
+            ..ready
+        };
+        gate.update(ready);
+
+        let revealed_while_held = (0..5).any(|_| reveals(&mut gate, held));
+        let revealed_once_released = reveals(&mut gate, ready);
+
+        assert!(!revealed_while_held);
+        assert!(revealed_once_released);
     }
 
     #[test]

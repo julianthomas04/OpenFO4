@@ -1168,7 +1168,8 @@ impl Harness {
     }
 
     pub fn post(&mut self, event: &str, key: &str, args: &[Value]) {
-        self.vm.post_event(event, &identity(key), args);
+        self.vm
+            .post_event(event, &identity(key), args, crate::papyrus::Origin::Engine);
     }
 
     /// Runs without advancing time until nothing is ready.

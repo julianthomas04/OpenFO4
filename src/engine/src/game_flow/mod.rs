@@ -11,7 +11,9 @@ mod wheel;
 
 use fade::Fade;
 use load_gate::LoadGate;
-pub use load_gate::{PlayerWait, ProgressCounts, Readiness, StreamCounts};
+pub use load_gate::{
+    NO_PROGRESS_TIMEOUT_SECONDS, PlayerWait, ProgressCounts, Readiness, StreamCounts,
+};
 use menu_list::MenuList;
 pub use menu_list::MenuView;
 pub use spawn_locations::{SpawnLocation, SpawnPlace};
@@ -134,6 +136,8 @@ pub struct GameFlow {
     screen: ScreenKind,
     /// Seconds since the current load began; the reveal that ends it continues the count.
     loading_seconds: f64,
+    /// Whether a load has revealed the world since the flow began; later loads do not clear it.
+    revealed: bool,
 }
 
 impl GameFlow {
@@ -157,6 +161,7 @@ impl GameFlow {
             since_phase_change: 0.0,
             loading_seconds: 0.0,
             screen: ScreenKind::Large,
+            revealed: false,
         };
         if mode == StartMode::Direct {
             flow.begin_loading();
@@ -249,6 +254,7 @@ impl GameFlow {
         if let Some(phases) = step.reveal {
             tracing::info!("LOAD_PHASES {phases}");
             self.enter(Phase::Revealing);
+            self.revealed = true;
             self.fade = Fade::default();
             FlowAction::LockCursor
         } else if step.release_fold_hold {
@@ -307,6 +313,11 @@ impl GameFlow {
     /// Whether keys and mouse motion reach the camera and the player.
     pub fn gameplay_input_enabled(&self) -> bool {
         matches!(self.phase, Phase::Revealing | Phase::InGame)
+    }
+
+    /// Whether the world has been revealed since the flow began, also while a later load covers it.
+    pub fn world_revealed(&self) -> bool {
+        self.revealed
     }
 
     pub fn developer_window_visible(&self) -> bool {
@@ -1070,6 +1081,45 @@ mod tests {
             player_ready: true,
             ..Readiness::default()
         }
+    }
+
+    fn held_scripts() -> Readiness {
+        Readiness {
+            scripts_held: true,
+            ..streamed_with_player()
+        }
+    }
+
+    #[test]
+    fn the_reveal_waits_for_the_scripts_to_be_released() {
+        let mut flow = loading_flow();
+
+        run_load(&mut flow, 20, held_scripts());
+        let phase_while_held = flow.phase();
+        let input_while_held = flow.gameplay_input_enabled();
+        run_load(&mut flow, 20, streamed_with_player());
+
+        assert_eq!(phase_while_held, Phase::Loading);
+        assert!(!input_while_held);
+        assert_eq!(flow.phase(), Phase::Revealing);
+    }
+
+    #[test]
+    fn the_world_counts_as_revealed_from_the_reveal_on_through_later_loads() {
+        let mut flow = loading_flow();
+        run_load(&mut flow, 20, held_scripts());
+        let revealed_while_held = flow.world_revealed();
+        run_load(&mut flow, 20, streamed_with_player());
+        let revealed_at_the_reveal = flow.world_revealed();
+        for _ in 0..100 {
+            flow.tick(0.05);
+        }
+        flow.begin_transition(ScreenKind::Small);
+
+        assert!(!revealed_while_held);
+        assert!(revealed_at_the_reveal);
+        assert_eq!(flow.phase(), Phase::Loading);
+        assert!(flow.world_revealed());
     }
 
     #[test]

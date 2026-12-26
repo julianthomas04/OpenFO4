@@ -29,6 +29,9 @@ pub(crate) struct Machine {
     /// The host latent calls whose waiting stack ended before the host completed them, since the
     /// last `ScriptVm::take_ended_latents`.
     pub ended_latents: Vec<LatentToken>,
+    /// The forms whose stacks, and the stacks those spawn by script means, keep the clock; every
+    /// other sleeper and every timer stands still. `None`: the clock runs for everything.
+    pub clock_scope: Option<HashSet<FormHandle>>,
     /// Whether every native call is logged (`OPENFO4_PAPYRUS_TRACE_CALLS`, read when the machine
     /// is built); see `Machine::trace_native_call`.
     pub trace_calls: bool,
@@ -249,6 +252,7 @@ impl Machine {
             next_stack: 0,
             next_latent: 0,
             ended_latents: Vec::new(),
+            clock_scope: None,
             trace_calls: crate::utils::env_flag("OPENFO4_PAPYRUS_TRACE_CALLS", false),
             random,
             diagnostics: Diagnostics::default(),
@@ -321,13 +325,7 @@ impl Machine {
     fn stacks_in(&self, instance: InstanceId) -> Vec<StackId> {
         self.stacks
             .values()
-            .filter(|stack| {
-                stack.frames.iter().any(|f| f.instance == Some(instance))
-                    || stack
-                        .entry
-                        .as_ref()
-                        .is_some_and(|e| e.instance() == Some(instance))
-            })
+            .filter(|stack| stack.instances().any(|found| found == instance))
             .map(|stack| stack.id)
             .collect()
     }
@@ -343,6 +341,46 @@ impl Machine {
                     .get(instance)
                     .is_some_and(|found| !found.deferred.is_empty())
         })
+    }
+
+    /// What keeps `form` busy, a line per stack and per instance whose events wait for its
+    /// `OnInit`: the script, the stack's state, and whether the stack keeps the clock by its mark,
+    /// by its instance, or not at all.
+    pub fn describe_busy(&self, form: FormHandle) -> Vec<String> {
+        let mut lines = Vec::new();
+        for &instance in &self.world.forms.get(form).attached {
+            let Some(found) = self.world.instances.get(instance) else {
+                continue;
+            };
+            let script = &found.class.name;
+            for id in self.stacks_in(instance) {
+                let stack = &self.stacks[&id];
+                let clock = if stack.start {
+                    "in the start set by its mark"
+                } else if self.in_start_set(stack) {
+                    "in the start set by its instance"
+                } else {
+                    "outside the start set"
+                };
+                lines.push(format!("{script}: {}, {clock}", stack.state.describe()));
+            }
+            if !found.deferred.is_empty() {
+                lines.push(format!(
+                    "{script}: {} events wait for its OnInit",
+                    found.deferred.len()
+                ));
+            }
+        }
+        lines
+    }
+
+    /// How many timers are started and not expired.
+    pub fn timer_count(&self) -> usize {
+        self.world
+            .instances
+            .values()
+            .map(|instance| instance.timers.len())
+            .sum()
     }
 
     /// Whether a script attached to `form` has a handler for `event` in its current state.

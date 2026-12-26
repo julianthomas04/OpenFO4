@@ -23,6 +23,7 @@ mod animation_play;
 mod animation_waits;
 mod budget;
 mod host;
+mod new_game_gate;
 mod panel;
 mod placed_positions;
 mod quest_events;
@@ -45,7 +46,7 @@ use std::time::{Duration, Instant};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::assets::script_files::{QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH};
 use crate::papyrus::{
-    Budget, ControlSet, HostForm, HostIdentity, LOG_TARGET, LatentToken, ScreenFadeRequest,
+    Budget, ControlSet, HostForm, HostIdentity, LOG_TARGET, LatentToken, Origin, ScreenFadeRequest,
     ScriptEffect, ScriptSource, ScriptVm, SoundHost, TimeBudget, Value, VmStats,
 };
 use crate::random::RandomSource;
@@ -56,6 +57,7 @@ use crate::rendering::world_streamer::{
 };
 use crate::sim::{AliasKind, PlayerFurniture, QuestKey, ScriptObject, SimWorld};
 
+use budget::RunAllowance;
 pub(crate) use budget::update_budget;
 
 const ON_ACTIVATE: &str = "OnActivate";
@@ -64,6 +66,7 @@ const ON_CLOSE: &str = "OnClose";
 use animation_waits::AnimationWaits;
 pub(crate) use animation_waits::WaitStart;
 use host::ScriptWorld;
+use new_game_gate::Gate;
 pub(super) use panel::scripts_section;
 pub(in crate::rendering) use placed_positions::PlacedPositions;
 use quest_events::{Holder, MIN_TRANSLATED_PER_FRAME, QuestEvents, StageFragments};
@@ -262,6 +265,27 @@ enum Route {
     HeldOnly(Vec<Holder>),
 }
 
+/// Who caused a piece of work for the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    /// A script stack, by script means: until the scripts are released the stacks it starts
+    /// belong to the game start and keep the clock.
+    Script,
+    /// The engine, served as it comes.
+    Engine,
+    /// The world as the engine raises it: held until the scripts are released.
+    World,
+}
+
+impl Cause {
+    fn origin(self) -> Origin {
+        match self {
+            Self::Script => Origin::GameStart,
+            Self::Engine | Self::World => Origin::Engine,
+        }
+    }
+}
+
 /// Work for the machine, in the order the engine asked for it.
 enum Work {
     /// Attach the scripts the cell names for `key`; their `OnInit` runs next. Before it is
@@ -278,6 +302,7 @@ enum Work {
         key: String,
         args: Vec<EventArg>,
         route: Route,
+        cause: Cause,
     },
     /// Sends the animation event `name` of the reference `key` to the scripts registered for it.
     AnimationEvent { key: String, name: String },
@@ -287,6 +312,7 @@ enum Work {
         script: String,
         function: String,
         args: Vec<EventArg>,
+        cause: Cause,
     },
     /// Removes the scripts of a quest and its aliases and attaches them again, once none of them
     /// runs or waits: the shutdown work of the quest's stop comes before it.
@@ -294,6 +320,22 @@ enum Work {
         quest: QuestKey,
         objects: Vec<ScriptObject>,
     },
+    /// The engine answered the latent wait `token` with `value` before the scripts were released.
+    LatentDone {
+        token: LatentToken,
+        value: bool,
+        wait: LatentWait,
+    },
+}
+
+/// The kind of wait a latent completion ends: a failed completion of an animation wait is an
+/// error, one of a sound wait a warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LatentWait {
+    /// `PlayAnimationAndWait`.
+    Animation,
+    /// `PlayAndWait`.
+    Sound,
 }
 
 /// The seconds of game time a reset waits for the scripts of its quest to finish before it
@@ -327,6 +369,11 @@ impl PendingReset {
 pub(crate) struct ScriptLink {
     /// `false` when the install has no script data: scripts stay off.
     enabled: bool,
+    gate: Gate,
+    /// Game seconds ticked while the scripts were not released (see `watch_the_hold`).
+    unreleased_for: f32,
+    /// Game seconds ticked since the new game began while the scripts were not released.
+    begun_for: f32,
     /// Taken by the platform app, which builds the machine from it.
     setup: Option<ScriptSetup>,
     world: ScriptWorld,
@@ -334,6 +381,9 @@ pub(crate) struct ScriptLink {
     triggers: TriggerOccupancy,
     /// Foreground work, always served first.
     queue: VecDeque<Work>,
+    /// What the world raised before the scripts were released, in the order it was raised; it
+    /// joins the back of `queue` at the release.
+    held: VecDeque<Work>,
     /// The attaches of the persistent references at session start (and the preloads they
     /// need), served only while `queue` is empty, so a drawn cell never waits behind them.
     startup: VecDeque<Work>,
@@ -377,6 +427,9 @@ impl ScriptLink {
     ) -> Self {
         Self {
             enabled: true,
+            gate: Gate::NotBegun,
+            unreleased_for: 0.0,
+            begun_for: 0.0,
             setup: Some(ScriptSetup {
                 source: Box::new(source),
                 random,
@@ -384,6 +437,7 @@ impl ScriptLink {
             world: ScriptWorld::new(enables.0, enables.1),
             triggers: TriggerOccupancy::default(),
             queue: VecDeque::new(),
+            held: VecDeque::new(),
             startup: VecDeque::new(),
             pending_startup: HashMap::new(),
             persistent: None,
@@ -406,10 +460,14 @@ impl ScriptLink {
     pub(crate) fn off(overlay: EnableOverlay) -> Self {
         Self {
             enabled: false,
+            gate: Gate::Released,
+            unreleased_for: 0.0,
+            begun_for: 0.0,
             setup: None,
             world: ScriptWorld::new(overlay, EnableIndex::default()),
             triggers: TriggerOccupancy::default(),
             queue: VecDeque::new(),
+            held: VecDeque::new(),
             startup: VecDeque::new(),
             pending_startup: HashMap::new(),
             persistent: None,
@@ -487,7 +545,7 @@ impl ScriptLink {
     #[cfg(test)]
     pub(crate) fn queued(&self) -> usize {
         let unhanded = self.handing_over.as_ref().map_or(0, HandOver::remaining);
-        self.queue.len() + self.startup.len() + unhanded
+        self.queue.len() + self.held.len() + self.startup.len() + unhanded
     }
 
     /// Follows cells in and out of the world. Returns the references a script disabled whose
@@ -543,8 +601,8 @@ impl ScriptLink {
         }
         for key in scripted {
             if self.world.is_enabled(key) {
-                self.post("OnCellAttach", key, Vec::new());
-                self.set_drawn(key, true);
+                self.post("OnCellAttach", key, Vec::new(), Cause::World);
+                self.set_drawn(key, true, Cause::World);
                 if let Some(state) = self.world.state_mut(key) {
                     state.cell_attached = true;
                 }
@@ -559,13 +617,13 @@ impl ScriptLink {
         for key in keys {
             self.animation_waits
                 .release(key, "the reference left the world");
-            self.set_drawn(key, false);
+            self.set_drawn(key, false, Cause::World);
             if self
                 .world
                 .state(key)
                 .is_some_and(|state| state.cell_attached)
             {
-                self.post("OnCellDetach", key, Vec::new());
+                self.post("OnCellDetach", key, Vec::new(), Cause::World);
             }
         }
         self.world.unload(keys);
@@ -612,14 +670,19 @@ impl ScriptLink {
     }
 
     fn post_trigger(&mut self, event: &'static str, key: &str) {
-        self.post(event, key, vec![EventArg::Form(PLAYER_REF.to_owned())]);
+        self.post(
+            event,
+            key,
+            vec![EventArg::Form(PLAYER_REF.to_owned())],
+            Cause::World,
+        );
     }
 
     /// The 3D of `key` enters or leaves the world: `OnLoad` or `OnUnload` when that changes
     /// whether it is there. Only a placed reference (see `RefState::placed`) can be drawn: the
     /// engine draws a reference enabled after its cell loaded without it only when the cell loads
     /// again, and a taken one not at all.
-    fn set_drawn(&mut self, key: &str, drawn: bool) {
+    fn set_drawn(&mut self, key: &str, drawn: bool, cause: Cause) {
         let Some(state) = self.world.state_mut(key) else {
             return;
         };
@@ -627,13 +690,14 @@ impl ScriptLink {
             return;
         }
         state.drawn = drawn;
-        self.post(if drawn { "OnLoad" } else { "OnUnload" }, key, Vec::new());
+        let event = if drawn { "OnLoad" } else { "OnUnload" };
+        self.post(event, key, Vec::new(), cause);
     }
 
     /// The engine has no 3D of `key` in its drawn cell (it was not built when the cell loaded):
     /// it is not placed, and a script that was told its 3D loaded hears it unload.
     pub(crate) fn engine_cannot_draw(&mut self, key: &str) {
-        self.set_drawn(key, false);
+        self.set_drawn(key, false, Cause::World);
         if let Some(state) = self.world.state_mut(key) {
             state.placed = false;
         }
@@ -668,7 +732,7 @@ impl ScriptLink {
     /// ASSUMED: a pick-up sends `OnActivate` (before the item moves), then `OnUnload` (its 3D
     /// leaves), then `OnContainerChanged`.
     pub(crate) fn taken(&mut self, key: &str, taker: &HostIdentity) {
-        self.set_drawn(key, false);
+        self.set_drawn(key, false, Cause::Engine);
         if let Some(state) = self.world.state_mut(key) {
             state.placed = false;
         }
@@ -676,6 +740,7 @@ impl ScriptLink {
             "OnContainerChanged",
             key,
             vec![EventArg::Form(taker.key.clone()), EventArg::None],
+            Cause::Engine,
         );
     }
 
@@ -693,12 +758,21 @@ impl ScriptLink {
     /// The player or a script activates `key`: tells the reference's scripts (`OnActivate` with
     /// the activator) unless it is inert, and says what the engine does itself.
     pub(crate) fn activate(&mut self, key: &str, activator: Option<&HostIdentity>) -> Activation {
+        self.activate_by(key, activator, Cause::Engine)
+    }
+
+    fn activate_by(
+        &mut self,
+        key: &str,
+        activator: Option<&HostIdentity>,
+        cause: Cause,
+    ) -> Activation {
         if self.is_inert(key) {
             tracing::info!(target: LOG_TARGET, "activate {key}: destroyed or disabled, nothing happens");
             return Activation::Inert;
         }
         let argument = activator.map(|activator| EventArg::Form(activator.key.clone()));
-        self.post(ON_ACTIVATE, key, argument.into_iter().collect());
+        self.post(ON_ACTIVATE, key, argument.into_iter().collect(), cause);
         if self.world.blocked(key).is_some() {
             tracing::info!(target: LOG_TARGET, "activate {key}: blocked by its scripts, no default action");
             Activation::Blocked
@@ -720,20 +794,22 @@ impl ScriptLink {
             DoorState::Opening | DoorState::Closing => return,
         };
         let activator = cause.map_or(EventArg::None, EventArg::Form);
-        self.post(event, key, vec![activator]);
+        self.post(event, key, vec![activator], Cause::World);
     }
 
     /// The clip of the reference `key` passed the marker `name`: the scripts registered for that
-    /// animation event of the reference hear `OnAnimationEvent`, and no others.
+    /// animation event of the reference hear `OnAnimationEvent`, and no others; until the
+    /// scripts are released they hear it after the release.
     pub(crate) fn animation_event(&mut self, key: &str, name: String) {
         if !self.enabled {
             return;
         }
         self.animation_waits.marker(key, &name);
-        self.queue.push_back(Work::AnimationEvent {
-            key: key.to_owned(),
-            name,
-        });
+        self.queue_for(Cause::World)
+            .push_back(Work::AnimationEvent {
+                key: key.to_owned(),
+                name,
+            });
     }
 
     /// What the frame's simulation and animated objects tell the scripts before they run: the
@@ -756,15 +832,16 @@ impl ScriptLink {
 
     /// Queues `event` for the scripts of an attached reference, behind its attach, and for the
     /// scripts of the aliases holding the reference. The aliases are read when the event is
-    /// served (see `serve`), not now: an alias filled since the last frame is not known yet.
-    fn post(&mut self, event: &'static str, key: &str, args: Vec<EventArg>) {
+    /// served (see `serve`), not now: an alias filled since the last frame is not known yet. What
+    /// the world raises before the scripts are released waits in `held` instead.
+    fn post(&mut self, event: &'static str, key: &str, args: Vec<EventArg>, cause: Cause) {
         self.hand_over_now(key);
         let attached = self.world.state(key).is_some_and(|state| state.attached);
         if attached {
             self.promote(key);
         }
         let holders = self.quest_events.holders_of(key).to_vec();
-        self.queue.push_back(Work::Post {
+        self.queue_for(cause).push_back(Work::Post {
             event,
             key: key.to_owned(),
             args,
@@ -773,15 +850,31 @@ impl ScriptLink {
             } else {
                 Route::HeldOnly(holders)
             },
+            cause,
         });
+    }
+
+    /// Where work of `cause` waits: what the world raises before the scripts are released is
+    /// held, everything else is queued.
+    fn queue_for(&mut self, cause: Cause) -> &mut VecDeque<Work> {
+        if cause == Cause::World && !self.is_released() {
+            &mut self.held
+        } else {
+            &mut self.queue
+        }
     }
 
     /// Feeds the queued work into the machine and runs the scripts for `dt` seconds of game time,
     /// together within the frame's budget, and turns their effects into engine actions. The
     /// budget counts from `started`, the moment the frame began its script work, so following
-    /// cells in and out (`apply_cell_events`) is charged too. The scripts' quest, alias and global
-    /// variable natives change `sim`'s quest system at once, and the sound natives start their
-    /// sounds in `sounds`.
+    /// cells in and out (`apply_cell_events`) is charged too; that rule is our own. A frame whose
+    /// budget is already spent when the quest attach pass or the machine first asks for a step
+    /// gives the pass and the stacks' runs a budget of their own of the same length, counted from
+    /// that step, so that work before them cannot keep the pass from attaching or any stack from
+    /// starting. That holds only until the scripts are released: afterwards a spent frame runs
+    /// nothing, as before the hold existed. Scenes, translating and feeding stay on the frame's
+    /// budget. The scripts' quest, alias and global variable natives change
+    /// `sim`'s quest system at once, and the sound natives start their sounds in `sounds`.
     pub(crate) fn tick(
         &mut self,
         vm: Option<&mut ScriptVm>,
@@ -791,32 +884,70 @@ impl ScriptLink {
         sounds: &mut dyn SoundHost,
     ) -> Vec<EngineAction> {
         let mut budget = TimeBudget::until(started + self.budget);
-        self.tick_with_budget(vm, dt, &mut budget, sim, sounds)
+        self.tick_with_budget(vm, dt, &mut budget, self.run_slice(), sim, sounds)
     }
 
+    /// The length of the budget the stacks' runs of a spent frame get: the frame's own length
+    /// until the scripts are released, none afterwards.
+    fn run_slice(&self) -> Option<Duration> {
+        (!self.is_released()).then_some(self.budget)
+    }
+
+    /// Runs the ready stacks for `step` seconds on the budget the frame's allowance gives them.
+    fn run_stacks(
+        &self,
+        vm: &mut ScriptVm,
+        step: f32,
+        allowance: &mut RunAllowance,
+        budget: &mut dyn Budget,
+        sim: &mut SimWorld,
+        sounds: &mut dyn SoundHost,
+    ) -> Vec<ScriptEffect> {
+        vm.run_with_host(
+            step,
+            &mut allowance.over(budget),
+            &self.world,
+            &mut QuestSeam::new(sim),
+            sounds,
+        )
+    }
+
+    /// `own_run_budget` is the length of the budget the runs get when the frame's is spent before
+    /// them; `None` leaves them on the frame's.
     pub(crate) fn tick_with_budget(
         &mut self,
         vm: Option<&mut ScriptVm>,
         dt: f32,
         budget: &mut dyn Budget,
+        own_run_budget: Option<Duration>,
         sim: &mut SimWorld,
         sounds: &mut dyn SoundHost,
     ) -> Vec<EngineAction> {
-        let Some(vm) = vm.filter(|_| self.enabled) else {
+        if !self.enabled {
+            return Vec::new();
+        }
+        let Some(vm) = vm else {
             return Vec::new();
         };
+        self.count_since_the_begin(dt);
+        self.watch_the_hold(vm, dt);
         sim.set_quest_script_events(true);
+        self.release_when_translated(sim);
+        let scene_dt = if self.is_released() { dt } else { 0.0 };
         self.take_persistent();
         self.resume_animation_waits(vm, dt);
-        self.advance_scenes(vm, dt, budget, sim);
+        self.advance_scenes(vm, scene_dt, budget, sim);
         self.resume_sound_waits(vm, dt);
+        let mut run_allowance = RunAllowance::new(own_run_budget);
         if self
             .quest_scripts_read
             .as_ref()
             .is_none_or(|read| read.get().is_some())
         {
-            self.quest_pass.advance(vm, budget, sim);
+            self.quest_pass
+                .advance(vm, &mut run_allowance.over(&mut *budget), sim);
         }
+        self.scope_the_clock(vm);
         let mut effects = Vec::new();
         let mut step = dt;
         let mut minimum = MIN_TRANSLATED_PER_FRAME;
@@ -824,13 +955,7 @@ impl ScriptLink {
             let translated = self.queue_quest_events(budget, sim, minimum);
             minimum = 0;
             let fed = self.feed(vm, budget, Lane::Foreground, sim);
-            effects.extend(vm.run_with_host(
-                step,
-                budget,
-                &self.world,
-                &mut QuestSeam::new(sim),
-                sounds,
-            ));
+            effects.extend(self.run_stacks(vm, step, &mut run_allowance, budget, sim, sounds));
             // Counted once the frame ran, so a shutdown that ends within a long frame is not
             // given up on before it ran.
             for reset in &mut self.resets {
@@ -842,13 +967,7 @@ impl ScriptLink {
             }
         }
         if self.feed(vm, budget, Lane::Startup, sim) {
-            effects.extend(vm.run_with_host(
-                0.0,
-                budget,
-                &self.world,
-                &mut QuestSeam::new(sim),
-                sounds,
-            ));
+            effects.extend(self.run_stacks(vm, 0.0, &mut run_allowance, budget, sim, sounds));
         }
         self.count_startup_frame();
         self.quest_pass.settle(vm, dt);
@@ -866,33 +985,59 @@ impl ScriptLink {
     }
 
     /// Resumes the scripts whose `PlayAnimationAndWait` ended since the last frame. A wait whose
-    /// script stack ended is forgotten first, so a completion that finds no stack is a bug.
+    /// script stack ended is forgotten first, so a completion that finds no stack is a bug. Until
+    /// the scripts are released the waits do not time out and their completions are held.
     fn resume_animation_waits(&mut self, vm: &mut ScriptVm, dt: f32) {
         self.abandon_waits(vm.take_ended_latents());
-        self.animation_waits.advance(dt);
+        if self.is_released() {
+            self.animation_waits.advance(dt);
+        }
         for (token, event_came) in self.animation_waits.take_completed() {
-            if let Err(error) = vm.complete_latent(token, Value::Bool(event_came)) {
-                tracing::error!(target: LOG_TARGET, "{error}");
-            }
+            self.complete_latent(vm, token, event_came, LatentWait::Animation);
         }
     }
 
-    /// Forgets the animation and sound waits of the script stacks the machine ended.
+    /// Forgets the animation and sound waits of the script stacks the machine ended, and the
+    /// completions held for them.
     fn abandon_waits(&mut self, ended: Vec<LatentToken>) {
         for token in ended {
             self.animation_waits.abandon(token);
             self.sound_waits.abandon(token);
+            let held = self.held.len();
+            self.held.retain(
+                |work| !matches!(work, Work::LatentDone { token: done, .. } if *done == token),
+            );
+            if self.held.len() < held {
+                tracing::debug!(target: LOG_TARGET, "the held completion of {token:?} is dropped: its stack ended");
+            }
         }
     }
 
     /// Resumes the scripts whose `PlayAndWait` ended since the last frame. A wait whose script
-    /// stack ended was forgotten before, see `abandon_waits`.
+    /// stack ended was forgotten before, see `abandon_waits`. Until the scripts are released the
+    /// sounds' lengths do not count and their completions are held.
     fn resume_sound_waits(&mut self, vm: &mut ScriptVm, dt: f32) {
-        self.sound_waits.advance(dt);
+        if self.is_released() {
+            self.sound_waits.advance(dt);
+        }
         for (token, played_to_the_end) in self.sound_waits.take_completed() {
-            if let Err(error) = vm.complete_latent(token, Value::Bool(played_to_the_end)) {
-                tracing::warn!(target: LOG_TARGET, "{error}");
-            }
+            self.complete_latent(vm, token, played_to_the_end, LatentWait::Sound);
+        }
+    }
+
+    /// Hands the engine's answer to a latent wait to the machine, or holds it until the scripts
+    /// are released.
+    fn complete_latent(
+        &mut self,
+        vm: &mut ScriptVm,
+        token: LatentToken,
+        value: bool,
+        wait: LatentWait,
+    ) {
+        if self.is_released() {
+            hand_completion(vm, token, value, wait);
+        } else {
+            self.held.push_back(Work::LatentDone { token, value, wait });
         }
     }
 
@@ -958,7 +1103,7 @@ impl ScriptLink {
                 self.animation_waits
                     .release(&key, "the reference was disabled");
             }
-            self.set_drawn(&key, now_enabled);
+            self.set_drawn(&key, now_enabled, Cause::Engine);
             actions.push(if now_enabled {
                 EngineAction::Show(key)
             } else {
@@ -1191,14 +1336,15 @@ impl ScriptLink {
                 key,
                 args,
                 route,
+                cause,
             } => {
                 if !matches!(route, Route::HeldOnly(_)) {
                     let values = self.values(vm, &args);
                     tracing::debug!(target: LOG_TARGET, "event {event} -> {key}");
-                    vm.post_event(event, &identity(&key), &values);
+                    vm.post_event(event, &identity(&key), &values, cause.origin());
                 }
                 if let Route::Held(posted) | Route::HeldOnly(posted) = route {
-                    self.forward_to_holders(event, &key, &args, posted);
+                    self.forward_to_holders(event, &key, &args, posted, cause);
                 }
             }
             Work::AnimationEvent { key, name } => {
@@ -1212,15 +1358,19 @@ impl ScriptLink {
                     waited: 0.0,
                 });
             }
+            Work::LatentDone { token, value, wait } => hand_completion(vm, token, value, wait),
             Work::Call {
                 form,
                 script,
                 function,
                 args,
+                cause,
             } => {
                 let args = self.values(vm, &args);
                 tracing::debug!(target: LOG_TARGET, "call {script}.{function} on {form}");
-                if let Err(error) = vm.call_function(&identity(&form), &script, &function, &args) {
+                if let Err(error) =
+                    vm.call_function(&identity(&form), &script, &function, &args, cause.origin())
+                {
                     tracing::warn!(target: LOG_TARGET, "call {script}.{function} on {form}: {error}");
                 }
             }
@@ -1238,6 +1388,7 @@ impl ScriptLink {
         key: &str,
         args: &[EventArg],
         mut holders: Vec<Holder>,
+        cause: Cause,
     ) {
         for holder in self.quest_events.holders_of(key) {
             if !holders.contains(holder) {
@@ -1254,6 +1405,7 @@ impl ScriptLink {
                 key: holder.alias.to_string(),
                 args: alias_args,
                 route: Route::Direct,
+                cause,
             });
         }
     }
@@ -1394,7 +1546,7 @@ impl ScriptLink {
                     let outcome = if default_processing_only {
                         self.default_only(&target.key)
                     } else {
-                        self.activate(&target.key, activator.as_ref())
+                        self.activate_by(&target.key, activator.as_ref(), Cause::Script)
                     };
                     if outcome == Activation::Default {
                         actions.push(EngineAction::DefaultActivation {
@@ -1465,6 +1617,15 @@ fn trace(text: &str, severity: i32) {
     }
 }
 
+/// Resumes the stack waiting on `token` with the engine's answer (see [`LatentWait`]).
+fn hand_completion(vm: &mut ScriptVm, token: LatentToken, value: bool, wait: LatentWait) {
+    if let Err(error) = vm.complete_latent(token, Value::Bool(value)) {
+        match wait {
+            LatentWait::Animation => tracing::error!(target: LOG_TARGET, "{error}"),
+            LatentWait::Sound => tracing::warn!(target: LOG_TARGET, "{error}"),
+        }
+    }
+}
 /// Turns the animation requests of the script stacks that ended in the frame they asked in into
 /// plain ones: the native call was made, so the animation plays, but nothing waits for it.
 fn without_waits_of_ended_stacks(

@@ -29,6 +29,30 @@ const ROACH: &str = "09F3F1:Fallout4.esm";
 const OPPOSITE: &str = "000AAA:Test.esm";
 const LEVER: &str = "0A17A5:Fallout4.esm";
 
+/// Prints what the scripts log under `filter` when dropped, so a run with `--nocapture` shows it.
+/// The audio log capture owns the global tracing subscriber of the test process, so a test that
+/// wants to see logs must not install one of its own.
+#[must_use = "the logs are only captured while the value lives"]
+struct PrintedLogs<Capture> {
+    logs: crate::audio::test_support::SharedBuffer,
+    _capture: Capture,
+}
+
+fn printed_logs(filter: &str) -> PrintedLogs<impl Sized> {
+    let logs = crate::audio::test_support::SharedBuffer::default();
+    let capture = logs.capture(filter);
+    PrintedLogs {
+        logs,
+        _capture: capture,
+    }
+}
+
+impl<Capture> Drop for PrintedLogs<Capture> {
+    fn drop(&mut self) {
+        print!("{}", self.logs.drain());
+    }
+}
+
 /// A link with the machine the platform app would build from it.
 struct Linked {
     link: ScriptLink,
@@ -40,7 +64,15 @@ struct Linked {
     sim: SimWorld,
 }
 
-fn started(mut link: ScriptLink) -> Linked {
+/// A link whose new game has begun: everything the engine raises reaches the scripts.
+fn started(link: ScriptLink) -> Linked {
+    let mut linked = closed(link);
+    linked.link.gate = super::Gate::Released;
+    linked
+}
+
+/// A link whose new game has not begun, as the engine builds it.
+fn closed(mut link: ScriptLink) -> Linked {
     let vm = link.take_setup().map(super::ScriptSetup::start);
     Linked {
         link,
@@ -73,7 +105,7 @@ fn installed_new_game(persistent: bool) -> quest_read_ahead::InstalledQuests {
     let mut pending = true;
     crate::rendering::new_game::begin_when_ready(
         &mut pending,
-        &link.link,
+        &mut link.link,
         link.vm.as_ref(),
         &mut link.sim,
     );
@@ -84,10 +116,20 @@ fn installed_new_game(persistent: bool) -> quest_read_ahead::InstalledQuests {
 
 impl Linked {
     fn tick_with_budget(&mut self, dt: f32, budget: &mut dyn Budget) -> Vec<EngineAction> {
+        self.tick_with_own_run_budget(dt, budget, None)
+    }
+
+    fn tick_with_own_run_budget(
+        &mut self,
+        dt: f32,
+        budget: &mut dyn Budget,
+        own_run_budget: Option<Duration>,
+    ) -> Vec<EngineAction> {
         self.link.tick_with_budget(
             self.vm.as_mut(),
             dt,
             budget,
+            own_run_budget,
             &mut self.sim,
             &mut self.sounds,
         )
@@ -1155,10 +1197,7 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
     use crate::assets::{AssetRootEnv, resolve_asset_root};
     use crate::rendering::world_streamer::ScriptData;
 
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter("openfo4::papyrus=info")
-        .with_test_writer()
-        .try_init();
+    let _logs = printed_logs("openfo4::papyrus=info");
     let root = resolve_asset_root(
         &AssetRootEnv::from_process(),
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
@@ -2322,7 +2361,8 @@ fn queued_until_the_attach(link: &Linked) -> Vec<String> {
             super::Work::Post { .. }
             | super::Work::AnimationEvent { .. }
             | super::Work::Call { .. }
-            | super::Work::Reset { .. } => {}
+            | super::Work::Reset { .. }
+            | super::Work::LatentDone { .. } => {}
         }
     }
     queued
@@ -2737,10 +2777,7 @@ const TRIPWIRE: &str = "21A157:Fallout4.esm";
 #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
 fn real_install_the_player_walking_across_the_tripwire_sets_it_off() {
     use crate::bethesda_space::position_to_engine;
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter("openfo4::papyrus=info")
-        .with_test_writer()
-        .try_init();
+    let _logs = printed_logs("openfo4::papyrus=info");
     let installed = InstalledCells::open();
     print_volumes(VAULT_111_CRYO, &installed.interior(VAULT_111_CRYO));
     let cell = installed.interior(BACK_STREET_APPAREL);
@@ -4316,6 +4353,16 @@ mod quest_attach {
     }
 
     #[test]
+    fn the_oninit_stacks_that_the_frame_never_started_keep_their_quests_unready() {
+        let mut link = scripted_quests();
+
+        link.tick_with_budget(0.0, &mut StepLimit { steps: 2 });
+
+        assert_eq!(link.vm.as_ref().unwrap().stats().instances, 3);
+        assert!(!link.quests_ready(), "their OnInit never started");
+    }
+
+    #[test]
     fn scripts_off_have_nothing_to_wait_for() {
         let link = ScriptLink::off(EnableOverlay::default());
 
@@ -4386,7 +4433,7 @@ mod new_game {
             script: "Counting".to_owned(),
             properties: Vec::new(),
         }]));
-        let mut linked = started(link);
+        let mut linked = closed(link);
         install(&mut linked.sim, vec![start_game_quest()]);
         linked
     }
@@ -4405,16 +4452,31 @@ mod new_game {
     {
         let mut link = counting_link();
         let mut pending = true;
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         assert!(pending, "no script is attached yet");
         assert!(!running(&link.sim));
 
         link.tick_with_budget(0.0, &mut AttachesOnly);
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         assert!(pending, "the attached script's init still waits");
 
         run(&mut link);
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
 
         assert!(!pending);
         assert!(shows_entry(&link.sim), "the condition read count == 3");
@@ -4424,10 +4486,10 @@ mod new_game {
     fn a_new_game_that_began_before_the_scripts_cannot_read_their_variables() {
         let mut sim = crate::sim::test_world::flat_world();
         install(&mut sim, vec![start_game_quest()]);
-        let nothing = ScriptLink::off(EnableOverlay::default());
+        let mut nothing = ScriptLink::off(EnableOverlay::default());
         let mut pending = true;
 
-        begin_when_ready(&mut pending, &nothing, None, &mut sim);
+        begin_when_ready(&mut pending, &mut nothing, None, &mut sim);
 
         assert!(!pending);
         assert!(running(&sim), "the quest starts");
@@ -4440,21 +4502,38 @@ mod new_game {
         run(&mut link);
         let mut pending = false;
 
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
 
         assert!(!running(&link.sim));
         pending = true;
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         link.sim
             .quest_stop(
                 &QuestKey::new(QUEST),
                 &crate::sim::ScriptContext::without_scripts(),
             )
             .unwrap();
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         assert!(!running(&link.sim), "the second call did nothing");
     }
 }
+
+mod new_game_hold;
 
 mod quest_events {
     //! What the quest system reports reaches the scripts of quests, aliases and fragments.
@@ -4714,6 +4793,7 @@ mod quest_events {
                 EventArg::String("hi".to_owned()),
                 EventArg::typed(QUEST, "Quest"),
             ],
+            super::super::Cause::Engine,
         );
 
         assert_eq!(
@@ -4742,6 +4822,7 @@ mod quest_events {
             script: "Target".to_owned(),
             function: "Take".to_owned(),
             args: vec![EventArg::Int(7)],
+            cause: super::super::Cause::Engine,
         });
 
         assert_eq!(texts(&mut link), [message("7")]);
@@ -4914,6 +4995,7 @@ mod quest_events {
         //! Defects in how the quest system's events reach the scripts.
 
         use super::*;
+        use crate::rendering::script_link::MIN_TRANSLATED_PER_FRAME;
         use crate::sim::LocationKey;
 
         const LOCATION_ALIAS: u32 = 3;
@@ -4944,6 +5026,37 @@ mod quest_events {
             vec![attachment("quest", None, script_name)]
         }
 
+        /// A quest whose reset waits for a shutdown handler that sleeps `shutdown_wait` seconds.
+        fn parked_reset(shutdown_wait: f32) -> Linked {
+            let waiter = script("Waiter")
+                .parent("Quest")
+                .function(func("OnQuestShutdown").global_call(
+                    "Utility",
+                    "Wait",
+                    "::nonevar",
+                    vec![crate::papyrus::test_pex::float(shutdown_wait)],
+                ))
+                .function(handler("OnReset", "reset"))
+                .function(handler("OnQuestInit", "quest init"));
+            let mut link = custom(vec![waiter], quest_scripts_on("Waiter"), quest(QUEST));
+            start_quest(&mut link);
+            run(&mut link);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_stop(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000));
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_reset(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            link.tick_with_budget(0.5, &mut InstructionBudget::new(100_000));
+            assert!(
+                !link.resets.is_empty(),
+                "the reset did not wait for the shutdown"
+            );
+            link
+        }
         #[test]
         fn an_alias_filled_just_before_an_activation_still_hears_it_after_its_init() {
             let mut link = started_quest();
@@ -5191,6 +5304,54 @@ mod quest_events {
             );
         }
 
+        const QUESTS_STARTED: usize = 20;
+
+        /// A released link whose `count` quests were all started, their events waiting to be
+        /// translated.
+        fn link_with_started_quests(count: usize) -> Linked {
+            let keys: Vec<String> = (0..count)
+                .map(|index| format!("0A02{index:02X}:Test.esm"))
+                .collect();
+            let link = ScriptLink::new(
+                base_types().source(),
+                Box::new(ScriptedRandom::silent()),
+                enables(),
+                Duration::from_millis(1),
+            )
+            .with_quest_scripts(QuestScripts::from_attachments(Vec::new()));
+            let mut linked = started(link);
+            install(&mut linked.sim, keys.iter().map(|key| quest(key)).collect());
+            run(&mut linked);
+            for key in &keys {
+                with_scripts(&mut linked, |sim, scripts| {
+                    sim.quest_start(&QuestKey::new(key.as_str()), scripts)
+                })
+                .unwrap();
+            }
+            linked
+        }
+
+        #[test]
+        fn a_frame_whose_budget_is_spent_translates_exactly_the_floor_of_events_even_on_a_run_slice()
+         {
+            let mut link = link_with_started_quests(QUESTS_STARTED);
+            assert!(
+                link.sim.queued_quest_script_event_count() > 2 * MIN_TRANSLATED_PER_FRAME,
+                "too few events waited for the floor to show"
+            );
+
+            link.tick_with_own_run_budget(
+                0.0,
+                &mut StepLimit { steps: 0 },
+                Some(Duration::from_secs(60)),
+            );
+
+            assert_eq!(
+                link.queued(),
+                MIN_TRANSLATED_PER_FRAME,
+                "the frame did not translate exactly the floor of events"
+            );
+        }
         #[test]
         fn an_event_posted_while_an_alias_held_the_reference_reaches_it_though_it_is_cleared_before_the_serve()
          {
@@ -5208,38 +5369,102 @@ mod quest_events {
 
         #[test]
         fn a_reset_waits_for_a_waiting_shutdown_to_finish() {
-            let shutdown = script("Waiter")
-                .parent("Quest")
-                .function(func("OnQuestShutdown").global_call(
-                    "Utility",
-                    "Wait",
-                    "::nonevar",
-                    vec![crate::papyrus::test_pex::float(2.0)],
-                ))
-                .function(handler("OnReset", "reset"));
-            let mut link = custom(vec![shutdown], quest_scripts_on("Waiter"), quest(QUEST));
-            start_quest(&mut link);
-            run(&mut link);
-            with_scripts(&mut link, |sim, scripts| {
-                sim.quest_stop(&QuestKey::new(QUEST), scripts)
-            })
-            .unwrap();
-            link.tick(0.0);
-            with_scripts(&mut link, |sim, scripts| {
-                sim.quest_reset(&QuestKey::new(QUEST), scripts)
-            })
-            .unwrap();
+            let mut link = parked_reset(2.0);
 
-            link.tick(0.5);
-            assert!(
-                !link.resets.is_empty(),
-                "the reset did not wait for the shutdown"
-            );
             for _ in 0..4 {
                 link.tick(1.0);
             }
 
             assert!(link.resets.is_empty());
+        }
+
+        /// Our engine's behaviour: were the release a frame late, `OnReset` and the work held
+        /// behind the reset would reach the scripts a frame later.
+        #[test]
+        fn a_reset_is_released_in_the_frame_its_shutdown_ends_when_the_frame_also_served_other_work()
+         {
+            let mut link = parked_reset(2.0);
+            link.activate("R", Some(&player_form().identity));
+
+            let frame = link.tick_with_budget(2.0, &mut InstructionBudget::new(100_000));
+
+            assert!(frame.contains(&message("reset")), "{frame:?}");
+            assert!(
+                link.resets.is_empty(),
+                "the reset stayed parked a frame after its shutdown ended"
+            );
+            assert_eq!(link.queued(), 0, "the activation was not served");
+        }
+
+        /// Our engine's behaviour: were the release a frame late, scripts calling into the quest
+        /// directly would reach its old instances for one more frame.
+        #[test]
+        fn a_reset_is_released_in_the_frame_its_shutdown_ends_when_the_frame_also_translated_an_event_for_it()
+         {
+            let mut link = parked_reset(2.0);
+            start_quest(&mut link);
+            assert_eq!(
+                link.sim.queued_quest_script_event_count(),
+                1,
+                "the start did not record exactly one event"
+            );
+
+            let frame = link.tick_with_budget(2.0, &mut InstructionBudget::new(100_000));
+
+            assert!(frame.contains(&message("reset")), "{frame:?}");
+            assert!(frame.contains(&message("quest init")), "{frame:?}");
+            assert!(
+                link.resets.is_empty(),
+                "the reset stayed parked a frame after its shutdown ended"
+            );
+        }
+
+        #[test]
+        fn a_reset_counts_the_game_time_of_a_frame_once_though_the_frame_ran_twice() {
+            let mut link = parked_reset(100.0);
+            link.activate("R", Some(&player_form().identity));
+
+            let first = link.tick_with_budget(3.0, &mut InstructionBudget::new(100_000));
+            assert_eq!(link.queued(), 0, "the activation was not served");
+            let second = link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000));
+
+            assert!(
+                !link.resets.is_empty(),
+                "the reset was given up on before its patience of game time ended"
+            );
+            assert!(
+                !first.contains(&message("reset")) && !second.contains(&message("reset")),
+                "{first:?} {second:?}"
+            );
+        }
+
+        #[test]
+        fn a_sleeper_wakes_by_the_time_of_a_frame_once_though_the_frame_ran_the_machine_twice() {
+            let sleeper = script("Sleeper").parent("Quest").function(notify(
+                func("OnQuestInit").global_call(
+                    "Utility",
+                    "Wait",
+                    "::nonevar",
+                    vec![crate::papyrus::test_pex::float(1.0)],
+                ),
+                "woke",
+            ));
+            let mut link = custom(vec![sleeper], quest_scripts_on("Sleeper"), quest(QUEST));
+            start_quest(&mut link);
+            assert_eq!(run(&mut link), []);
+            assert_eq!(
+                link.vm.as_ref().unwrap().stats().stacks_alive,
+                1,
+                "the sleeper did not start"
+            );
+            link.activate("R", Some(&player_form().identity));
+
+            let frame = link.tick_with_budget(0.6, &mut InstructionBudget::new(100_000));
+
+            assert_eq!(link.queued(), 0, "the activation was not served");
+            assert_eq!(frame, []);
+            let later = link.tick_with_budget(0.5, &mut InstructionBudget::new(100_000));
+            assert_eq!(later, [message("woke")]);
         }
     }
 }
@@ -5302,7 +5527,7 @@ mod attack_binding_c {
             script: "Counting".to_owned(),
             properties: Vec::new(),
         }]));
-        let mut linked = started(link);
+        let mut linked = closed(link);
         install(&mut linked.sim, vec![start_quest]);
         linked
     }
@@ -5316,11 +5541,21 @@ mod attack_binding_c {
         let mut pending = true;
 
         link.tick_with_budget(0.0, &mut AttachesOnly);
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         assert!(pending, "the quest script's OnInit has not run");
 
         run(&mut link);
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
 
         let view = link.sim.quest_state(&QuestKey::new(QUEST)).expect("quest");
         assert!(!pending);
@@ -5422,7 +5657,7 @@ mod quest_read_ahead {
         )
         .expect("the install's start-up reads");
         let prefetch = Arc::clone(&installed.data.prefetch);
-        let mut link = started(
+        let mut link = closed(
             ScriptLink::new(
                 Arc::clone(&prefetch),
                 Box::new(crate::random::SplitMix64::new(1)),
@@ -5609,7 +5844,7 @@ mod quest_read_ahead {
         let mut pending = true;
         crate::rendering::new_game::begin_when_ready(
             &mut pending,
-            &link.link,
+            &mut link.link,
             link.vm.as_ref(),
             &mut link.sim,
         );
@@ -5641,10 +5876,7 @@ mod quest_read_ahead {
     #[test]
     #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
     fn real_install_a_new_game_start_makes_no_screen_fade() {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter("openfo4::papyrus=warn")
-            .with_test_writer()
-            .try_init();
+        let _logs = printed_logs("openfo4::papyrus=warn");
         let mut session = installed_quests();
         let mut actions = Vec::new();
         let mut frames = 0_u32;
@@ -5658,7 +5890,7 @@ mod quest_read_ahead {
         let mut pending = true;
         crate::rendering::new_game::begin_when_ready(
             &mut pending,
-            &link.link,
+            &mut link.link,
             link.vm.as_ref(),
             &mut link.sim,
         );
@@ -6119,7 +6351,12 @@ mod alias_activation {
         }
 
         let mut pending = true;
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         for _ in 0..600 {
             link.tick_from(0.016, std::time::Instant::now());
         }
@@ -6214,7 +6451,12 @@ mod alias_activation {
         }
         link.sim.set_quest_script_events(true);
         let mut pending = true;
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         assert!(!pending);
         link.sim.run_quest_debug_script(&format!(
             "setstage {DIALOGUE_VAULT_111} {REGISTERING_STAGE}"
@@ -6347,7 +6589,12 @@ mod alias_activation {
             link.tick_from(0.016, std::time::Instant::now());
         }
         let mut pending = true;
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         for _ in 0..1200 {
             link.tick_from(0.016, std::time::Instant::now());
         }
@@ -6387,7 +6634,12 @@ mod alias_activation {
             link.tick_from(0.016, std::time::Instant::now());
         }
         let mut pending = true;
-        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        begin_when_ready(
+            &mut pending,
+            &mut link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
         for _ in 0..1200 {
             link.tick_from(0.016, std::time::Instant::now());
         }
@@ -6628,7 +6880,7 @@ mod endless_oninit {
             Duration::from_millis(1),
         )
         .with_quest_scripts(QuestScripts::from_attachments(vec![attachment]));
-        let mut linked = started(link);
+        let mut linked = closed(link);
         install(&mut linked.sim, vec![quest(QUEST)]);
         let mut pending = true;
 
@@ -6636,7 +6888,7 @@ mod endless_oninit {
             linked.tick_with_budget(1.0, &mut InstructionBudget::new(100_000));
             begin_when_ready(
                 &mut pending,
-                &linked.link,
+                &mut linked.link,
                 linked.vm.as_ref(),
                 &mut linked.sim,
             );
@@ -8198,6 +8450,25 @@ mod sound_wait {
     }
 
     #[test]
+    fn completing_a_sound_wait_no_script_stack_waits_on_is_a_warning() {
+        let mut link = user("PlayAndWait", Host::Loops);
+        link.apply(vec![ScriptEffect::SoundWait {
+            token: crate::papyrus::LatentToken(999),
+            id: 1,
+            seconds: None,
+        }]);
+        link.sounds_cut();
+
+        let (_, log) = log_while(|| run(&mut link));
+
+        assert_eq!(
+            log.lines_at(tracing::Level::WARN),
+            ["no script waits on the latent token LatentToken(999)"]
+        );
+        assert_eq!(log.lines_at(tracing::Level::ERROR), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_looping_sound_holds_the_script_until_the_sounds_are_cut() {
         let mut link = user("PlayAndWait", Host::Loops);
         activate(&mut link);
@@ -8242,6 +8513,7 @@ mod sound_wait {
             link.vm.as_mut(),
             dt,
             &mut InstructionBudget::new(100_000),
+            None,
             &mut link.sim,
             sounds,
         )

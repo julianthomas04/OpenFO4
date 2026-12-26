@@ -234,6 +234,10 @@ impl EventSink {
         !self.script_events.is_empty()
     }
 
+    pub(crate) fn script_event_count(&self) -> usize {
+        self.script_events.len()
+    }
+
     pub(crate) fn drain_script_events(&mut self) -> Vec<QuestEventRecord> {
         std::mem::take(&mut self.script_events)
     }

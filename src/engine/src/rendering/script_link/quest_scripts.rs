@@ -65,8 +65,26 @@ fn object_key(attachment: &QuestAttachment) -> Option<String> {
 /// How long the pass waits for the `OnInit` of the attached scripts, in game seconds, before it
 /// lets the quest system read their variables anyway. ASSUMED: the original begins the game
 /// whatever its scripts still run, so a script that waits for good must not hold the new game;
-/// the value is a guess, long enough for an `OnInit` that waits a few seconds.
-const INIT_PATIENCE: f32 = 30.0;
+/// the value is a guess, long enough for an `OnInit` that waits a few seconds. A watchdog choice
+/// reuses it: the period of the report that names a new game not released yet.
+pub(super) const INIT_PATIENCE: f32 = 30.0;
+
+/// The target of the debug lines that list every waiting object of a report, one per line. The
+/// default log filter keeps it at info level (`platform::logging::DEFAULT_LOG_FILTER`).
+pub(super) const WAITER_LINES_TARGET: &str = "openfo4::papyrus::stall_waiters";
+
+/// How many waiting objects a report line names; the rest is a count, and the debug log lists
+/// every one on a line of its own. Chosen, not measured.
+pub(super) const NAMED_WAITERS: usize = 3;
+
+/// `entries` for a report line: the first `NAMED_WAITERS` of them, then how many more there are.
+pub(super) fn first_named(entries: &[String]) -> String {
+    let named = &entries[..entries.len().min(NAMED_WAITERS)];
+    match entries.len() - named.len() {
+        0 => named.join(", "),
+        rest => format!("{}, and {rest} more", named.join(", ")),
+    }
+}
 
 enum Progress {
     /// The quest system's listing is not taken yet.
@@ -78,6 +96,8 @@ enum Progress {
     Attached { waited: f32 },
     /// No attached object has work left: nothing reads an uninitialised script.
     Initialised,
+    /// The patience ran out while attached objects still had work: the game begins anyway.
+    GaveUp,
 }
 
 /// Makes a form of every quest and alias the quest system lists and attaches their scripts, a
@@ -104,7 +124,13 @@ impl QuestAttachPass {
     /// patience for the ones that do ran out. Once true it stays true: a later reset or reattach
     /// does not take it back.
     pub(super) fn is_done(&self) -> bool {
-        matches!(self.progress, Progress::Initialised)
+        matches!(self.progress, Progress::Initialised | Progress::GaveUp)
+    }
+
+    /// Whether the pass ended because its patience ran out.
+    #[cfg(test)]
+    pub(super) fn gave_up(&self) -> bool {
+        matches!(self.progress, Progress::GaveUp)
     }
 
     /// Notes that the objects' `OnInit` finished, as far as the machine knows, or that the pass
@@ -120,24 +146,27 @@ impl QuestAttachPass {
             .filter(|form| vm.is_busy(form))
             .collect();
         if busy.is_empty() {
-            self.finish();
+            self.finish(Progress::Initialised);
             return;
         }
         *waited += dt;
         if *waited >= INIT_PATIENCE {
-            let names: Vec<&str> = busy.iter().map(|form| form.key.as_str()).collect();
+            let names: Vec<String> = busy.iter().map(|form| form.key.clone()).collect();
             tracing::warn!(
                 target: LOG_TARGET,
                 "{} still run their OnInit after {INIT_PATIENCE} s; the game begins without waiting for them: {}",
                 names.len(),
-                names.join(", ")
+                first_named(&names)
             );
-            self.finish();
+            for name in &names {
+                tracing::debug!(target: WAITER_LINES_TARGET, "{name} still runs its OnInit; the game begins without waiting for it");
+            }
+            self.finish(Progress::GaveUp);
         }
     }
 
-    fn finish(&mut self) {
-        self.progress = Progress::Initialised;
+    fn finish(&mut self, outcome: Progress) {
+        self.progress = outcome;
         tracing::info!(target: LOG_TARGET, "quests ready: the scripts are attached and initialised");
     }
 
@@ -168,6 +197,47 @@ impl QuestAttachPass {
             self.scripted.len()
         );
         self.progress = Progress::Attached { waited: 0.0 };
+    }
+
+    /// Where the pass stands, for a report that names what holds the new game.
+    pub(super) fn describe(&self, vm: &ScriptVm) -> String {
+        match &self.progress {
+            Progress::Waiting => "the attach pass has not listed the quests yet".to_owned(),
+            Progress::Running(left) => {
+                format!(
+                    "the attach pass runs, {} objects left to attach",
+                    left.len()
+                )
+            }
+            Progress::Attached { waited } => {
+                let busy = self.busy_entries(vm);
+                format!(
+                    "the attach pass waited {waited:.1} s for the OnInit of {} objects: {}",
+                    busy.len(),
+                    first_named(&busy)
+                )
+            }
+            Progress::Initialised => "the attach pass is done".to_owned(),
+            Progress::GaveUp => "the attach pass gave up waiting".to_owned(),
+        }
+    }
+
+    /// A line for every object whose `OnInit` the pass still waits for: its key and what keeps it
+    /// busy. Empty unless the pass waits for the `OnInit` of its objects.
+    pub(super) fn busy_entries(&self, vm: &ScriptVm) -> Vec<String> {
+        if !matches!(self.progress, Progress::Attached { .. }) {
+            return Vec::new();
+        }
+        self.scripted
+            .iter()
+            .filter(|form| vm.is_busy(form))
+            .map(|form| format!("{} ({})", form.key, vm.describe_busy(form).join("; ")))
+            .collect()
+    }
+
+    /// The objects that got at least one script so far: the forms the pass waits for.
+    pub(super) fn scripted(&self) -> &[HostIdentity] {
+        &self.scripted
     }
 
     /// The scripts the data attaches, by host key; a scene's fragment scripts are among them.
@@ -216,5 +286,34 @@ pub(super) fn attach_form(
                 form.identity.key
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries(count: usize) -> Vec<String> {
+        (0..count).map(|index| format!("entry{index}")).collect()
+    }
+
+    #[test]
+    fn a_few_waiters_are_all_named() {
+        assert_eq!(
+            first_named(&entries(NAMED_WAITERS)),
+            "entry0, entry1, entry2"
+        );
+        assert_eq!(first_named(&entries(1)), "entry0");
+        assert_eq!(first_named(&[]), "");
+    }
+
+    #[test]
+    fn many_waiters_are_the_first_few_and_the_count_of_the_rest() {
+        assert_eq!(
+            first_named(&entries(NAMED_WAITERS + 1)),
+            "entry0, entry1, entry2, and 1 more"
+        );
+        let many = first_named(&entries(3150));
+        assert_eq!(many, "entry0, entry1, entry2, and 3147 more");
     }
 }

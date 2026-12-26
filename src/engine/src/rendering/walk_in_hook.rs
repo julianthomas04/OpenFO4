@@ -5,6 +5,8 @@
 
 use std::collections::VecDeque;
 
+use super::hook_world::HookWorld;
+
 /// Frames to let a teleport or placement settle (respawn onto the ground) before judging it.
 const SETTLE_FRAMES: u32 = 30;
 /// Frames the detector gets to fire after the player moved into a start zone.
@@ -15,7 +17,7 @@ const ARRIVAL_TIMEOUT_FRAMES: u32 = 1800;
 /// What the renderer observed this frame.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct HookFrame<'a> {
-    pub player_spawned: bool,
+    pub world: HookWorld,
     pub teleport_pending: bool,
     /// The walk-in door the real detector fired for this frame.
     pub fired: Option<&'a str>,
@@ -122,7 +124,7 @@ impl WalkInDevHook {
     }
 
     fn begin_next(&mut self, frame: HookFrame<'_>) -> HookAction {
-        if !frame.player_spawned || frame.teleport_pending {
+        if !frame.world.is_ready() || frame.teleport_pending {
             return HookAction::None;
         }
         let Some(source_ref) = self.pending.pop_front() else {
@@ -143,7 +145,7 @@ impl WalkInDevHook {
             return HookAction::Fired { source_ref };
         }
         let waited = waited + 1;
-        if waited < SETTLE_FRAMES || !frame.player_spawned {
+        if waited < SETTLE_FRAMES || !frame.world.is_ready() {
             self.phase = Phase::Placed { waited };
             return HookAction::None;
         }
@@ -172,7 +174,7 @@ impl WalkInDevHook {
 
     fn while_arriving(&mut self, waited: u32, frame: HookFrame<'_>) -> HookAction {
         let waited = waited + 1;
-        if waited >= SETTLE_FRAMES && frame.player_spawned && !frame.teleport_pending {
+        if waited >= SETTLE_FRAMES && frame.world.is_ready() && !frame.teleport_pending {
             self.phase = Phase::Quiet {
                 remaining: self.quiet_frames,
             };
@@ -215,13 +217,14 @@ impl WalkInDevHook {
 
 #[cfg(test)]
 mod tests {
+    use super::super::hook_world::{READY, SPAWNED_BEFORE_THE_REVEAL};
     use super::*;
 
     const QUIET: u32 = 5;
 
     fn idle() -> HookFrame<'static> {
         HookFrame {
-            player_spawned: true,
+            world: READY,
             teleport_pending: false,
             fired: None,
         }
@@ -298,7 +301,10 @@ mod tests {
     fn it_waits_for_a_spawned_player_without_a_pending_teleport() {
         let mut hook = hook("A");
         let unspawned = HookFrame {
-            player_spawned: false,
+            world: HookWorld {
+                player_spawned: false,
+                revealed: true,
+            },
             ..idle()
         };
         let pending = HookFrame {
@@ -308,6 +314,61 @@ mod tests {
         assert_eq!(hook.tick(unspawned), HookAction::None);
         assert_eq!(hook.tick(pending), HookAction::None);
         assert_eq!(hook.tick(idle()), action("place", "A"));
+    }
+
+    #[test]
+    fn it_places_nothing_before_the_reveal_and_begins_after_it() {
+        let mut hook = hook("A");
+        let before_the_reveal = HookFrame {
+            world: SPAWNED_BEFORE_THE_REVEAL,
+            ..idle()
+        };
+
+        let before: Vec<_> = (0..5).map(|_| hook.tick(before_the_reveal)).collect();
+
+        assert_eq!(before, vec![HookAction::None; 5]);
+        assert_eq!(hook.tick(idle()), action("place", "A"));
+    }
+
+    #[test]
+    fn it_does_not_cross_while_the_world_is_unrevealed_after_the_placement() {
+        let mut hook = hook("A");
+        let before_the_reveal = HookFrame {
+            world: SPAWNED_BEFORE_THE_REVEAL,
+            ..idle()
+        };
+        assert_eq!(hook.tick(idle()), action("place", "A"));
+
+        let unrevealed: Vec<_> = (0..SETTLE_FRAMES + 5)
+            .map(|_| hook.tick(before_the_reveal))
+            .collect();
+
+        assert_eq!(
+            unrevealed,
+            vec![HookAction::None; (SETTLE_FRAMES + 5) as usize]
+        );
+        assert_eq!(next_action(&mut hook, idle()), action("cross", "A"));
+    }
+
+    #[test]
+    fn it_does_not_report_the_arrival_while_the_world_is_unrevealed() {
+        let mut hook = hook("A");
+        let before_the_reveal = HookFrame {
+            world: SPAWNED_BEFORE_THE_REVEAL,
+            ..idle()
+        };
+        placed_and_crossing(&mut hook);
+        assert_eq!(hook.tick(firing("A")), action("fired", "A"));
+
+        let unrevealed: Vec<_> = (0..SETTLE_FRAMES + 5)
+            .map(|_| hook.tick(before_the_reveal))
+            .collect();
+
+        assert_eq!(
+            unrevealed,
+            vec![HookAction::None; (SETTLE_FRAMES + 5) as usize]
+        );
+        assert_eq!(next_action(&mut hook, idle()), action("arrived", "A"));
     }
 
     #[test]
