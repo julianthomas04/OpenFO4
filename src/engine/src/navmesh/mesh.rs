@@ -41,11 +41,11 @@ impl Plane {
     }
 
     fn height_at(&self, x: f32, z: f32) -> Option<f32> {
-        (self.normal.y.abs() >= MIN_PLANE_NORMAL_Y).then(|| {
+        (self.normal.y.abs() >= MIN_PLANE_NORMAL_Y).then_some(
             self.anchor.y
                 - (self.normal.x * (x - self.anchor.x) + self.normal.z * (z - self.anchor.z))
-                    / self.normal.y
-        })
+                    / self.normal.y,
+        )
     }
 }
 

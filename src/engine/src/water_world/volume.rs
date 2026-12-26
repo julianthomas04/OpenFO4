@@ -46,7 +46,7 @@ impl SurfacePlane {
     /// plane.
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
         (self.normal.y.abs() > MIN_UPWARD_NORMAL)
-            .then(|| (self.distance - self.normal.x * x - self.normal.z * z) / self.normal.y)
+            .then_some((self.distance - self.normal.x * x - self.normal.z * z) / self.normal.y)
     }
 
     /// Signed distance of `point` from the plane.

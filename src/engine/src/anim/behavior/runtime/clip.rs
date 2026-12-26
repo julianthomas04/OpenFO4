@@ -201,7 +201,7 @@ impl ClipState {
         let span = end - start;
         let speed = effective_speed(params, span).abs();
         (playback.mode != PlaybackMode::UserControlled && span > 0.0 && speed > 0.0)
-            .then(|| span / speed)
+            .then_some(span / speed)
     }
 
     /// Seconds a single-play clip still plays before it holds its end at the current speed;
