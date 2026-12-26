@@ -4353,6 +4353,16 @@ mod quest_attach {
     }
 
     #[test]
+    fn the_oninit_stacks_that_the_frame_never_started_keep_their_quests_unready() {
+        let mut link = scripted_quests();
+
+        link.tick_with_budget(0.0, &mut StepLimit { steps: 2 });
+
+        assert_eq!(link.vm.as_ref().unwrap().stats().instances, 3);
+        assert!(!link.quests_ready(), "their OnInit never started");
+    }
+
+    #[test]
     fn scripts_off_have_nothing_to_wait_for() {
         let link = ScriptLink::off(EnableOverlay::default());
 

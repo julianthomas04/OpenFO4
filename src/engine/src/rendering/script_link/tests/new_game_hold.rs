@@ -2323,6 +2323,10 @@ mod starved_frame {
             link.quests_ready(),
             "no frame spent before the run ended the scripts that woke"
         );
+        assert!(
+            !link.quest_pass.gave_up(),
+            "the pass gave up instead of the stacks running"
+        );
     }
 
     const FRAME_INSTRUCTIONS: u64 = 3;
