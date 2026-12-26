@@ -167,7 +167,7 @@ impl ScriptLink {
                 "new game: the scripts are released; {} held events follow the begin's own",
                 self.held.len()
             );
-            self.queue.extend(self.held.drain(..));
+            self.queue.append(&mut self.held);
         }
     }
 }

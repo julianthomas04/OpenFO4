@@ -901,6 +901,17 @@ mod cell_events {
     }
 
     #[test]
+    fn the_release_moves_every_held_event_out_of_the_hold() {
+        let mut link = watching();
+        let held_before_the_release = link.link.held.len();
+
+        begin_and_release(&mut link);
+
+        assert!(held_before_the_release > 0, "nothing was held to release");
+        assert_eq!(link.link.held.len(), 0);
+    }
+
+    #[test]
     fn the_begins_own_work_is_served_before_the_held_world_events() {
         const SET: i32 = 7;
         let quest_script = script("StartQuest")
