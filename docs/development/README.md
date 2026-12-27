@@ -8,10 +8,10 @@ Quick start: `pwsh ci.ps1` runs everything CI runs, in the same order, and never
 
 | Tool | Version | Source of truth |
 |---|---|---|
-| Rust | stable, with `rustfmt` and `clippy` | `src/engine/rust-toolchain.toml` |
+| Rust | 1.101.0, with `rustfmt` and `clippy` | `src/engine/rust-toolchain.toml` |
 | .NET SDK | 8.0.400 or newer feature band | `global.json` |
 | ReportGenerator | 5.6.3 (dotnet local tool) | `.config/dotnet-tools.json`, restored by `dotnet tool restore` |
-| cargo-llvm-cov | latest (needs `rustup component add llvm-tools-preview`) | `cargo install cargo-llvm-cov --locked` |
+| cargo-llvm-cov | latest (needs `rustup component add llvm-tools-preview`, run from `src/engine`) | `cargo install cargo-llvm-cov --locked` |
 | cargo-deny, cargo-machete | latest | `cargo install cargo-deny cargo-machete --locked` |
 | naga-cli | the `naga` version in `src/engine/Cargo.lock`, printed by `pwsh tools/naga_version.ps1` | `cargo install naga-cli --version <that version> --locked` |
 
@@ -123,6 +123,18 @@ pwsh ci.ps1 -SkipGuard           # without the repo guard and its tests
 pwsh ci.ps1 -SkipLicensing       # without the licensing inventory check
 pwsh ci.ps1 -IncludeIgnored      # also the GPU and real-install tests
 ```
+
+### Rust toolchain pin
+
+The Rust version is pinned in `src/engine/rust-toolchain.toml` and every Rust job in the workflows installs that version, so a new stable release cannot break CI on its own. Locally, run `rustup toolchain install` from `src/engine`: without arguments it installs the toolchain named by that file.
+
+To move the pin:
+
+1. Change `channel` in `src/engine/rust-toolchain.toml`.
+2. Change every `dtolnay/rust-toolchain@<version>` ref in `.github/workflows/` and `.github/actions/` to the same version. `pwsh ci.ps1` runs `tests/toolchain_pin`, which fails until the file and the workflows agree.
+3. Run `pwsh ci.ps1` and fix the lints and failures the new version brings.
+4. Replace the standard library licence evidence: rename `tools/licensing/licenses/native/rust-<old version>/` to `rust-<version>/`, refresh its files from the new toolchain (`share/doc/rust/COPYRIGHT-library.html` and `share/doc/rust/licenses/` of the installed toolchain, `LICENSE.txt` and `compiler-builtins/Cargo.toml` in `lib/rustlib/src/rust/library/compiler-builtins/`), and update the version, revision, archive URLs and hashes in `tools/licensing/rust-components.json`. `tests/licensing` fails until the ledger names the pinned version and every file matches its recorded hash.
+5. Update the version in the prerequisites above and in `CONTRIBUTING.md`.
 
 
 ### Repo guard
