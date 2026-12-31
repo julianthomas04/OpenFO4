@@ -18,6 +18,7 @@ fn stage_set(quest: &str, stage: u16, entries: &[u32]) -> QuestEvent {
         quest: qk(quest),
         stage,
         entries: entries.to_vec(),
+        startup: false,
     }
 }
 
@@ -372,7 +373,7 @@ fn setting_a_stage_on_a_stopped_quest_starts_it_first() {
                 quest: qk(Q1),
                 story: None
             },
-            stage_set(Q1, 5, &[]),
+            startup_stage_set(Q1, 5, &[]),
             stage_set(Q1, 10, &[]),
         ]
     );

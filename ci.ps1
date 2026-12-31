@@ -146,6 +146,7 @@ if (-not $SkipPython) {
         Invoke-Step 'python: unittest (repo guard)' { python -m unittest discover -s tests/repo_guard -v }
     }
     Invoke-Step 'python: unittest (licensing inventory check)' { python -m unittest discover -s tests/licensing -v }
+    Invoke-Step 'python: unittest (Rust toolchain pin check)' { python -m unittest discover -s tests/toolchain_pin -v }
 }
 
 if (-not ($SkipLicensing -or $SkipRust -or $SkipDotnet)) {

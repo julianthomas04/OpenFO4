@@ -90,10 +90,10 @@ pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError};
 pub use player_movement::{DirectionalSpeeds, MovementSpeeds, PlayerMovement};
 pub use quests::{
     AliasError, AliasFillCause, AliasKey, AliasKind, AliasTarget, CreatePlacement,
-    CreatedReference, DebugCommandError, DebugFrame, DebugQuestCommand, DebugQuestRunner,
-    DeferredFill, FillFailure, FormRef, GlobalError, InstanceGlobalError, LocationKey,
-    NoScriptVariables, ObjectiveError, ObjectiveFlags, OwnerLookupError, PlayerPlace, QuestClass,
-    QuestCommand, QuestError, QuestEvent, QuestEventRecord, QuestKey, QuestNotice,
+    CreatedReference, DebugCommandError, DebugCommandTarget, DebugFrame, DebugQuestCommand,
+    DebugQuestRunner, DeferredFill, FillFailure, FormRef, GlobalError, InstanceGlobalError,
+    LocationKey, NoScriptVariables, ObjectiveError, ObjectiveFlags, OwnerLookupError, PlayerPlace,
+    QuestClass, QuestCommand, QuestError, QuestEvent, QuestEventRecord, QuestKey, QuestNotice,
     QuestOverviewRow, QuestStateView, QuestTarget, RefKey, RefScriptType, RefTypes, ResetError,
     ResetOutcome, ResolveError, ScriptContext, ScriptObject, ScriptObjectEntry, ScriptRef,
     ScriptVariables, StageError, StartError, StartOutcome, StoryEvent, StoryEventCode, WorldFacts,

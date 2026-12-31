@@ -39,7 +39,10 @@ pub use created::{CreatePlacement, CreatedReference};
 pub use debug_commands::{
     DebugCommandError, DebugQuestCommand, QuestOverviewRow, parse_debug_script,
 };
-pub use debug_runner::{DebugFrame, DebugQuestRunner};
+pub use debug_runner::{
+    DebugCommandTarget, DebugFrame, DebugQuestRunner, HOLD_GIVE_UP_SECONDS,
+    HOLD_WARN_INTERVAL_SECONDS,
+};
 pub use errors::{
     AliasError, AliasFillCause, DeferredFill, FillFailure, GlobalError, InstanceGlobalError,
     ObjectiveError, OwnerLookupError, QuestError, ResetError, ResetOutcome, ResolveError,

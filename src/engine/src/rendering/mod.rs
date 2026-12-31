@@ -84,6 +84,7 @@ mod pipboy_frame;
 mod pipboy_key;
 pub mod placed_light;
 pub mod post;
+mod quest_debug;
 mod quest_feedback;
 mod quest_panel;
 mod quest_sounds;
@@ -4510,16 +4511,13 @@ impl State {
 
     /// Runs the `OPENFO4_QUESTS` commands that are due this frame.
     fn tick_quest_debug(&mut self, dt: f32, world_shown: bool) {
-        let Some(mut runner) = self.quest_debug.take() else {
-            return;
-        };
-        let frame = crate::sim::DebugFrame {
-            world_shown,
-            paused: self.sim.pipboy_snapshot().model.open,
+        quest_debug::tick_quest_debug_runner(
+            &mut self.quest_debug,
+            &mut self.sim,
+            &self.scripts,
             dt,
-        };
-        runner.tick(&mut self.sim, frame);
-        self.quest_debug = (!runner.is_finished()).then_some(runner);
+            world_shown,
+        );
     }
 
     /// The only reader of the quest notice queue: `update` drains it once per frame, before the

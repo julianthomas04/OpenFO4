@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::quests::reference_form;
+use super::stage_calls::StageCall;
 use super::{Cause, EventArg, ON_ACTIVATE, Route, Work, identity};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::papyrus::{Budget, LOG_TARGET, ScriptVm};
@@ -178,6 +179,11 @@ impl QuestEvents {
         work
     }
 
+    /// Whether drained events wait to be translated.
+    pub(super) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Queues drained records behind the ones waiting; a drain is sorted, for the sink may hand
     /// its records over misordered.
     fn receive(&mut self, mut records: Vec<QuestEventRecord>) {
@@ -242,6 +248,7 @@ impl QuestEvents {
                 quest,
                 stage,
                 entries,
+                startup,
             } => {
                 work.extend(
                     self.fragments
@@ -252,6 +259,10 @@ impl QuestEvents {
                             function: fragment.function.clone(),
                             args: Vec::new(),
                             cause: Cause::Script,
+                            stage_of: Some(StageCall {
+                                quest: quest.clone(),
+                                startup,
+                            }),
                         }),
                 );
                 let item = entries

@@ -61,7 +61,7 @@ pub use name::Name;
 pub use opcode::Opcode;
 pub use pex::PexFile;
 pub use properties::{PropertyError, PropertyInput, PropertyValue, parse_properties};
-pub use scheduler::{Budget, InstructionBudget, LatentToken, Origin, TimeBudget};
+pub use scheduler::{Budget, InstructionBudget, LatentToken, Origin, StackId, TimeBudget};
 pub use value::Value;
 pub use vm::{
     AttachError, CallError, ListenChange, ScriptVariable, ScriptVm, UnknownLatent, UnknownVariable,

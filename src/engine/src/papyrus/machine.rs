@@ -32,6 +32,8 @@ pub(crate) struct Machine {
     /// The forms whose stacks, and the stacks those spawn by script means, keep the clock; every
     /// other sleeper and every timer stands still. `None`: the clock runs for everything.
     pub clock_scope: Option<HashSet<FormHandle>>,
+    /// The stacks that ended, whatever way, since the last `ScriptVm::take_finished_stacks`.
+    pub finished: Vec<StackId>,
     /// Whether every native call is logged (`OPENFO4_PAPYRUS_TRACE_CALLS`, read when the machine
     /// is built); see `Machine::trace_native_call`.
     pub trace_calls: bool,
@@ -253,6 +255,7 @@ impl Machine {
             next_latent: 0,
             ended_latents: Vec::new(),
             clock_scope: None,
+            finished: Vec::new(),
             trace_calls: crate::utils::env_flag("OPENFO4_PAPYRUS_TRACE_CALLS", false),
             random,
             diagnostics: Diagnostics::default(),

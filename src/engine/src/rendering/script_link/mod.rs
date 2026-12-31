@@ -34,6 +34,7 @@ mod script_doors;
 mod script_move;
 mod sound_waits;
 mod sounds;
+mod stage_calls;
 mod state_hooks;
 mod variables;
 
@@ -75,6 +76,7 @@ pub(crate) use quest_scripts::QuestScripts;
 use quests::{QuestSeam, resolve_properties};
 use sound_waits::SoundWaits;
 pub(in crate::rendering) use sounds::{SoundSeam, SoundTiming};
+use stage_calls::{StageCall, StageCalls};
 
 /// The engine's quest wiring, the installed quest world and the enable state scripts keep, for
 /// tests outside the machine.
@@ -313,6 +315,8 @@ enum Work {
         function: String,
         args: Vec<EventArg>,
         cause: Cause,
+        /// The stage set this is a fragment of.
+        stage_of: Option<StageCall>,
     },
     /// Removes the scripts of a quest and its aliases and attaches them again, once none of them
     /// runs or waits: the shutdown work of the quest's stop comes before it.
@@ -402,6 +406,8 @@ pub(crate) struct ScriptLink {
     quest_scripts_read: Option<QuestScriptsRead>,
     /// The quest system's events as work, and the aliases that hold references.
     quest_events: QuestEvents,
+    /// The fragment calls of stage sets and their stacks, until they end.
+    stage_calls: StageCalls,
     /// The resets that wait for their quests' scripts to finish.
     resets: Vec<PendingReset>,
     /// The scripts waiting in `PlayAnimationAndWait`.
@@ -445,6 +451,7 @@ impl ScriptLink {
             quest_pass: QuestAttachPass::new(QuestScripts::default()),
             quest_scripts_read: None,
             quest_events: QuestEvents::default(),
+            stage_calls: StageCalls::default(),
             resets: Vec::new(),
             animation_waits: AnimationWaits::default(),
             scenes: scenes::SceneLink::default(),
@@ -475,6 +482,7 @@ impl ScriptLink {
             quest_pass: QuestAttachPass::new(QuestScripts::default()),
             quest_scripts_read: None,
             quest_events: QuestEvents::default(),
+            stage_calls: StageCalls::default(),
             resets: Vec::new(),
             animation_waits: AnimationWaits::default(),
             scenes: scenes::SceneLink::default(),
@@ -978,6 +986,7 @@ impl ScriptLink {
         let mut actions = Vec::new();
         let late_changes = self.world.propagate_waiting();
         self.enable_changes(late_changes, &mut actions);
+        self.stage_calls.finished(&vm.take_finished_stacks());
         let ended = vm.take_ended_latents();
         actions.extend(self.apply(without_waits_of_ended_stacks(effects, &ended)));
         self.abandon_waits(ended);
@@ -1081,6 +1090,21 @@ impl ScriptLink {
         self.animation_waits.started(token, start);
     }
 
+    /// What still keeps a command on quest from running: its startup fragments queued or
+    /// running, or events of the quest system not yet translated into work (which may hold one
+    /// of them). None when nothing does, and always when the scripts are off, as nothing is
+    /// recorded or queued then.
+    pub(crate) fn startup_hold(&self, quest: &QuestKey, sim: &SimWorld) -> Option<String> {
+        let mut reasons = Vec::new();
+        if !self.stage_calls.is_settled(quest) {
+            reasons.push(self.stage_calls.describe(quest));
+        }
+        if sim.has_queued_quest_script_events() || self.quest_events.has_pending() {
+            reasons.push("quest events not yet turned into work".to_owned());
+        }
+        (!reasons.is_empty()).then(|| reasons.join("; "))
+    }
+
     /// Queues the quest system's events the budget lets the frame translate behind the work
     /// already waiting; whether there were any.
     fn queue_quest_events(
@@ -1090,6 +1114,7 @@ impl ScriptLink {
         minimum: usize,
     ) -> bool {
         let work = self.quest_events.drain(sim, budget, minimum);
+        self.stage_calls.queued_from(&work);
         let any = !work.is_empty();
         self.queue.extend(work);
         any
@@ -1365,13 +1390,23 @@ impl ScriptLink {
                 function,
                 args,
                 cause,
+                stage_of,
             } => {
                 let args = self.values(vm, &args);
                 tracing::debug!(target: LOG_TARGET, "call {script}.{function} on {form}");
-                if let Err(error) =
-                    vm.call_function(&identity(&form), &script, &function, &args, cause.origin())
+                match vm.call_function(&identity(&form), &script, &function, &args, cause.origin())
                 {
-                    tracing::warn!(target: LOG_TARGET, "call {script}.{function} on {form}: {error}");
+                    Ok(stack) => {
+                        if let Some(call) = stage_of {
+                            self.stage_calls.spawned(&call, stack);
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(target: LOG_TARGET, "call {script}.{function} on {form}: {error}");
+                        if let Some(call) = stage_of {
+                            self.stage_calls.dropped(&call);
+                        }
+                    }
                 }
             }
         }

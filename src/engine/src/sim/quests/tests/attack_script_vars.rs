@@ -72,6 +72,7 @@ fn stage_set(quest: &str, stage: u16, entries: &[u32]) -> QuestEvent {
         quest: qk(quest),
         stage,
         entries: entries.to_vec(),
+        startup: false,
     }
 }
 
@@ -208,7 +209,7 @@ fn installing_asks_nothing_and_the_new_game_is_the_first_question() {
                 quest: qk(Q1),
                 story: None
             },
-            stage_set(Q1, 5, &[0]),
+            startup_stage_set(Q1, 5, &[0]),
         ]
     );
 }
