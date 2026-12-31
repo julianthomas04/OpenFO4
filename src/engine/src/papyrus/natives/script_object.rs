@@ -218,6 +218,14 @@ fn register_for_animation_event(call: &mut NativeCall<'_>) -> Result<NativeOutco
         &Name::new(animation_event_name(event.as_str())),
         listener,
     );
+    if let Some(instance) = call.world.instances.get(listener) {
+        tracing::debug!(
+            target: crate::papyrus::LOG_TARGET,
+            "registered {} for animation event '{event}' of {}",
+            instance.class.name,
+            call.world.forms.get(sender).identity.key
+        );
+    }
     Ok(NativeOutcome::Return(Value::Bool(true)))
 }
 

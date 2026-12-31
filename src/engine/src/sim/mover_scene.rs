@@ -1,5 +1,5 @@
 //! The scene a character's collide-and-slide runs in: everything it walks on and slides along,
-//! seen through the filter of the movers (`mirror::static_scene_query_filter`). A character that
+//! seen through the filter of the movers (`mirror::mover_scene_query_filter`). A character that
 //! stands on a kinematic body runs it on a scene in which the library's own carry is off, so that
 //! the lift of `kinematic_carry` is the only mechanism that moves it with that body.
 //!
@@ -14,7 +14,8 @@
 
 use rapier3d::prelude::*;
 
-use super::mirror::static_scene_query_filter;
+use super::furniture_exemption::Exemption;
+use super::mirror::mover_scene_query_filter;
 use super::physics::PhysicsContext;
 
 /// The longest desired translation the library treats as no translation: it casts nothing and
@@ -35,9 +36,13 @@ enum Friction<'a> {
 pub(super) struct MoverScene<'a> {
     physics: &'a PhysicsContext,
     sees_npc_bodies: bool,
+    omits_ragdoll_props: bool,
     friction: Friction<'a>,
     support: Option<RigidBodyHandle>,
     hidden: Option<RigidBodyHandle>,
+    /// What the character occupies furniture with: none of the colliders it covers is part of the
+    /// scene.
+    exempt: Exemption<'a>,
 }
 
 impl<'a> MoverScene<'a> {
@@ -47,9 +52,11 @@ impl<'a> MoverScene<'a> {
         Self {
             physics,
             sees_npc_bodies,
+            omits_ragdoll_props: false,
             friction: Friction::Library,
             support: None,
             hidden: None,
+            exempt: Exemption::default(),
         }
     }
 
@@ -68,6 +75,16 @@ impl<'a> MoverScene<'a> {
         }
     }
 
+    /// This scene with or without the colliders of ragdolls (the static ones a ragdoll-capable
+    /// placement keeps until its bodies spawn, and its bodies): a scene that omits them is one the
+    /// character neither stands on nor is pushed out of them in.
+    pub(super) fn omitting_ragdoll_props(self, omits: bool) -> Self {
+        Self {
+            omits_ragdoll_props: omits,
+            ..self
+        }
+    }
+
     /// This scene without the colliders of the support: what a character standing on it is lifted
     /// through, and what its push-out leaves alone.
     pub(super) fn without_support(self) -> Self {
@@ -77,6 +94,34 @@ impl<'a> MoverScene<'a> {
         }
     }
 
+    /// This scene without any collider of the reference whose packed bits are `reference`, while
+    /// the character occupies it as furniture; `None` exempts nothing.
+    pub(super) fn exempting(self, reference: Option<u128>) -> Self {
+        Self {
+            exempt: self.exempt.of_reference(reference),
+            ..self
+        }
+    }
+
+    /// This scene without the colliders in `overlapped`: what the capsule of a character that
+    /// occupies furniture overlaps at the start of its step.
+    pub(super) fn exempting_overlapped(self, overlapped: &'a [ColliderHandle]) -> Self {
+        Self {
+            exempt: self.exempt.of_overlapped(overlapped),
+            ..self
+        }
+    }
+
+    /// The colliders of the scene that `capsule` at `pose` overlaps.
+    pub(super) fn overlapping(&self, capsule: &Capsule, pose: Pose) -> Vec<ColliderHandle> {
+        self.queries(|queries| {
+            queries
+                .intersect_shape(pose, capsule)
+                .map(|(handle, _)| handle)
+                .collect()
+        })
+    }
+
     pub(super) fn physics(&self) -> &'a PhysicsContext {
         self.physics
     }
@@ -84,20 +129,27 @@ impl<'a> MoverScene<'a> {
     /// Runs `run` over the queries of the scene.
     pub(super) fn queries<R>(&self, run: impl FnOnce(&QueryPipeline<'_>) -> R) -> R {
         let world = &self.physics.world;
-        let mut filter = static_scene_query_filter(self.sees_npc_bodies);
+        let bodies = &world.bodies;
+        let exempt = self.exempt;
+        let friction_off = matches!(self.friction, Friction::Off(_));
+        let keeps = |handle: ColliderHandle, collider: &Collider| {
+            let exempted = exempt.covers(handle, collider);
+            let dynamic = friction_off
+                && collider
+                    .parent()
+                    .and_then(|body| bodies.get(body))
+                    .is_some_and(RigidBody::is_dynamic);
+            !exempted && !dynamic
+        };
+        let mut filter = mover_scene_query_filter(self.sees_npc_bodies, self.omits_ragdoll_props);
         filter.exclude_rigid_body = self.hidden;
+        if !exempt.is_empty() || friction_off {
+            filter.predicate = Some(&keeps);
+        }
         match self.friction {
             Friction::Library => run(&world.query_pipeline_with_filter(filter)),
             Friction::Off(no_bodies) => {
-                let bodies = &world.bodies;
-                let is_not_dynamic = |_: ColliderHandle, collider: &Collider| {
-                    !collider
-                        .parent()
-                        .and_then(|body| bodies.get(body))
-                        .is_some_and(RigidBody::is_dynamic)
-                };
                 filter.flags.remove(QueryFilterFlags::EXCLUDE_DYNAMIC);
-                filter.predicate = Some(&is_not_dynamic);
                 let mut queries = world.query_pipeline_with_filter(filter);
                 queries.bodies = no_bodies;
                 run(&queries)
@@ -112,6 +164,7 @@ mod tests {
 
     use super::*;
     use crate::sim::FIXED_DT;
+    use crate::sim::collider_user_data::pack_ref;
     use crate::sim::mirror::{KinematicMirror, NPC_BODY_GROUP};
 
     const DECK_HALF: Vec3 = Vec3::new(20.0, 0.5, 20.0);
@@ -366,7 +419,7 @@ mod tests {
 
         let mut flagged = physics
             .world
-            .query_pipeline_with_filter(static_scene_query_filter(false));
+            .query_pipeline_with_filter(mover_scene_query_filter(false, false));
         assert_eq!(
             flagged
                 .intersect_shape(Pose::IDENTITY, &Ball::new(0.1))
@@ -385,6 +438,74 @@ mod tests {
 
         let bodiless = MoverScene::carried(&physics, false, &empty, RigidBodyHandle::invalid());
         assert_eq!(hits(&bodiless, Vec3::ZERO), 0, "the predicate keeps it out");
+    }
+
+    /// A static collider and a kinematic body's collider of one reference, at x 0 and 3, and a
+    /// static collider of another at x 6, attributed as a cell attributes them.
+    fn two_references() -> (PhysicsContext, u128) {
+        let occupied = pack_ref(0x0A_0001, 1);
+        let other = pack_ref(0x0A_0002, 1);
+        let mut physics = PhysicsContext::new();
+        physics.world.gravity = Vec3::ZERO;
+        physics.world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5).user_data(occupied),
+            None,
+        );
+        let part = physics
+            .world
+            .insert_body(RigidBodyBuilder::kinematic_position_based().translation(Vec3::X * 3.0));
+        physics.world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5).user_data(occupied),
+            Some(part),
+        );
+        physics.world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5)
+                .translation(Vec3::X * 6.0)
+                .user_data(other),
+            None,
+        );
+        physics.world.step();
+        (physics, occupied)
+    }
+
+    #[test]
+    fn a_scene_exempting_a_reference_leaves_out_its_static_and_kinematic_colliders_only() {
+        let (physics, occupied) = two_references();
+        let empty = RigidBodySet::new();
+        let some_body = physics.world.bodies.iter().next().unwrap().0;
+        for scene in [
+            MoverScene::library(&physics, false),
+            MoverScene::carried(&physics, false, &empty, some_body),
+        ] {
+            let hits_along = |scene: &MoverScene| [0.0, 3.0, 6.0].map(|x| hits(scene, Vec3::X * x));
+
+            assert_eq!(hits_along(&scene), [1, 1, 1]);
+            assert_eq!(hits_along(&scene.exempting(Some(occupied))), [0, 0, 1]);
+            assert_eq!(hits_along(&scene.exempting(None)), [1, 1, 1]);
+        }
+    }
+
+    #[test]
+    fn a_scene_reports_the_colliders_a_capsule_overlaps_and_can_leave_them_out() {
+        let (physics, _) = two_references();
+        let capsule = Capsule::new_y(0.5, 0.25);
+        let at = |x: f32| Pose::from_translation(Vec3::X * x);
+        let scene = MoverScene::library(&physics, false);
+
+        let overlapped = scene.overlapping(&capsule, at(0.0));
+
+        assert_eq!(overlapped.len(), 1);
+        assert_eq!(scene.overlapping(&capsule, at(1.5)).len(), 0);
+        assert_eq!(hits(&scene, Vec3::ZERO), 1);
+        assert_eq!(
+            hits(&scene.exempting_overlapped(&overlapped), Vec3::ZERO),
+            0
+        );
+        assert_eq!(
+            hits(&scene.exempting_overlapped(&overlapped), Vec3::X * 6.0),
+            1,
+            "a collider the capsule does not overlap stays in the scene"
+        );
     }
 
     /// One collider of each kind a scene query meets, at `x` along the line.

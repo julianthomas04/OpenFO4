@@ -3,8 +3,7 @@
 //! kinematic bodies in a real `SimWorld`. Ignored by default (needs an installation).
 //!
 //! The original game lifts that player onto the deck (K3b and K3br of the carry captures). The
-//! door's `Stage2` clip is played by name through the animation runtime the cells use, the
-//! stand-in for the behaviour graph's `stage2` event until behaviour graphs merge.
+//! door runs its behavior graph, which the `Stage2` event sets going.
 
 use std::collections::HashMap;
 
@@ -21,7 +20,9 @@ use crate::sim::{EntityId, EyeHeights, FIXED_DT, KinematicPose, SimCommand, refr
 
 const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";
 const GEAR_DOOR: &str = "0330C3:Fallout4.esm";
-const EXTENSION_CLIP: &str = "Stage2";
+const EXTENSION_EVENT: &str = "Stage2";
+/// The state the door's graph reaches when the `Stage2` clip has played to its end.
+const EXTENDED_STATE: &str = "stage3State";
 /// The joints whose collision children are the catwalk plates.
 const PLATE_JOINTS: [&str; 3] = ["b_WalkWay01", "b_Walkway02", "b_WalkWay03"];
 
@@ -145,7 +146,7 @@ fn print_rows(rows: &[Row]) {
 
 #[test]
 #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
-fn with_stage2_played_by_name_as_the_graph_stand_in_a_player_in_the_tip_path_ends_on_the_deck() {
+fn after_the_graph_takes_stage2_a_player_in_the_tip_path_ends_on_the_deck() {
     let mut catwalk = Catwalk::in_vault_111_cryo();
     let ledge_top = catwalk.ledge_top;
     assert!(
@@ -192,9 +193,11 @@ fn with_stage2_played_by_name_as_the_graph_stand_in_a_player_in_the_tip_path_end
     }];
     catwalk.plates.note(catwalk.cell.poses());
     let door = catwalk.door;
-    let (clip, frames) = catwalk
-        .cell
-        .plays_to_end(door, EXTENSION_CLIP, |cell, frames| {
+    let (seconds, frames) = catwalk.cell.runs_event_clip_to_end(
+        door,
+        EXTENSION_EVENT,
+        EXTENDED_STATE,
+        |cell, frames| {
             catwalk.plates.note(cell.poses());
             if frames % frames_per_second == 0 {
                 rows.push(Row {
@@ -203,7 +206,8 @@ fn with_stage2_played_by_name_as_the_graph_stand_in_a_player_in_the_tip_path_end
                     grounded: cell.sim.player_debug().grounded,
                 });
             }
-        });
+        },
+    );
     let at_rest = catwalk.cell.comes_to_rest(MAX_REST_TICKS);
     rows.push(Row {
         seconds: (frames + 1) as f32 * FIXED_DT,
@@ -215,10 +219,10 @@ fn with_stage2_played_by_name_as_the_graph_stand_in_a_player_in_the_tip_path_end
     let end = catwalk.cell.feet();
     print_rows(&rows);
     println!(
-        "{EXTENSION_CLIP} of {:.2} s, plates move at most {:.2} units per step; ledge top {ledge_top:.2}; \
+        "{EXTENSION_EVENT}: the graph reported {:.2} s of clip left at the event, plates move at most {:.2} engine units (10 game units) per step; ledge top {ledge_top:.2}; \
          the player started at {start}, ended at {end}, at rest: {at_rest}; outcome {outcome:?}; \
          the original lifted the player to z {ORIGINAL_DECK_FEET_Z}, y unchanged",
-        clip.length, catwalk.plates.step
+        seconds, catwalk.plates.step
     );
 
     assert_eq!(

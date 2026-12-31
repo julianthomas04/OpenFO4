@@ -19,14 +19,22 @@ pub(in crate::anim::behavior) struct Playback<'a> {
 }
 
 /// The graph event each marker of `clip` raises when crossed: the one whose name equals the
-/// marker's text exactly (case included). `None` for a marker that names no event of the graph.
+/// marker's text without regard to ASCII case. `None` for a marker that names no event of the
+/// graph.
+///
+/// Why case is ignored, from the Vault 111 exterior elevator, whose clip key `Stage5` names the
+/// graph event `stage5`: the effect is measured: sending the event produces the predicted sound
+/// sequence at the predicted time (3.960 s against 3.967 s), a control without it is silent, and
+/// the disabled trigger is ruled out; that the graph matches the key ignoring case is inferred
+/// from this, since the event name sent and the key in the data differ only in case; a different
+/// sender is not excluded.
 pub(in crate::anim::behavior) fn marker_events(
     clip: &Clip,
     names: &NameTable,
 ) -> Vec<Option<EventId>> {
     clip.markers()
         .iter()
-        .map(|marker| names.event_id(&marker.text))
+        .map(|marker| names.event_ignoring_case(&marker.text))
         .collect()
 }
 
@@ -75,9 +83,10 @@ impl Segment {
 }
 
 /// Something the clip time crossed during an advance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::anim::behavior) enum Crossed {
-    Event(EventId),
+    /// A trigger's event, with the clip time the trigger sits at.
+    Trigger { event: EventId, time: f32 },
     /// Index into the clip's markers.
     Marker(usize),
 }
@@ -370,7 +379,10 @@ impl ClipState {
                     start + trigger.local_time
                 };
                 if segment.contains(time) {
-                    crossed(Crossed::Event(trigger.event));
+                    crossed(Crossed::Trigger {
+                        event: trigger.event,
+                        time,
+                    });
                 }
             }
             for (index, marker) in bound.clip.markers().iter().enumerate() {

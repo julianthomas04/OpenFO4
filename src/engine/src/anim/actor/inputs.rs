@@ -29,12 +29,15 @@ pub enum ActorCommand {
         keywords: Vec<String>,
     },
     Unequip,
-    /// Play the animation of a furniture (its record's keyword form keys); ignored while the
-    /// actor already uses one.
+    /// Play the animation of a furniture (its record's keyword form keys), entered by the event
+    /// its graph names; ignored while the actor already uses one.
     EnterFurniture {
         keywords: Vec<String>,
     },
     LeaveFurniture,
+    /// A graph event for the furniture graph in the slot, sent at the next tick; warned about and
+    /// dropped while the actor uses no furniture.
+    FurnitureEvent(&'static str),
     PipboyOpen,
     PipboyClose,
     Jump,

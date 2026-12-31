@@ -96,6 +96,18 @@ namespace AssetConverter.Havok
             return section is null ? Math.Max(0, Bytes.Length - offset) : section.Start + section.DataLength - offset;
         }
 
+        /// <summary>
+        /// True when <paramref name="length"/> bytes at <paramref name="offset"/> lie inside the data of <paramref name="obj"/>: from its start to the start
+        /// of the next object, or to the end of its section when no object follows.
+        /// </summary>
+        public bool ObjectDataContains(HavokObject obj, int offset, long length)
+        {
+            var next = _objects.FirstOrDefault(o => o.Offset > obj.Offset);
+            long sectionEnd = (long)obj.Offset + BytesLeftInSection(obj.Offset);
+            long end = next is null ? sectionEnd : Math.Min(next.Offset, sectionEnd);
+            return offset >= obj.Offset && offset + length <= end;
+        }
+
         /// <summary>hkArray: pointer, size, capacity|flags. Validates the payload fits the buffer.</summary>
         public HavokArrayRef ReadArray(int fieldOffset, int elementSize, string what)
         {

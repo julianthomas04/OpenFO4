@@ -14,6 +14,7 @@ use super::LOG_TARGET;
 use crate::anim::clip_seconds;
 use crate::papyrus::{LatentToken, same_animation_event};
 use crate::rendering::animated_objects::{AnimationLost, LostKind};
+use crate::sim::{EntityId, refr_entity_id};
 
 /// The seconds a wait outlasts the clip it started: a reversed or replaced clip never passes the
 /// marker, and then nothing else would end the wait.
@@ -87,6 +88,16 @@ impl Wait {
 pub(super) struct AnimationWaits {
     waiting: Vec<Wait>,
     completed: Vec<(LatentToken, bool)>,
+    steps: Vec<(EntityId, f32)>,
+}
+
+/// The seconds a clip moves in a step of `dt`: none for a step that is not a number.
+fn moved_by(dt: f32) -> f32 {
+    if dt.is_finite() {
+        clip_seconds(dt)
+    } else {
+        0.0
+    }
 }
 
 impl AnimationWaits {
@@ -186,21 +197,31 @@ impl AnimationWaits {
         );
     }
 
+    /// The seconds the animated objects were handed in this frame's tick; see
+    /// [`Self::advance`].
+    pub(super) fn follow_steps(&mut self, steps: &[(EntityId, f32)]) {
+        self.steps.clear();
+        self.steps.extend_from_slice(steps);
+    }
+
     /// A frame of `dt` seconds passes: a clip's wait whose clip should have passed the marker long
-    /// ago resumes with false. The wait counts what the clip moves in that frame, which is not
-    /// more than the clip player moves it in one.
+    /// ago resumes with false. The wait counts what its clip moves in that frame: the step the
+    /// object was handed in the tick ([`Self::follow_steps`]), at most what the clip player moves
+    /// a clip in one frame. A clip that was not ticked, as one that ended without the marker, counts
+    /// the frame.
     pub(super) fn advance(&mut self, dt: f32) {
-        let seconds = if dt.is_finite() {
-            clip_seconds(dt)
-        } else {
-            0.0
-        };
+        let frame = moved_by(dt);
         for wait in &mut self.waiting {
             if let Progress::Started {
                 remaining: Some(remaining),
             } = &mut wait.progress
             {
-                *remaining -= seconds;
+                let entity = refr_entity_id(&wait.key);
+                *remaining -= self
+                    .steps
+                    .iter()
+                    .find(|(stepped, _)| *stepped == entity)
+                    .map_or(frame, |&(_, step)| moved_by(step));
             }
         }
         self.end_where(

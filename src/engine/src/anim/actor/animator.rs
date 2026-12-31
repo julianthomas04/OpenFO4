@@ -2,10 +2,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::bindings::GraphBindings;
-use super::furniture::{FORCE_FIRST_PERSON, FurniturePhase, forces_first_person};
+use super::furniture::{
+    EXIT_REQUEST_EVENT, FORCE_FIRST_PERSON, FurniturePhase, forces_first_person,
+};
+use super::furniture_entry::{
+    EntryRefusal, FurnitureEntry, check_entered_clip, compile_furniture, entry_in,
+};
 use super::inputs::{ActorCommand, LocomotionSignals};
 use super::loadout::{
-    DrawSync, GraphState, Loadout, SlotAction, SwapFade, SwapRequest, SwapTarget,
+    DrawSync, FurnitureRequest, GraphState, Loadout, SlotAction, SwapFade, SwapRequest, SwapTarget,
 };
 use super::locomotion::LocomotionTracker;
 use super::outputs::{self, ActorEvent, WeaponStance};
@@ -37,8 +42,11 @@ pub struct AnimatorAssets {
 pub enum AnimatorError {
     #[error("no {situation} subgraph applies to the actor")]
     NoSubgraph { situation: &'static str },
-    #[error("the furniture graph '{graph}' does not declare start event '{event}'")]
-    MissingFurnitureStart { graph: String, event: &'static str },
+    #[error("the furniture graph '{graph}' names no entry: {refusal}")]
+    FurnitureEntryRefused {
+        graph: String,
+        refusal: EntryRefusal,
+    },
     #[error("the {situation} subgraph '{graph}' cannot be swapped in: {source}")]
     Swap {
         situation: &'static str,
@@ -294,27 +302,22 @@ impl ActorAnimator {
     }
 
     fn swap(&mut self, request: &SwapRequest, events: &mut Vec<ActorEvent>) {
-        let blend = match (request.fade, request.then_send) {
-            (SwapFade::EntryTransition, Some(event)) => SwapBlend::EntryTransition(event),
-            (SwapFade::EntryTransition, None) => SwapBlend::Immediate,
-            (SwapFade::Linear(seconds), _) => SwapBlend::Linear(seconds),
-        };
-        match self.swap_in(&request.target, blend) {
-            Ok(()) => {
+        match self.swap_in_request(request) {
+            Ok(then_send) => {
                 self.loadout.swap_succeeded();
                 self.apply_draw_sync(request.draw_sync);
-                if let Some(event) = request.then_send {
-                    match (self.instance.names().event_id(event), request.start_order) {
+                if let Some(event) = then_send {
+                    match (self.instance.names().event_id(&event), request.start_order) {
                         (Some(id), StartOrder::AfterFirstAdvance) => {
                             self.instance.raise_after_advance(id);
                         }
                         (Some(id), StartOrder::BeforeFirstAdvance) => self.start_pass.schedule(id),
-                        (None, _) => warn_unknown_event(event),
+                        (None, _) => warn_unknown_event(&event),
                     }
                 }
             }
             Err(error) => {
-                if let SwapTarget::Furniture { keywords } = &request.target {
+                if let SwapTarget::Furniture(FurnitureRequest { keywords }) = &request.target {
                     tracing::warn!(
                         "animation: the furniture with keywords {keywords:?} cannot be animated: {error}"
                     );
@@ -350,12 +353,94 @@ impl ActorAnimator {
         }
     }
 
+    /// Swaps in the graph `request` asks for and returns the event to send to it: the request's,
+    /// or for a furniture the one its graph's entry rule names.
+    fn swap_in_request(
+        &mut self,
+        request: &SwapRequest,
+    ) -> Result<Option<Arc<str>>, AnimatorError> {
+        let chosen = self.choose_graph(&request.target)?;
+        let then_send = match &request.target {
+            SwapTarget::Furniture(_) => Some(self.furniture_entry_event(&chosen.graph)?),
+            _ => request.then_send.map(Arc::from),
+        };
+        let blend = match (request.fade, &then_send) {
+            (SwapFade::EntryTransition, Some(event)) => SwapBlend::EntryTransition(event),
+            (SwapFade::EntryTransition, None) => SwapBlend::Immediate,
+            (SwapFade::Linear(seconds), _) => SwapBlend::Linear(seconds),
+        };
+        self.swap_in_chosen(&chosen, blend)?;
+        if let (SwapTarget::Furniture(_), Some(event)) = (&request.target, &then_send) {
+            tracing::debug!(
+                "sim: furniture graph {}: entered by '{event}'",
+                chosen.graph
+            );
+        }
+        Ok(then_send)
+    }
+
+    /// What the furniture with these keywords says about entering it, asked before the actor
+    /// moves: the entry rule's answer, and a refusal when the single-play clip the entry plays
+    /// cannot be bound or never ends. The swap asks the rule of the same graph.
+    pub fn furniture_entry(&mut self, keywords: &[String]) -> Result<FurnitureEntry, EntryRefusal> {
+        let target = SwapTarget::Furniture(FurnitureRequest {
+            keywords: keywords.to_vec(),
+        });
+        let chosen =
+            self.choose_graph(&target)
+                .map_err(|error| EntryRefusal::NoFurnitureSubgraph {
+                    cause: error.to_string(),
+                })?;
+        let compiled = self.compiled_furniture(&chosen.graph)?;
+        let entry = entry_in(&compiled, EXIT_REQUEST_EVENT)?;
+        check_entered_clip(
+            &compiled,
+            &mut SubgraphClips::new(self.assets.clips.as_mut(), &chosen.anim_paths),
+        )?;
+        Ok(entry)
+    }
+
+    /// What the entry rule derives from the furniture graph `graph`.
+    fn furniture_entry_in(&mut self, graph: &str) -> Result<FurnitureEntry, EntryRefusal> {
+        entry_in(&self.compiled_furniture(graph)?, EXIT_REQUEST_EVENT)
+    }
+
+    fn compiled_furniture(&mut self, graph: &str) -> Result<CompiledBehavior, EntryRefusal> {
+        let file =
+            self.assets
+                .behaviors
+                .behavior(graph)
+                .ok_or_else(|| EntryRefusal::GraphNotLoaded {
+                    graph: graph.to_owned(),
+                })?;
+        compile_furniture(
+            &file,
+            self.instance.behavior().skeleton(),
+            self.assets.behaviors.as_mut(),
+        )
+    }
+
+    /// The event that enters the furniture graph `graph`.
+    fn furniture_entry_event(&mut self, graph: &str) -> Result<Arc<str>, AnimatorError> {
+        self.furniture_entry_in(graph)
+            .map(|entry| entry.event)
+            .map_err(|refusal| AnimatorError::FurnitureEntryRefused {
+                graph: graph.to_owned(),
+                refusal,
+            })
+    }
+
     fn swap_in(&mut self, target: &SwapTarget, blend: SwapBlend<'_>) -> Result<(), AnimatorError> {
+        let chosen = self.choose_graph(target)?;
+        self.swap_in_chosen(&chosen, blend)
+    }
+
+    fn choose_graph(&self, target: &SwapTarget) -> Result<ChosenGraph, AnimatorError> {
         let (situation, label) = match target {
             SwapTarget::Unarmed => (Situation::Unarmed, "unarmed"),
             SwapTarget::Weapon { keywords } => (Situation::Weapon { keywords }, "weapon"),
             SwapTarget::Pipboy => (Situation::Pipboy, "Pip-Boy"),
-            SwapTarget::Furniture { keywords } => {
+            SwapTarget::Furniture(FurnitureRequest { keywords }) => {
                 if !forces_first_person(keywords) {
                     tracing::debug!(
                         "animation: furniture {keywords:?} lacks the keyword {FORCE_FIRST_PERSON}; animated in first person all the same"
@@ -373,38 +458,48 @@ impl ActorAnimator {
                 &self.assets.actor_keywords,
             )
             .ok_or(AnimatorError::NoSubgraph { situation: label })?;
-        let graph = subgraph.behavior_graph.clone();
-        let anim_paths = subgraph.anim_paths.clone();
-        if matches!(target, SwapTarget::Furniture { .. })
-            && let Some(file) = self.assets.behaviors.behavior(&graph)
-            && !file
-                .events
-                .iter()
-                .any(|event| event == super::furniture::START_EVENT)
-        {
-            return Err(AnimatorError::MissingFurnitureStart {
-                graph,
-                event: super::furniture::START_EVENT,
-            });
-        }
+        Ok(ChosenGraph {
+            graph: subgraph.behavior_graph.clone(),
+            anim_paths: subgraph.anim_paths.clone(),
+            situation: label,
+        })
+    }
+
+    fn swap_in_chosen(
+        &mut self,
+        chosen: &ChosenGraph,
+        blend: SwapBlend<'_>,
+    ) -> Result<(), AnimatorError> {
+        let ChosenGraph {
+            graph,
+            anim_paths,
+            situation,
+        } = chosen;
         let report = self
             .instance
             .swap_graph_blending(
-                &graph,
+                graph,
                 self.assets.behaviors.as_mut(),
-                &mut SubgraphClips::new(self.assets.clips.as_mut(), &anim_paths),
+                &mut SubgraphClips::new(self.assets.clips.as_mut(), anim_paths),
                 blend,
             )
             .map_err(|source| AnimatorError::Swap {
-                situation: label,
+                situation,
                 graph: graph.clone(),
                 source: Box::new(source),
             })?;
         if self.reported_graphs.insert(graph.clone()) {
-            report.log(&graph);
+            report.log(graph);
         }
         Ok(())
     }
+}
+
+/// The subgraph the selector picked for a swap.
+struct ChosenGraph {
+    graph: String,
+    anim_paths: Vec<String>,
+    situation: &'static str,
 }
 
 /// The movement type names of `root`'s variables called `prefix` plus a name, by the state each

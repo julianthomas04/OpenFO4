@@ -1,5 +1,6 @@
 use super::*;
 use crate::anim::behavior::Value;
+use crate::audio::test_support::SharedBuffer;
 use crate::random::test_support::ScriptedRandom;
 
 /// States `Idle` (id 0, clip x = 1) and `Walk` (id 1, clip x = 2) with the given transitions.
@@ -234,6 +235,56 @@ fn a_machine_in_sync_start_mode_starts_in_the_state_its_sync_variable_names() {
     assert_eq!(tick(&mut instance, 0.1).path(), ["Walk"]);
 }
 
+#[test]
+fn a_start_state_id_that_names_no_state_starts_the_first_state_and_warns_once() {
+    const UNKNOWN_START_STATE_ID: i32 = 7;
+    let mut states = TwoStates::new();
+    let idle = states.graph.state("Idle", 0, states.idle_clip, vec![]);
+    let walk = states.graph.state("Walk", 1, states.walk_clip, vec![]);
+    let machine = states
+        .graph
+        .machine("Locomotion", &[idle, walk], UNKNOWN_START_STATE_ID, vec![]);
+    let file = states.graph.file(machine);
+    let log = SharedBuffer::default();
+    let guard = log.capture("warn");
+    let mut instance = instance(&file, &mut clips());
+
+    let first = tick(&mut instance, 0.1);
+    tick(&mut instance, 0.1);
+
+    drop(guard);
+    assert_eq!(first.path(), ["Idle"]);
+    let logged = log.drain();
+    assert_eq!(
+        logged
+            .matches("start state id 7 does not exist; starting with the first state")
+            .count(),
+        1,
+        "{logged}"
+    );
+}
+
+#[test]
+fn a_machine_under_a_modifier_generator_reports_its_state_path() {
+    let mut states = TwoStates::new();
+    let alarm = states.graph.event("Alarm");
+    let timer = states.graph.node(
+        "BSTimerModifier",
+        Some("Timer"),
+        json!({ "enable": true, "alarmTimeSeconds": 0.5, "alarmEvent": { "id": alarm, "payload": null }, "resetAlarm": false }),
+    );
+    let idle = states.graph.state("Idle", 0, states.idle_clip, vec![]);
+    let walk = states.graph.state("Walk", 1, states.walk_clip, vec![]);
+    let machine = states.graph.machine("Locomotion", &[idle, walk], 1, vec![]);
+    let root = states.graph.modifier_generator(timer, machine);
+    let file = states.graph.file(root);
+    let mut instance = instance(&file, &mut clips());
+
+    let output = tick(&mut instance, 0.1);
+
+    assert_eq!(output.path(), ["Walk"]);
+    assert_eq!(root_x(&output), 2.0);
+}
 #[test]
 fn looping_clip_time_wraps_and_single_play_holds_the_end() {
     let mut graph = Graph::new("Behaviors/Test.hkx");

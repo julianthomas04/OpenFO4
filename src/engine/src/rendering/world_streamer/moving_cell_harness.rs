@@ -4,10 +4,11 @@
 
 use glam::Vec3;
 
-use super::real_install::InstalledInterior;
+use super::real_install::{InstalledInterior, installed_asset_root};
+use crate::anim::object_graph::ObjectGraphs;
 use crate::bethesda_space;
 use crate::rendering::animated_objects::{
-    AnimatedObjectEvent, AnimatedObjects, AnimatedRefr, PlayedClip,
+    AnimatedObjectEvent, AnimatedObjects, AnimatedRefr, GraphReply,
 };
 use crate::sim::{
     CENTER_ABOVE_FEET, EntityId, EyeHeights, FIXED_DT, KinematicPose, PlayerMovement, SimCommand,
@@ -20,6 +21,8 @@ pub(super) const MAX_REST_TICKS: u32 = 120;
 pub(super) const MAX_COLLIDER_TICKS: u32 = 600;
 /// A ray this long reaches every surface of the cell from any height inside it.
 const PROBE_REACH: f32 = 10_000.0;
+/// The follow-on clips of the elevator (0.03 s) and the gear door (0.33 s) in the converted data are far shorter.
+const MAX_FOLLOW_ON_SECONDS: f32 = 1.0;
 
 /// The animated placement of `entity`, taken out of `cell`.
 pub(super) fn take_animated(cell: &mut InstalledInterior, entity: EntityId) -> AnimatedRefr {
@@ -37,7 +40,8 @@ pub(super) struct MovingCell {
 }
 
 impl MovingCell {
-    /// The collision of `cell` in interior mode, with `animated` as its one animated object.
+    /// The collision of `cell` in interior mode, with `animated` as its one animated object,
+    /// running the graph the installation's index names for its model.
     pub(super) fn new(cell: InstalledInterior, animated: AnimatedRefr) -> Self {
         let mut sim = SimWorld::new(
             PlayerMovement::default(),
@@ -54,7 +58,7 @@ impl MovingCell {
             grid: (0, 0),
             radius: 1,
         });
-        let mut objects = AnimatedObjects::default();
+        let mut objects = AnimatedObjects::with_graphs(ObjectGraphs::new(&installed_asset_root()));
         objects.apply_events(vec![AnimatedObjectEvent::Added(animated)]);
         for command in objects.take_kinematic_releases() {
             sim.apply(command);
@@ -120,30 +124,53 @@ impl MovingCell {
         false
     }
 
-    /// Plays the clip `name` of `entity` frame by frame until it ends, calling `after_frame` with
-    /// the frame count after each one; returns the clip and the frames it took. Panics when it\n    /// still plays one frame past its length.
-    pub(super) fn plays_to_end(
+    /// Sends the graph event `event` to `entity` and runs frames until the clip it started has
+    /// played to its end, calling `after_frame` with the frame count after each one; returns the
+    /// seconds of clip the graph reported as left when it took the event and the frames run.
+    /// `ends_in` is the state only the clip's own end leads to: the graph must not be in it right
+    /// after the event and must be in it after the frames. The short clip of that state then plays
+    /// out, within [`MAX_FOLLOW_ON_SECONDS`], until the object stands still; the frames count
+    /// includes those. Panics when the graph starts no clip for the event.
+    pub(super) fn runs_event_clip_to_end(
         &mut self,
         entity: EntityId,
-        name: &str,
+        event: &str,
+        ends_in: &str,
         mut after_frame: impl FnMut(&Self, u32),
-    ) -> (PlayedClip, u32) {
-        let clip = self
-            .objects
-            .play_named(entity, name)
-            .unwrap_or_else(|error| panic!("{error}"));
-        let frame_limit = (clip.length / FIXED_DT).ceil() as u32 + 1;
-        let mut frames = 0;
+    ) -> (f32, u32) {
+        let reply = self.objects.send_event(entity, event);
+        let GraphReply::Accepted {
+            time_left: Some(seconds),
+        } = reply
+        else {
+            panic!("the graph of {entity:?} did not start a clip for {event}: {reply:?}")
+        };
+        assert_ne!(
+            self.objects.graph_state_path(entity).as_deref(),
+            Some(ends_in),
+            "the graph is in {ends_in} as soon as it takes {event}, before the clip played"
+        );
+        let frames = (seconds / FIXED_DT).ceil() as u32;
+        for frame in 1..=frames {
+            self.frame();
+            after_frame(self, frame);
+        }
+        assert_eq!(
+            self.objects.graph_state_path(entity).as_deref(),
+            Some(ends_in),
+            "the graph is not in {ends_in} after the {frames} frames of the clip for {event}"
+        );
+        let follow_on_frame_limit = (MAX_FOLLOW_ON_SECONDS / FIXED_DT).ceil() as u32;
+        let mut frame = frames;
         while self.objects.is_playing(entity) {
             assert!(
-                frames < frame_limit,
-                "{name} of {} s still plays after {frames} frames",
-                clip.length
+                frame - frames < follow_on_frame_limit,
+                "{ends_in} still plays {MAX_FOLLOW_ON_SECONDS} s after the clip for {event} ended"
             );
             self.frame();
-            frames += 1;
-            after_frame(self, frames);
+            frame += 1;
+            after_frame(self, frame);
         }
-        (clip, frames)
+        (seconds, frame)
     }
 }

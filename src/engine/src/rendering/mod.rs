@@ -39,6 +39,7 @@ pub mod fps;
 pub mod frame_capture;
 pub mod free_list;
 pub mod frustum;
+mod furniture_seat;
 pub mod game_frame;
 pub mod game_settings;
 mod game_text;
@@ -95,6 +96,8 @@ mod ragdoll_sim_link;
 pub mod rain;
 mod rain_stage;
 pub mod readback_ring;
+#[cfg(test)]
+mod real_install_gear_door;
 pub mod refraction;
 mod refusal_texts;
 pub mod render_pipelines;
@@ -256,16 +259,16 @@ use crate::sim::menu::Menu;
 use crate::sim::pipboy::PipBoyAction;
 use crate::sim::quick_loot::{AimedContainer, QuickLootTakeError};
 use crate::sim::{
-    ClockFrame, DynamicPose, EntityId, EyeHeights, InventoryEvent, MaterialBuoyancy, PickClass,
-    PlayerInput, PlayerMovement, QuestNotice, RayHit, SimCommand, SimWorld, refr_entity_id,
-    water_physics,
+    ClockFrame, DynamicPose, EntityId, EyeHeights, FrameTimes, InventoryEvent, MaterialBuoyancy,
+    PickClass, PlayerInput, PlayerMovement, QuestNotice, RayHit, SimCommand, SimWorld,
+    refr_entity_id, water_physics,
 };
 use crate::spawn_cell::SpawnCellTarget;
 use crate::startup::{StartupError, StartupTimer};
 use crate::utils;
 use crate::video::{MenuVideo, VideoCommand, VideoError};
 use crate::water_world::{Scope as WaterScope, SharedWaterWorld, WaterWorld, physics_query};
-use activation::{Activation, TeleportRefusal, teleport_gate};
+use activation::{Activation, FurnitureUse, TeleportRefusal, teleport_gate};
 use addon_nodes::AddonFx;
 use animated_objects::AnimatedObjects;
 use animation_audio::play_player_sounds;
@@ -895,6 +898,8 @@ pub struct State {
     sound_timing: Option<script_link::SoundTiming>,
     /// Where the references scripts start sounds at were placed, wherever their cells are.
     placed_positions: script_link::PlacedPositions,
+    /// The furniture records seating reads its markers from; `None` when they could not be read.
+    furniture_catalog: Option<crate::assets::furniture_catalog::FurnitureCatalog>,
     /// Dev override (`OPENFO4_AUTO_CHARACTER`): spawn skinned characters playing given clips.
     auto_characters: AutoCharacters,
     reveal_texture_check: RevealTextureCheck,
@@ -1359,20 +1364,27 @@ impl State {
         grab_input::ref_pick_class(
             RefActivation {
                 inert: self.scripts.is_inert(ref_id),
-                engine_default: self.activation_of(ref_id).is_some(),
+                engine_default: self.activation_of(ref_id, FurnitureUse::Seats).is_some(),
                 scripted_target: self.scripts.is_scripted_target(ref_id),
             },
             || self.streamer.world_item(refr_entity_id(ref_id)).is_some(),
         )
     }
 
-    /// What activating the ref does: the one place that ranks load doors, containers and
-    /// animated objects.
-    fn activation_of(&self, ref_id: &str) -> Option<Activation> {
+    /// What activating the ref does: the one place that ranks load doors, containers, furniture
+    /// whose seating is built and animated objects.
+    fn activation_of(&self, ref_id: &str, furniture_use: FurnitureUse) -> Option<Activation> {
         activation::resolve(
             ref_id,
+            furniture_use,
             |ref_id| self.teleports.contains_key(ref_id),
             |entity| self.streamer.world_container(entity).is_some(),
+            |ref_id| {
+                furniture_seat::seats_the_player(
+                    self.furniture_catalog.as_ref(),
+                    self.scripts.base_of(ref_id),
+                )
+            },
             |entity| self.animated_objects.contains(entity),
         )
     }
@@ -2450,6 +2462,7 @@ impl State {
         });
         let sound_timing = sound_timing.flatten().map(script_link::SoundTiming::new);
         let placed_positions = script_link::PlacedPositions::open(&db_path);
+        let furniture_catalog = furniture_seat::load_seating_catalog(&db_path);
         let menu_video = MenuVideo::new(
             settings.menu_video,
             Path::new(asset_server.asset_location()),
@@ -2720,6 +2733,7 @@ impl State {
             scripts,
             sound_timing,
             placed_positions,
+            furniture_catalog,
             auto_characters: AutoCharacters::from_env(),
             reveal_texture_check: RevealTextureCheck::default(),
             sim,
@@ -4429,30 +4443,24 @@ impl State {
     /// Register newly streamed animated objects, advance the playing clips and
     /// aim their kinematic bodies for this frame's physics step. Does nothing
     /// (no allocation, no sim command) while no clip plays. Clips follow the world's
-    /// time `dt`, except the lids the container screen set moving, which follow the frame's own
-    /// time `frame_dt` until their clip ends (see [`container_menu::LidClock`]).
-    fn tick_animated_objects(&mut self, dt: f32, frame_dt: f32) {
-        self.animated_objects
-            .apply_events(self.streamer.take_animated_events());
-        for command in self.animated_objects.take_kinematic_releases() {
-            self.sim.apply(command);
-        }
-        self.auto_anim.tick(
-            dt,
-            || HookWorld::of(&self.sim, &self.flow),
+    /// time `world_dt` capped like the player's animation, except the lids the container screen
+    /// set moving, which follow the frame's own time `frame_dt` until their clip ends (see
+    /// [`container_menu::LidClock`]).
+    fn tick_animated_objects(&mut self, world_dt: f32, frame_dt: f32) {
+        let container_menu = &mut self.container_menu;
+        script_link::advance_animated_objects(
+            self.streamer.take_animated_events(),
+            &mut self.sim,
             &mut self.animated_objects,
+            &mut self.scripts,
+            &mut self.auto_anim,
+            self.flow.world_revealed(),
+            FrameTimes {
+                world: world_dt,
+                frame: frame_dt,
+            },
+            |animated_objects, times| container_menu.advance_clips(animated_objects, times),
         );
-        self.container_menu
-            .release_due_lids(frame_dt, &mut self.animated_objects);
-        let animated_objects = &mut self.animated_objects;
-        let clock = self
-            .container_menu
-            .lid_clock(|entity| animated_objects.is_playing(entity));
-        animated_objects.tick_each(|entity| clock.seconds(entity, dt, frame_dt));
-        let kinematic = self.animated_objects.kinematic_poses();
-        if !kinematic.is_empty() {
-            self.sim.set_kinematic_poses(kinematic);
-        }
     }
 
     /// Poses the skinned ragdolls from the sim and swaps their static rows out.

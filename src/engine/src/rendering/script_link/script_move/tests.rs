@@ -1,14 +1,15 @@
 use std::time::Duration;
 
 use super::*;
+use crate::anim::object_graph::ObjectGraphs;
 use crate::assets::db::test_support::installed_database;
 use crate::papyrus::properties::parse_properties;
 use crate::papyrus::test_pex::{boolean, float, func, id, none, script};
 use crate::papyrus::test_vm::{FunctionExt, Harness, Scripts};
 use crate::random::test_support::ScriptedRandom;
-use crate::rendering::animated_objects::{AnimatedObjectEvent, AnimatedObjects};
+use crate::rendering::animated_objects::{AnimatedObjectEvent, AnimatedObjects, GraphReply};
 use crate::rendering::script_link::{EngineAction, ScriptLink};
-use crate::rendering::world_streamer::real_install::interior_cell;
+use crate::rendering::world_streamer::real_install::{installed_asset_root, interior_cell};
 use crate::sim::test_world::{JointRay, downward_ray_against_joint, tick};
 use crate::sim::{EyeHeights, PlayerMovement, SimCommand, SimWorld, WorldClock, refr_entity_id};
 
@@ -95,6 +96,9 @@ fn real_install_move_to_respec_marker_places_player_on_lowered_elevator() {
     const ELEVATOR: &str = "0244EB:Fallout4.esm";
     const MARKER: &str = "01B29E:Fallout4.esm";
     const FRAME_SECONDS: f32 = 1.0 / 60.0;
+    /// Far longer than the 0.03 s clip of the elevator's `Stage2Idle` in the converted data.
+    const FOLLOW_ON_SECONDS: f32 = 1.0;
+    /// Engine units (Y up, 1 unit = 10 game units, `bethesda_space.rs`), the units of the car's world matrix and its joint poses.
     const LOWERED_DECK_DROP: f32 = 157.4;
     const TICKS_TO_REST: u32 = 120;
     let cell = interior_cell(CELL);
@@ -110,13 +114,39 @@ fn real_install_move_to_respec_marker_places_player_on_lowered_elevator() {
     let deck = skeleton
         .index_of("Cylinder001 (190 Radius)")
         .expect("deck shape joint");
-    let mut animation = AnimatedObjects::default();
+    let mut animation = AnimatedObjects::with_graphs(ObjectGraphs::new(&installed_asset_root()));
     animation.apply_events(vec![AnimatedObjectEvent::Added(car)]);
-    let down = animation.play_named(elevator, "stage2").unwrap();
-    let frames = (down.length / FRAME_SECONDS).ceil() as u32;
+    let GraphReply::Accepted {
+        time_left: Some(seconds),
+    } = animation.send_event(elevator, "Stage2")
+    else {
+        panic!("the elevator's graph did not start a clip for Stage2")
+    };
+    assert_ne!(
+        animation.graph_state_path(elevator).as_deref(),
+        Some("Stage2Idle"),
+        "the graph is in Stage2Idle as soon as it takes Stage2, before the clip played"
+    );
+    let frames = (seconds / FRAME_SECONDS).ceil() as u32;
     for _ in 0..frames {
         animation.tick(FRAME_SECONDS);
     }
+    assert_eq!(
+        animation.graph_state_path(elevator).as_deref(),
+        Some("Stage2Idle")
+    );
+    let follow_on_frames = (FOLLOW_ON_SECONDS / FRAME_SECONDS).ceil() as u32;
+    let settled = (0..follow_on_frames).any(|_| {
+        if !animation.is_playing(elevator) {
+            return true;
+        }
+        animation.tick(FRAME_SECONDS);
+        false
+    });
+    assert!(
+        settled,
+        "Stage2Idle still plays {FOLLOW_ON_SECONDS} s after the clip for Stage2 ended"
+    );
     let joint_pose = |joint| {
         animation
             .kinematic_poses()

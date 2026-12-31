@@ -20,7 +20,7 @@ use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent, ScriptPlacement,
 };
 use crate::sim::test_world::flat_world;
-use crate::sim::{FurniturePhase, PlayerFurniture, SimWorld};
+use crate::sim::{FrameTimes, FurniturePhase, PlayerFurniture, SimWorld};
 
 const SKELETON: &str = "0AB6AF:Fallout4.esm";
 const FURNITURE: &str = "075039:Fallout4.esm";
@@ -1181,7 +1181,7 @@ fn a_scripted_item_is_found_by_its_entity() {
 
 const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";
 /// The quest of `V111BedScript`'s `DialogueVault111` property.
-const DIALOGUE_VAULT_111: &str = "01ED62:Fallout4.esm";
+const START_GAME_QUEST: &str = "01ED62:Fallout4.esm";
 /// The stage `V111BedScript` asks `DialogueVault111` about.
 const V111_BED_STAGE_ASKED: i32 = 200;
 
@@ -1269,7 +1269,7 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
     assert_eq!(second, Activation::Inert);
     assert_eq!(after_second, []);
     assert_eq!(stats.errors, 0, "{:?}", stats.errors_by_kind);
-    let quest = crate::sim::QuestKey::new(DIALOGUE_VAULT_111);
+    let quest = crate::sim::QuestKey::new(START_GAME_QUEST);
     assert_eq!(
         link.sim.quest_is_running(&quest),
         Ok(true),
@@ -1554,6 +1554,29 @@ fn the_base_object_of_a_reference_is_what_its_data_names_and_the_player_has_its_
         (player.identity.key.as_str(), player.native_type.as_str()),
         ("000007:Fallout4.esm", "ActorBase")
     );
+}
+
+#[test]
+fn the_base_key_of_a_loaded_reference_is_what_its_data_names() {
+    let mut link = link_with(base_types());
+    let cell = Arc::new(CellScripts {
+        placements: vec![
+            ScriptPlacement {
+                base: Some(crate::rendering::world_streamer::BaseForm {
+                    key: "0A0001:Fallout4.esm".to_owned(),
+                    native_type: "Furniture",
+                }),
+                ..placement("WITH", true)
+            },
+            placement("WITHOUT", true),
+        ],
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+
+    assert_eq!(link.base_of("WITH"), Some("0A0001:Fallout4.esm"));
+    assert_eq!(link.base_of("WITHOUT"), None);
+    assert_eq!(link.base_of("GONE"), None);
 }
 
 /// A script enables a reference after the cell worker read the enable state and before the cell
@@ -5937,6 +5960,960 @@ mod quest_read_ahead {
     }
 }
 
+mod activation_order {
+    use super::quest_seam::{install, quest, with_alias};
+    use super::*;
+    use crate::assets::db::placed_pose::PlacedPose;
+    use crate::assets::db::quests::AliasKind;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::assets::db::test_support::{
+        FORCE_FIRST_PERSON_KEYWORD_KEY, WITH_FORCE_FIRST_PERSON_KEYWORD, database_with,
+    };
+    use crate::assets::furniture_catalog::{FurnitureCatalog, load_furniture_catalog};
+    use crate::audio::test_support::SharedBuffer;
+    use crate::rendering::activation::{Activation as DefaultAction, FurnitureUse, resolve};
+    use crate::rendering::furniture_seat::tests::{PodWorld, Reached};
+    use crate::rendering::furniture_seat::{
+        FurnitureSeat, player_activates_furniture, seat_from, seats_the_player,
+    };
+    use crate::rendering::script_link::QuestScripts;
+    use crate::rendering::script_link::activation_order::{
+        ActivationHost, activate_then_default, run_deferred_default,
+    };
+    use crate::sim::quests::ScriptContext;
+    use crate::sim::{QuestKey, RefKey, RefScriptType, ScriptRef};
+
+    const FURNITURE_REF: &str = "0A5501:Test.esm";
+    const ACTIVATOR_REF: &str = "0A5502:Test.esm";
+    const QUEST: &str = "0A5503:Test.esm";
+    const HEARD_ACTIVATION: &str = "the blocked reference heard its activation";
+
+    #[derive(Debug, PartialEq)]
+    enum Call {
+        Verdict,
+        Default(Option<String>),
+    }
+
+    struct RecordingHost {
+        verdict: fn() -> Activation,
+        calls: Vec<Call>,
+    }
+
+    impl RecordingHost {
+        fn answering(verdict: fn() -> Activation) -> Self {
+            Self {
+                verdict,
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl ActivationHost for RecordingHost {
+        fn script_verdict(&mut self, _key: &str, _activator: Option<&HostIdentity>) -> Activation {
+            self.calls.push(Call::Verdict);
+            (self.verdict)()
+        }
+
+        fn default_action(&mut self, _key: &str, activator: Option<&str>) {
+            self.calls.push(Call::Default(activator.map(str::to_owned)));
+        }
+    }
+
+    fn made_up_seat() -> FurnitureSeat {
+        FurnitureSeat {
+            reference: FURNITURE_REF.to_owned(),
+            position: [10.0, 20.0, 30.0],
+            rotation_z: 0.0,
+            heading_degrees: 45.0,
+            keywords: Vec::new(),
+        }
+    }
+
+    /// The real link's verdict and the seam's own default action on a made-up furniture.
+    struct LinkedFurnitureHost<'a> {
+        link: &'a mut Linked,
+        world: PodWorld,
+        default_calls: u32,
+    }
+
+    impl<'a> LinkedFurnitureHost<'a> {
+        fn over(link: &'a mut Linked) -> Self {
+            let placement = PlacedPose {
+                position: [10.0, 20.0, 30.0],
+                rotation: [0.0; 3],
+            };
+            Self {
+                link,
+                world: PodWorld::new(placement).seating_on(made_up_seat()),
+                default_calls: 0,
+            }
+        }
+
+        fn seated(&self) -> Option<PlayerFurniture> {
+            self.world.sim.player_furniture()
+        }
+    }
+
+    impl ActivationHost for LinkedFurnitureHost<'_> {
+        fn script_verdict(&mut self, key: &str, activator: Option<&HostIdentity>) -> Activation {
+            self.link.link.activate(key, activator)
+        }
+
+        fn default_action(&mut self, key: &str, _activator: Option<&str>) {
+            self.default_calls += 1;
+            player_activates_furniture(&mut self.world, key);
+        }
+    }
+
+    fn seated_in_the_furniture() -> PlayerFurniture {
+        PlayerFurniture {
+            reference: FURNITURE_REF.to_owned(),
+            phase: FurniturePhase::Seated,
+        }
+    }
+
+    /// Blocks its reference when it hears the activation.
+    fn blocks_when_activated() -> ObjectBuilder {
+        script("BlocksWhenActivated")
+            .parent("ObjectReference")
+            .function(
+                func("OnActivate")
+                    .param("akActionRef", "ObjectReference")
+                    .method(
+                        "BlockActivation",
+                        id("self"),
+                        "::nonevar",
+                        vec![boolean(true), boolean(false)],
+                    ),
+            )
+    }
+
+    /// Blocks its reference at init, before any activation, and hears activations.
+    fn blocked_from_the_start_and_listening() -> ObjectBuilder {
+        script("BlockedAndListening")
+            .parent("ObjectReference")
+            .function(func("OnInit").method(
+                "BlockActivation",
+                id("self"),
+                "::nonevar",
+                vec![boolean(true), boolean(false)],
+            ))
+            .function(notify(
+                func("OnActivate").param("akActionRef", "ObjectReference"),
+                HEARD_ACTIVATION,
+            ))
+    }
+
+    /// Activates its linked reference as the player with the default-processing-only flag `flag`
+    /// and, when `then_block`, blocks it in the same run.
+    fn activates_linked(name: &str, flag: bool, then_block: bool) -> ObjectBuilder {
+        let activate = func("OnActivate")
+            .param("akActionRef", "ObjectReference")
+            .local("::player", "Actor")
+            .local("::linked", "ObjectReference")
+            .global_call("Game", "GetPlayer", "::player", vec![])
+            .method("GetLinkedRef", id("self"), "::linked", vec![none()])
+            .method(
+                "Activate",
+                id("::linked"),
+                "::nonevar",
+                vec![id("::player"), boolean(flag)],
+            );
+        let body = if then_block {
+            activate.method(
+                "BlockActivation",
+                id("::linked"),
+                "::nonevar",
+                vec![boolean(true), boolean(false)],
+            )
+        } else {
+            activate
+        };
+        script(name).parent("ObjectReference").function(body)
+    }
+
+    fn blocks_at_alias_init() -> ObjectBuilder {
+        script("BlocksAtAliasInit")
+            .parent("ReferenceAlias")
+            .function(
+                func("OnAliasInit")
+                    .local("held", "ObjectReference")
+                    .method("GetReference", id("self"), "held", vec![])
+                    .method(
+                        "BlockActivation",
+                        id("held"),
+                        "::nonevar",
+                        vec![boolean(true), boolean(true)],
+                    ),
+            )
+    }
+
+    fn combined_cell(furniture_script: Option<&str>, activator_script: &str) -> Arc<CellScripts> {
+        let mut scripts =
+            HashMap::from([(ACTIVATOR_REF.to_owned(), vec![attached(activator_script)])]);
+        if let Some(name) = furniture_script {
+            scripts.insert(FURNITURE_REF.to_owned(), vec![attached(name)]);
+        }
+        Arc::new(CellScripts {
+            placements: vec![
+                placement(ACTIVATOR_REF, true),
+                placement(FURNITURE_REF, true),
+            ],
+            scripts,
+            linked: HashMap::from([(ACTIVATOR_REF.to_owned(), link(FURNITURE_REF))]),
+            ..CellScripts::default()
+        })
+    }
+    fn link_of_the_furniture_blocking_on_activation() -> Linked {
+        let mut linked = link_with(base_types().add(blocks_when_activated()));
+        load(
+            &mut linked,
+            &cell(&[FURNITURE_REF], &[(FURNITURE_REF, "BlocksWhenActivated")]),
+        );
+        run(&mut linked);
+        linked
+    }
+
+    fn link_of_a_blocked_furniture_and_its_activator(
+        activator: ObjectBuilder,
+        activator_name: &str,
+    ) -> Linked {
+        let mut linked = link_with(
+            base_types()
+                .add(blocked_from_the_start_and_listening())
+                .add(activator),
+        );
+        load(
+            &mut linked,
+            &combined_cell(Some("BlockedAndListening"), activator_name),
+        );
+        run(&mut linked);
+        linked
+    }
+
+    fn the_player() -> HostIdentity {
+        player_form().identity
+    }
+
+    #[test]
+    fn a_default_verdict_asks_the_host_for_the_default_action_once_after_the_verdict() {
+        let mut host = RecordingHost::answering(|| Activation::Default);
+
+        activate_then_default(&mut host, FURNITURE_REF, Some(&the_player()));
+
+        assert_eq!(
+            host.calls,
+            [Call::Verdict, Call::Default(Some(the_player().key.clone()))]
+        );
+    }
+
+    #[test]
+    fn a_blocked_verdict_never_asks_the_host_for_the_default_action() {
+        let mut host = RecordingHost::answering(|| Activation::Blocked);
+
+        activate_then_default(&mut host, FURNITURE_REF, Some(&the_player()));
+
+        assert_eq!(host.calls, [Call::Verdict]);
+    }
+
+    #[test]
+    fn an_inert_verdict_never_asks_the_host_for_the_default_action() {
+        let mut host = RecordingHost::answering(|| Activation::Inert);
+
+        activate_then_default(&mut host, FURNITURE_REF, Some(&the_player()));
+
+        assert_eq!(host.calls, [Call::Verdict]);
+    }
+
+    #[test]
+    fn a_deferred_default_asks_the_host_for_the_default_action_once_and_never_for_a_verdict() {
+        let mut host = RecordingHost::answering(|| Activation::Blocked);
+
+        run_deferred_default(&mut host, FURNITURE_REF, Some(&the_player().key));
+
+        assert_eq!(host.calls, [Call::Default(Some(the_player().key.clone()))]);
+    }
+
+    /// `Err` names what the order got wrong; the activation under test runs on a link whose
+    /// furniture blocks itself in the handler of this very activation.
+    fn the_default_ran_first_and_the_block_came_after(
+        activate: impl FnOnce(&mut LinkedFurnitureHost<'_>),
+    ) -> Result<(), String> {
+        let mut linked = link_of_the_furniture_blocking_on_activation();
+        let mut host = LinkedFurnitureHost::over(&mut linked);
+
+        activate(&mut host);
+
+        if host.seated() != Some(seated_in_the_furniture()) {
+            return Err(format!("not seated at the return: {:?}", host.seated()));
+        }
+        if host.link.link.world.blocked(FURNITURE_REF).is_some() {
+            return Err("the block had landed before the default action ran".to_owned());
+        }
+        run(host.link);
+        if host.seated() != Some(seated_in_the_furniture()) {
+            return Err(format!("the block undid the entry: {:?}", host.seated()));
+        }
+        if host.link.link.world.blocked(FURNITURE_REF).is_none() {
+            return Err("the handler's block never landed".to_owned());
+        }
+        if host.default_calls != 1 {
+            return Err(format!("{} default actions ran", host.default_calls));
+        }
+        Ok(())
+    }
+
+    fn activate_with_the_block_applied_first(
+        host: &mut LinkedFurnitureHost<'_>,
+        key: &str,
+        activator: Option<&HostIdentity>,
+    ) {
+        if host.script_verdict(key, activator) == Activation::Default {
+            run(host.link);
+            if host.link.link.world.blocked(key).is_none() {
+                host.default_action(key, activator.map(|activator| activator.key.as_str()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_set_by_the_handler_of_the_same_key_activation_does_not_pre_empt_its_default_action()
+    {
+        let outcome = the_default_ran_first_and_the_block_came_after(|host| {
+            activate_then_default(host, FURNITURE_REF, Some(&the_player()));
+        });
+
+        assert_eq!(outcome, Ok(()));
+    }
+
+    #[test]
+    fn the_order_assertion_fails_against_the_variant_that_applies_the_block_before_the_default_action()
+     {
+        let outcome = the_default_ran_first_and_the_block_came_after(|host| {
+            activate_with_the_block_applied_first(host, FURNITURE_REF, Some(&the_player()));
+        });
+
+        assert!(outcome.is_err(), "the assertion has no teeth: {outcome:?}");
+    }
+
+    #[test]
+    fn a_block_landing_between_the_check_and_the_default_action_of_a_script_activation_does_not_pre_empt_it()
+     {
+        let mut linked = link_with(
+            base_types()
+                .add(blocks_when_activated())
+                .add(activates_linked("ActivatesThenBlocks", false, true)),
+        );
+        load(&mut linked, &combined_cell(None, "ActivatesThenBlocks"));
+        run(&mut linked);
+        linked.activate(ACTIVATOR_REF, Some(&the_player()));
+
+        let actions = run(&mut linked);
+
+        let [EngineAction::DefaultActivation { key, activator }] = &actions[..] else {
+            panic!("{actions:?}");
+        };
+        assert!(linked.link.world.blocked(FURNITURE_REF).is_some());
+        let mut host = LinkedFurnitureHost::over(&mut linked);
+        run_deferred_default(&mut host, key, activator.as_deref());
+        assert_eq!(host.seated(), Some(seated_in_the_furniture()));
+        assert_eq!(host.default_calls, 1);
+    }
+
+    #[test]
+    fn a_blocked_reference_gets_no_default_action_and_the_host_is_not_asked() {
+        let mut linked = alias_blocked_link();
+        let mut host = LinkedFurnitureHost::over(&mut linked);
+
+        activate_then_default(&mut host, FURNITURE_REF, Some(&the_player()));
+
+        assert_eq!(host.default_calls, 0);
+        assert_eq!(host.seated(), None);
+        assert_eq!(host.world.reached, []);
+    }
+
+    fn alias_blocked_link() -> Linked {
+        let scripts = base_types().add(blocks_at_alias_init());
+        let link = ScriptLink::new(
+            scripts.source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "alias".to_owned(),
+            alias_id: Some(1),
+            script: "BlocksAtAliasInit".to_owned(),
+            properties: Vec::new(),
+        }]));
+        let mut linked = started(link);
+        install(
+            &mut linked.sim,
+            vec![with_alias(quest(QUEST), 1, AliasKind::Reference)],
+        );
+        linked
+            .sim
+            .quest_start(
+                &QuestKey::new(QUEST),
+                &crate::sim::ScriptContext::without_scripts(),
+            )
+            .unwrap();
+        run(&mut linked);
+        let furniture = ScriptRef {
+            key: RefKey::new(FURNITURE_REF),
+            script_type: RefScriptType::ObjectReference,
+        };
+        let alias = crate::sim::AliasKey::new(QuestKey::new(QUEST), 1);
+        linked
+            .sim
+            .ref_alias_force_ref_to(&alias, &furniture)
+            .unwrap();
+        run(&mut linked);
+        linked
+    }
+
+    #[test]
+    fn a_second_activation_after_the_block_starts_no_entry_and_sends_no_exit() {
+        let mut linked = link_of_the_furniture_blocking_on_activation();
+        let mut host = LinkedFurnitureHost::over(&mut linked);
+        activate_then_default(&mut host, FURNITURE_REF, Some(&the_player()));
+        run(host.link);
+        host.world.reached.clear();
+
+        activate_then_default(&mut host, FURNITURE_REF, Some(&the_player()));
+
+        assert_eq!(
+            host.default_calls, 1,
+            "only the first activation reached the default"
+        );
+        assert_eq!(host.world.reached, []);
+        assert_eq!(host.seated(), Some(seated_in_the_furniture()));
+    }
+
+    #[test]
+    fn a_script_activation_without_the_flag_of_a_blocked_reference_pushes_no_default_action() {
+        let mut linked = link_of_a_blocked_furniture_and_its_activator(
+            activates_linked("ActivatesLinked", false, false),
+            "ActivatesLinked",
+        );
+
+        linked.activate(ACTIVATOR_REF, Some(&the_player()));
+
+        let actions = run(&mut linked);
+
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, EngineAction::DefaultActivation { .. })),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_blocked_reference_gets_the_event_and_no_entry() {
+        let mut linked = link_of_a_blocked_furniture_and_its_activator(
+            activates_linked("ActivatesLinked", false, false),
+            "ActivatesLinked",
+        );
+        let mut host = LinkedFurnitureHost::over(&mut linked);
+
+        activate_then_default(&mut host, FURNITURE_REF, Some(&the_player()));
+        let actions = run(host.link);
+
+        assert!(actions.contains(&message(HEARD_ACTIVATION)), "{actions:?}");
+        assert_eq!(host.default_calls, 0);
+        assert_eq!(host.seated(), None);
+        assert_eq!(host.world.reached, []);
+    }
+
+    #[test]
+    fn the_default_processing_only_flag_ignores_the_block() {
+        let mut linked = link_of_a_blocked_furniture_and_its_activator(
+            activates_linked("ActivatesLinkedDefaultOnly", true, false),
+            "ActivatesLinkedDefaultOnly",
+        );
+
+        linked.activate(ACTIVATOR_REF, Some(&the_player()));
+
+        let actions = run(&mut linked);
+
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                EngineAction::DefaultActivation { key, .. } if key == FURNITURE_REF
+            )),
+            "{actions:?}"
+        );
+        assert!(
+            !actions.contains(&message(HEARD_ACTIVATION)),
+            "the flag sends no OnActivate: {actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_seated_player_activating_the_unblocked_furniture_again_still_gets_the_exit_request() {
+        let mut linked = link_with(base_types());
+        load(&mut linked, &cell(&[FURNITURE_REF], &[]));
+        run(&mut linked);
+        let mut host = LinkedFurnitureHost::over(&mut linked);
+        activate_then_default(&mut host, FURNITURE_REF, Some(&the_player()));
+        host.world.reached.clear();
+
+        activate_then_default(&mut host, FURNITURE_REF, Some(&the_player()));
+
+        assert!(
+            matches!(host.world.reached.first(), Some(Reached::PlayerExit(_))),
+            "{:?}",
+            host.world.reached
+        );
+        assert_eq!(host.default_calls, 2);
+    }
+
+    const BUILT_BASE: &str = "0A5504:Test.esm";
+
+    /// What `State` does with a deferred default activation of the furniture: the activator and
+    /// the catalog's verdict on its base choose between seating the player and the activation as
+    /// it was before furniture seating.
+    struct DecidingHost<'a> {
+        inner: LinkedFurnitureHost<'a>,
+        catalog: FurnitureCatalog,
+        as_before: u32,
+    }
+
+    impl<'a> DecidingHost<'a> {
+        fn over(link: &'a mut Linked) -> Self {
+            let catalog = load_furniture_catalog(&database_with(&format!(
+                "INSERT INTO furniture (form_key, editor_id, markers) VALUES
+                     ('{BUILT_BASE}', 'MadeUp', '[{{\"Offset\":{{\"X\":0,\"Y\":0,\"Z\":0}},\"RotationZ\":0}}]');
+                 INSERT INTO form_keywords (form_key, keyword_form_key) VALUES
+                     ('{BUILT_BASE}', '{FORCE_FIRST_PERSON_KEYWORD_KEY}');
+                 {WITH_FORCE_FIRST_PERSON_KEYWORD}"
+            )))
+            .unwrap();
+            Self {
+                inner: LinkedFurnitureHost::over(link),
+                catalog,
+                as_before: 0,
+            }
+        }
+    }
+
+    impl ActivationHost for DecidingHost<'_> {
+        fn script_verdict(&mut self, key: &str, activator: Option<&HostIdentity>) -> Activation {
+            self.inner.script_verdict(key, activator)
+        }
+
+        fn default_action(&mut self, key: &str, activator: Option<&str>) {
+            let action = resolve(
+                key,
+                FurnitureUse::of_activator(activator),
+                |_| false,
+                |_| false,
+                |_| seats_the_player(Some(&self.catalog), Some(BUILT_BASE)),
+                |_| true,
+            );
+            match action {
+                Some(DefaultAction::Furniture) => self.inner.default_action(key, activator),
+                _ => self.as_before += 1,
+            }
+        }
+    }
+
+    /// Activates its linked reference with itself as the activator.
+    fn activates_linked_as_itself(name: &str) -> ObjectBuilder {
+        script(name).parent("ObjectReference").function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .local("::linked", "ObjectReference")
+                .method("GetLinkedRef", id("self"), "::linked", vec![none()])
+                .method(
+                    "Activate",
+                    id("::linked"),
+                    "::nonevar",
+                    vec![id("self"), boolean(false)],
+                ),
+        )
+    }
+
+    /// The one deferred default activation the unblocked furniture gets when the player activates
+    /// the script `activator`, which activates it in turn.
+    fn deferred_default_of_the_furniture_activated_by_a_script(
+        activator: ObjectBuilder,
+        name: &str,
+    ) -> (Linked, String, Option<String>) {
+        let mut linked = link_with(base_types().add(activator));
+        load(&mut linked, &combined_cell(None, name));
+        run(&mut linked);
+        linked.activate(ACTIVATOR_REF, Some(&the_player()));
+        let actions = run(&mut linked);
+        let mut defaults = the_default_actions_of(&actions);
+        assert_eq!(defaults.len(), 1, "{actions:?}");
+        let (key, activator) = defaults.remove(0);
+        (linked, key, activator)
+    }
+
+    #[test]
+    fn a_script_that_activates_built_furniture_as_the_player_seats_the_player() {
+        let (mut linked, key, activator) = deferred_default_of_the_furniture_activated_by_a_script(
+            activates_linked("ActivatesLinked", false, false),
+            "ActivatesLinked",
+        );
+        let mut host = DecidingHost::over(&mut linked);
+
+        run_deferred_default(&mut host, &key, activator.as_deref());
+
+        assert_eq!(host.inner.seated(), Some(seated_in_the_furniture()));
+        assert_eq!(host.inner.default_calls, 1);
+        assert_eq!(host.as_before, 0);
+    }
+
+    #[test]
+    fn a_script_that_activates_built_furniture_as_another_reference_seats_nobody_and_leaves_the_activation_as_before()
+     {
+        let (mut linked, key, activator) = deferred_default_of_the_furniture_activated_by_a_script(
+            activates_linked_as_itself("ActivatesLinkedAsItself"),
+            "ActivatesLinkedAsItself",
+        );
+        let mut host = DecidingHost::over(&mut linked);
+
+        run_deferred_default(&mut host, &key, activator.as_deref());
+
+        assert_eq!(activator.as_deref(), Some(ACTIVATOR_REF));
+        assert_eq!(host.inner.seated(), None);
+        assert_eq!(host.inner.world.reached, []);
+        assert_eq!(host.as_before, 1);
+    }
+
+    // seam seats the player and tells no script) ----
+
+    /// `Err` names what the flagged activation got wrong. `act` runs after the activator's handler
+    /// has applied its flagged `Activate`, and returns every action the link pushed.
+    fn the_flagged_activation_seated_the_player_and_told_no_script(
+        act: impl FnOnce(&mut LinkedFurnitureHost<'_>) -> Vec<EngineAction>,
+    ) -> Result<(), String> {
+        let mut linked = link_of_a_blocked_furniture_and_its_activator(
+            activates_linked("ActivatesLinkedDefaultOnly", true, false),
+            "ActivatesLinkedDefaultOnly",
+        );
+        let log = SharedBuffer::default();
+        let guard = log.capture("info");
+        let mut host = LinkedFurnitureHost::over(&mut linked);
+        host.link.link.activate(ACTIVATOR_REF, Some(&the_player()));
+
+        let actions = act(&mut host);
+
+        drop(guard);
+        let lines = log.drain();
+        let defaults = actions
+            .iter()
+            .filter(|action| {
+                matches!(action, EngineAction::DefaultActivation { key, .. } if key == FURNITURE_REF)
+            })
+            .count();
+        if defaults != 1 {
+            return Err(format!(
+                "{defaults} default activations of the blocked reference"
+            ));
+        }
+        if actions.contains(&message(HEARD_ACTIVATION)) {
+            return Err("a script was told of the flagged activation".to_owned());
+        }
+        if host.default_calls != 1 {
+            return Err(format!("{} default actions ran", host.default_calls));
+        }
+        if host.seated() != Some(seated_in_the_furniture()) {
+            return Err(format!("not seated: {:?}", host.seated()));
+        }
+        if lines.contains("blocked by its scripts") {
+            return Err(format!("the block line was written: {lines}"));
+        }
+        Ok(())
+    }
+
+    fn the_default_actions_of(actions: &[EngineAction]) -> Vec<(String, Option<String>)> {
+        actions
+            .iter()
+            .filter_map(|action| match action {
+                EngineAction::DefaultActivation { key, activator } => {
+                    Some((key.clone(), activator.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn apply_a_flagged_activation_through_the_seam(
+        host: &mut LinkedFurnitureHost<'_>,
+    ) -> Vec<EngineAction> {
+        let mut actions = run(host.link);
+        for (key, activator) in the_default_actions_of(&actions) {
+            run_deferred_default(host, &key, activator.as_deref());
+        }
+        actions.extend(run(host.link));
+        actions
+    }
+
+    fn apply_a_flagged_activation_through_the_verdict_so_the_block_stops_it(
+        host: &mut LinkedFurnitureHost<'_>,
+    ) -> Vec<EngineAction> {
+        let actions = run(host.link);
+        activate_then_default(host, FURNITURE_REF, Some(&the_player()));
+        actions
+            .into_iter()
+            .filter(|action| !matches!(action, EngineAction::DefaultActivation { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn a_flagged_script_activation_of_a_blocked_furniture_seats_the_player_and_tells_no_script() {
+        let outcome = the_flagged_activation_seated_the_player_and_told_no_script(
+            apply_a_flagged_activation_through_the_seam,
+        );
+
+        assert_eq!(outcome, Ok(()));
+    }
+
+    #[test]
+    fn the_flag_assertion_fails_against_the_variant_in_which_the_block_stops_a_flagged_activation()
+    {
+        let outcome = the_flagged_activation_seated_the_player_and_told_no_script(
+            apply_a_flagged_activation_through_the_verdict_so_the_block_stops_it,
+        );
+
+        assert!(outcome.is_err(), "the assertion has no teeth: {outcome:?}");
+    }
+
+    /// After the debug new game, the wake-up pod `04A011` is activated once, with the player as
+    /// activator, and is not blocked; that activation seats the player in it.
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_an_activation_of_04a011_without_the_flag_seats_the_player_and_is_not_blocked() {
+        const INPUT_QUEST: &str = "01ED86:Fallout4.esm";
+        const WAKE_UP_POD: &str = "04A011:Fallout4.esm";
+        const INPUT_STAGE: i32 = 900;
+        const TICK_SECONDS: f32 = 0.25;
+        const LATENT_WAIT_CEILING_TICKS: u32 = 480;
+        const BLOCKED_LINE: &str = "blocked by its scripts, no default action";
+        const SIT_LINE: &str = "furniture: the player sits in";
+        let super::quest_read_ahead::InstalledQuests {
+            mut link,
+            installed,
+            ..
+        } = super::installed_new_game(true);
+        let cell = installed.interior(super::VAULT_111_CRYO);
+        super::load(&mut link, &cell);
+        super::run_until_idle(&mut link);
+        let placement = installed
+            .db
+            .placed_pose(WAKE_UP_POD)
+            .unwrap()
+            .expect("the install places the pod");
+        let base = link
+            .link
+            .base_of(WAKE_UP_POD)
+            .expect("the loaded cell names the base of the pod")
+            .to_owned();
+        let catalog = load_furniture_catalog(&installed.db).unwrap();
+        let pose = || PlacedPose {
+            position: placement.position,
+            rotation: placement.rotation,
+        };
+        let seat = seat_from(WAKE_UP_POD, Some(&catalog), Some(&base), || Ok(pose()))
+            .unwrap_or_else(|refusal| panic!("the seating rule refuses {WAKE_UP_POD}: {refusal}"));
+        let log = SharedBuffer::default();
+        let guard = log.capture("info");
+
+        let quest = QuestKey::new(INPUT_QUEST);
+        let started = link
+            .sim
+            .quest_start(&quest, &ScriptContext::without_scripts())
+            .unwrap_or_else(|error| panic!("quest {INPUT_QUEST} did not start: {error}"));
+        super::run_until_idle(&mut link);
+        link.sim
+            .quest_set_current_stage_id(&quest, INPUT_STAGE, &ScriptContext::without_scripts())
+            .unwrap_or_else(|error| {
+                panic!("the input stage of quest {INPUT_QUEST} was not set: {error:?}")
+            });
+        let is_the_pod = |key: &str| key.eq_ignore_ascii_case(WAKE_UP_POD);
+        let mut actions = Vec::new();
+        let mut logged = String::new();
+        let mut ticks = 0_u32;
+        while ticks < LATENT_WAIT_CEILING_TICKS {
+            actions.extend(
+                link.tick_with_budget(TICK_SECONDS, &mut InstructionBudget::new(1_000_000)),
+            );
+            ticks += 1;
+            logged.push_str(&log.drain());
+            let activated = the_default_actions_of(&actions)
+                .iter()
+                .any(|(key, _)| is_the_pod(key));
+            if activated || logged.contains(BLOCKED_LINE) {
+                break;
+            }
+        }
+        actions.extend(super::run_until_idle(&mut link));
+        logged.push_str(&log.drain());
+
+        let blocked_lines: Vec<&str> = logged
+            .lines()
+            .filter(|line| {
+                line.contains(BLOCKED_LINE)
+                    && line
+                        .to_ascii_lowercase()
+                        .contains(&WAKE_UP_POD.to_ascii_lowercase())
+            })
+            .collect();
+        assert!(
+            blocked_lines.is_empty(),
+            "{WAKE_UP_POD} is BLOCKED, so its activation has no default action: {blocked_lines:?}"
+        );
+        let activations: Vec<(String, Option<String>)> = the_default_actions_of(&actions)
+            .into_iter()
+            .filter(|(key, _)| is_the_pod(key))
+            .collect();
+        assert_eq!(
+            activations.len(),
+            1,
+            "{} default activations of {WAKE_UP_POD}, not one, in {ticks} ticks of \
+             {TICK_SECONDS} s (quest start: {started:?}, \
+             script errors: {:?}, inert line written: {})",
+            activations.len(),
+            link.stats().map(|stats| stats.errors),
+            logged.contains("destroyed or disabled, nothing happens")
+        );
+        let others: Vec<String> = the_default_actions_of(&actions)
+            .into_iter()
+            .map(|(key, _)| key)
+            .filter(|key| !is_the_pod(key))
+            .collect();
+        let (key, activator) = &activations[0];
+        assert!(
+            activator
+                .as_deref()
+                .is_some_and(|activator| activator.eq_ignore_ascii_case(&the_player().key)),
+            "the activator is {activator:?}, not the player"
+        );
+
+        let mut host = LinkedFurnitureHost {
+            link: &mut link,
+            world: PodWorld::new(pose()).seating_on(seat),
+            default_calls: 0,
+        };
+        run_deferred_default(&mut host, key, activator.as_deref());
+
+        drop(guard);
+        let sat = log.drain();
+        let occupant = host.seated();
+        assert!(
+            occupant.as_ref().is_some_and(|occupant| {
+                is_the_pod(&occupant.reference) && occupant.phase == FurniturePhase::Seated
+            }),
+            "the player is not seated in {WAKE_UP_POD}: {occupant:?}"
+        );
+        assert_eq!(host.default_calls, 1);
+        let sit_lines: Vec<&str> = sat.lines().filter(|line| line.contains(SIT_LINE)).collect();
+        assert_eq!(sit_lines.len(), 1, "{sit_lines:?}");
+        assert!(
+            sit_lines[0]
+                .to_ascii_lowercase()
+                .contains(&format!("{SIT_LINE} {WAKE_UP_POD}").to_ascii_lowercase()),
+            "{sit_lines:?}"
+        );
+        println!(
+            "the activation of {WAKE_UP_POD} came after {ticks} ticks of {TICK_SECONDS} s (quest \
+             start: {started:?}); {}; default activations of other references, not applied (the \
+             double holds only the seat of the pod): {others:?}",
+            sit_lines[0]
+        );
+    }
+}
+
+mod script_activation_identity {
+    use super::*;
+    use crate::rendering::activation::FurnitureUse;
+    use crate::rendering::script_link::PLAYER_REF;
+
+    const ACTIVATING_REF: &str = "0A5601:Test.esm";
+    const ACTIVATED_REF: &str = "0A5602:Test.esm";
+
+    /// On activation, activates its linked reference as `activator_is_player`'s choice says.
+    fn activates_linked(as_the_player: bool) -> ObjectBuilder {
+        let activator = if as_the_player {
+            id("::player")
+        } else {
+            id("self")
+        };
+        script("ActivatesLinked")
+            .parent("ObjectReference")
+            .function(
+                func("OnActivate")
+                    .param("akActionRef", "ObjectReference")
+                    .local("::player", "Actor")
+                    .local("::linked", "ObjectReference")
+                    .global_call("Game", "GetPlayer", "::player", vec![])
+                    .method("GetLinkedRef", id("self"), "::linked", vec![none()])
+                    .method(
+                        "Activate",
+                        id("::linked"),
+                        "::nonevar",
+                        vec![activator, boolean(false)],
+                    ),
+            )
+    }
+
+    fn pushed_activator(as_the_player: bool) -> String {
+        let mut linked = link_with(base_types().add(activates_linked(as_the_player)));
+        let cell = Arc::new(CellScripts {
+            placements: vec![
+                placement(ACTIVATING_REF, true),
+                placement(ACTIVATED_REF, true),
+            ],
+            scripts: HashMap::from([(
+                ACTIVATING_REF.to_owned(),
+                vec![attached("ActivatesLinked")],
+            )]),
+            linked: HashMap::from([(ACTIVATING_REF.to_owned(), link(ACTIVATED_REF))]),
+            ..CellScripts::default()
+        });
+        load(&mut linked, &cell);
+        run(&mut linked);
+        linked.activate(ACTIVATING_REF, Some(&player_form().identity));
+
+        let actions = run(&mut linked);
+
+        let [EngineAction::DefaultActivation { key, activator }] = &actions[..] else {
+            panic!("{actions:?}");
+        };
+        assert_eq!(key, ACTIVATED_REF);
+        activator
+            .clone()
+            .expect("the activation carries its activator")
+    }
+
+    #[test]
+    fn the_player_identity_of_a_scripts_activate_equals_player_ref_so_it_seats() {
+        let activator = pushed_activator(true);
+
+        assert!(activator.eq_ignore_ascii_case(PLAYER_REF), "{activator}");
+        assert_eq!(
+            FurnitureUse::of_activator(Some(&activator)),
+            FurnitureUse::Seats
+        );
+    }
+
+    #[test]
+    fn a_scripts_activate_with_another_activator_does_not_seat() {
+        let activator = pushed_activator(false);
+
+        assert!(!activator.eq_ignore_ascii_case(PLAYER_REF), "{activator}");
+        assert_eq!(
+            FurnitureUse::of_activator(Some(&activator)),
+            FurnitureUse::AsBefore
+        );
+    }
+}
+
 mod alias_activation {
     //! A reference only an alias script handles `OnActivate` for is a target of the player's
     //! activation, and what that script does to it holds.
@@ -5952,7 +6929,7 @@ mod alias_activation {
     const POD: &str = "04A012:Fallout4.esm";
 
     /// Blocks the activation of the reference it is filled with and hides the prompt, and
-    /// hears the activation: what the spouse pod's alias script does on the real install.
+    /// hears the activation.
     fn blocking_reference_alias() -> ObjectBuilder {
         script("PodAlias")
             .parent("ReferenceAlias")
@@ -6077,7 +7054,7 @@ mod alias_activation {
         assert!(!link.shows_prompt(POD), "the alias script hid the prompt");
     }
 
-    /// Hears a door open and close: the alias script of the lever beside the spouse pod.
+    /// An alias script that hears a door open and close.
     fn door_alias() -> ObjectBuilder {
         script("DoorAlias")
             .parent("ReferenceAlias")
@@ -6219,6 +7196,97 @@ mod alias_activation {
         assert_eq!(run(&mut link), [], "a name is delivered once");
     }
 
+    /// Registers on the player for the animation event the seat test graph raises as it is
+    /// deactivated.
+    fn leave_watcher() -> ObjectBuilder {
+        use crate::anim::actor::tests::FURNITURE_DEACTIVATION_EVENT;
+        script("LeaveWatcher")
+            .parent("ObjectReference")
+            .function(
+                func("OnInit")
+                    .local("::player", "Actor")
+                    .global_call("Game", "GetPlayer", "::player", vec![])
+                    .method(
+                        "RegisterForAnimationEvent",
+                        id("self"),
+                        "::nonevar",
+                        vec![id("::player"), string(FURNITURE_DEACTIVATION_EVENT)],
+                    ),
+            )
+            .function(notify(
+                func("OnAnimationEvent")
+                    .param("akSource", "ObjectReference")
+                    .param("asEventName", "String"),
+                "heard the leave",
+            ))
+    }
+
+    /// A sim whose animated player sat in a looping seat, asked for the exit and left at its end,
+    /// one step past the leave.
+    fn player_past_the_leave() -> SimWorld {
+        use crate::anim::actor::tests::{FURNITURE_EXIT_REQUEST, seat_test_animator};
+        use crate::sim::SimCommand;
+        use crate::sim::mouse_look::tests::original_settings;
+        use crate::sim::player_anim::PlayerAnimation;
+        use crate::sim::test_world::{SPAWN_AT, spawned_at, tick};
+        const MAX_TICKS: u32 = 600;
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        sim.install_player_animation(Box::new(PlayerAnimation::new(
+            Box::new(seat_test_animator()),
+            HashMap::new(),
+            original_settings(),
+        )));
+        tick(&mut sim, 2);
+        sim.apply(SimCommand::SitInFurniture {
+            reference: POD.to_owned(),
+        });
+        sim.begin_furniture_animation(&[]);
+        tick(&mut sim, 60);
+        sim.drain_player_raised_names();
+        sim.send_furniture_event(FURNITURE_EXIT_REQUEST);
+        sim.apply(SimCommand::BeginFurnitureExit);
+        for _ in 0..MAX_TICKS {
+            tick(&mut sim, 1);
+            if sim.player_furniture().is_none() {
+                tick(&mut sim, 1);
+                return sim;
+            }
+        }
+        panic!("the player never left the seat");
+    }
+
+    #[test]
+    fn a_script_registered_for_the_leaves_deactivation_event_on_the_player_hears_it_once() {
+        let mut link = link_with(base_types().add(leave_watcher()));
+        load(&mut link, &cell(&["R"], &[("R", "LeaveWatcher")]));
+        run(&mut link);
+        link.sim = player_past_the_leave();
+
+        link.link
+            .follow_frame(&mut link.sim, Vec::new(), Vec::new());
+        let heard = run(&mut link);
+        link.link
+            .follow_frame(&mut link.sim, Vec::new(), Vec::new());
+
+        assert_eq!(heard, [message("heard the leave")]);
+        assert_eq!(run(&mut link), [], "a name is delivered once");
+    }
+
+    #[test]
+    fn a_script_registering_after_the_leaves_name_was_delivered_hears_nothing() {
+        let mut link = link_with(base_types().add(leave_watcher()));
+        link.sim = player_past_the_leave();
+        link.link
+            .follow_frame(&mut link.sim, Vec::new(), Vec::new());
+
+        load(&mut link, &cell(&["R"], &[("R", "LeaveWatcher")]));
+        run(&mut link);
+        link.link
+            .follow_frame(&mut link.sim, Vec::new(), Vec::new());
+
+        assert_eq!(run(&mut link), []);
+    }
+
     #[test]
     fn frame_delivers_reference_markers_before_player_names() {
         const TICKS: u32 = 90;
@@ -6338,11 +7406,10 @@ mod alias_activation {
         assert_eq!(run(&mut link), [message("collection heard")]);
     }
 
-    /// The spouse pod of `Vault111Cryo`, filled into an alias of the start-game quest
-    /// `DialogueVault111` whose script blocks its activation and handles `OnActivate`.
+    /// The spouse pod, filled into a quest alias, activated by the player on the real install.
     #[test]
     #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
-    fn real_install_the_spouse_pod_is_a_target_and_its_activation_reaches_the_alias_script() {
+    fn real_install_the_spouse_pod_is_a_scripted_target_on_the_real_install() {
         use super::quest_read_ahead::installed_quests;
         use crate::rendering::new_game::begin_when_ready;
         let mut session = installed_quests();
@@ -6363,7 +7430,10 @@ mod alias_activation {
         }
 
         assert!(!pending);
-        assert!(link.is_scripted_target(POD), "no alias script handles it");
+        assert!(
+            link.is_scripted_target(POD),
+            "the spouse pod is not a scripted target"
+        );
         for _ in 0..600 {
             link.tick_from(0.016, std::time::Instant::now());
         }
@@ -6371,20 +7441,12 @@ mod alias_activation {
         let errors = link.stats().unwrap().errors;
 
         assert_eq!(link.activate(POD, Some(&player())), Activation::Blocked);
-        assert_eq!(
-            link.queued(),
-            queued + 1,
-            "no event was queued for the alias"
-        );
+        assert_eq!(link.queued(), queued + 1, "the activation queued no event");
         for _ in 0..600 {
             link.tick_from(0.016, std::time::Instant::now());
         }
 
-        assert_eq!(
-            link.queued(),
-            queued,
-            "the alias script did not take the event"
-        );
+        assert_eq!(link.queued(), queued, "the queued event was not taken");
         assert_eq!(link.stats().unwrap().errors, errors);
     }
 
@@ -6424,25 +7486,24 @@ mod alias_activation {
         objects
     }
 
-    /// The stage of `DialogueVault111` whose fragment registers for the animation event.
-    const REGISTERING_STAGE: i32 = 56;
-    /// The stage its `OnAnimationEvent` sets, as the run shows it.
-    const STAGE_SET_BY_THE_EVENT: i32 = 58;
+    /// The stage the test sets.
+    const INPUT_STAGE: i32 = 56;
+    /// The further stage expected to be done at the end.
+    const STAGE_DONE_AFTER_THE_MARKER: i32 = 58;
 
-    /// The stages of `DialogueVault111` that are done.
+    /// The stages of [`START_GAME_QUEST`] that are done.
     fn stages_done(link: &Linked) -> Vec<i32> {
-        let quest = crate::sim::QuestKey::new(DIALOGUE_VAULT_111);
+        let quest = crate::sim::QuestKey::new(START_GAME_QUEST);
         (0..=1000)
             .filter(|&stage| link.sim.quest_is_stage_done(&quest, stage) == Ok(true))
             .collect()
     }
 
-    /// The start-game quest registers for the `TransitionComplete` of the spouse pod; the pod's
-    /// own clip `Stage2Transition` passes that marker, and the quest's `OnAnimationEvent` sets
-    /// the next stage.
+    /// Runs the spouse pod's clip on the real install and compares the done stages of
+    /// [`START_GAME_QUEST`] with the expected ones.
     #[test]
     #[ignore = "needs a converted installation with assets/scripts and the spouse pod model (OPENFO4_INSTALL_DIR)"]
-    fn real_install_the_spouse_pod_clip_marker_reaches_the_quest_and_it_sets_its_stage() {
+    fn real_install_the_spouse_pod_clip_leaves_the_expected_stages_done() {
         use super::quest_read_ahead::installed_quests;
         use crate::rendering::new_game::begin_when_ready;
         let mut session = installed_quests();
@@ -6459,16 +7520,15 @@ mod alias_activation {
             &mut link.sim,
         );
         assert!(!pending);
-        link.sim.run_quest_debug_script(&format!(
-            "setstage {DIALOGUE_VAULT_111} {REGISTERING_STAGE}"
-        ));
+        link.sim
+            .run_quest_debug_script(&format!("setstage {START_GAME_QUEST} {INPUT_STAGE}"));
         for _ in 0..600 {
             link.tick_from(0.016, std::time::Instant::now());
         }
         let before = stages_done(link);
         assert!(
-            before.contains(&REGISTERING_STAGE),
-            "the quest did not reach its stage {REGISTERING_STAGE}: {before:?}"
+            before.contains(&INPUT_STAGE),
+            "stage {INPUT_STAGE}, which the test sets, is not done: {before:?}"
         );
         for _ in 0..600 {
             link.tick_from(0.016, std::time::Instant::now());
@@ -6508,15 +7568,15 @@ mod alias_activation {
             .into_iter()
             .filter(|stage| !before.contains(stage))
             .collect();
-        assert_eq!(newly_done, [STAGE_SET_BY_THE_EVENT]);
+        assert_eq!(newly_done, [STAGE_DONE_AFTER_THE_MARKER]);
         let log = log.lines();
         assert!(
             !log.iter().any(|line| line.contains("HasDirectLOS")),
-            "the stage's line of sight question is unanswered: {log:?}"
+            "a line of sight question is unanswered: {log:?}"
         );
         assert!(
             !log.iter().any(|line| line.contains("on a None object")),
-            "the stage still calls on a None object: {log:?}"
+            "a call on a None object is logged: {log:?}"
         );
     }
 
@@ -6574,13 +7634,13 @@ mod alias_activation {
     }
 
     /// The lever beside the spouse pod of `Vault111Cryo` (an animated door) and the alias of
-    /// `DialogueVault111` that holds it.
+    /// [`START_GAME_QUEST`] that holds it.
     const SPOUSE_LEVER: &str = "0A179F:Fallout4.esm";
     const SPOUSE_LEVER_ALIAS: u32 = 7;
 
     #[test]
     #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
-    fn real_install_the_spouse_lever_opening_and_closing_reaches_its_alias_script() {
+    fn real_install_the_spouse_lever_opens_and_closes_on_the_real_install() {
         use super::quest_read_ahead::installed_quests;
         use crate::rendering::new_game::begin_when_ready;
         use tracing_subscriber::layer::SubscriberExt;
@@ -6617,16 +7677,15 @@ mod alias_activation {
         for event in ["OnOpen", "OnClose"] {
             assert!(
                 log.contains(&format!("event {event} -> {alias}")),
-                "the alias script never took {event}: {log:?}"
+                "event {event} was not delivered to {alias}: {log:?}"
             );
         }
     }
 
-    /// The lever script's own call: `OnOpen` plays the clip `Stage2` on the spouse pod and waits
-    /// for its marker `TransitionComplete`; however the engine answers, the script goes on.
+    /// Answers the pending clip wait as not played on the real install: no script error is added.
     #[test]
     #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
-    fn real_install_the_spouse_lever_opening_plays_the_pod_clip_and_waits_for_its_marker() {
+    fn real_install_a_clip_wait_answered_as_not_played_adds_no_script_error() {
         use super::quest_read_ahead::installed_quests;
         use crate::rendering::new_game::begin_when_ready;
         let mut session = installed_quests();
@@ -6665,7 +7724,7 @@ mod alias_activation {
             },
         ] = waits.as_slice()
         else {
-            panic!("the lever asked for {waits:?}");
+            panic!("not exactly one clip wait: {waits:?}");
         };
         assert_eq!(
             (reference.as_str(), clip.as_str(), event.as_str()),
@@ -6906,16 +7965,21 @@ mod animation_wait {
 
     use super::alias_activation::LinkLog;
     use super::*;
-    use crate::anim::object_graph::test_support::POD_PROJECT;
+    use crate::anim::object_graph::test_support::{POD_PROJECT, UNLISTED_PROJECT};
+    use crate::anim::object_graph::{IgnoredEvent, ObjectGraphs};
     use crate::papyrus::LatentToken;
+    use crate::rendering::animated_objects::AnimatedObjectEvent;
     use crate::rendering::animated_objects::AnimatedObjects;
     use crate::rendering::animated_objects::GraphReply;
+    use crate::rendering::animated_objects::MarkerReached;
     use crate::rendering::animated_objects::tests::graphs::{
         break_the_pose_of, objects_whose_graph_stops, objects_with_a_failing_graph, placed_pod,
         pod_objects_for, pods_without_their_unit,
     };
-    use crate::rendering::script_link::animation_play::{AwaitedEvent, hand_over, play_for_script};
-    use crate::sim::refr_entity_id;
+    use crate::rendering::script_link::animation_play::{
+        AwaitedEvent, advance_animated_objects, forward_graph_events, hand_over, play_for_script,
+    };
+    use crate::sim::{GraphEvent, refr_entity_id};
 
     const WAITER: &str = "W";
 
@@ -7190,7 +8254,7 @@ mod animation_wait {
 
     #[test]
     fn a_graph_event_that_leaves_no_clip_playing_keeps_the_script_waiting_for_its_event() {
-        let (mut link, _, token) = waiting_for("TransitionComplete", "SoundPlay.Open");
+        let (mut link, _, token) = waiting_for("TransitionComplete", "SoundPlay.FixtureOpen");
         let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
         play_for_script(&mut objects, &mut link, WAITER, "Stage2", None);
         objects.tick(1.0);
@@ -7208,7 +8272,7 @@ mod animation_wait {
                 "TransitionComplete",
                 Some(AwaitedEvent {
                     token,
-                    event: "SoundPlay.Open",
+                    event: "SoundPlay.FixtureOpen",
                 }),
             );
         });
@@ -7221,13 +8285,13 @@ mod animation_wait {
             log.lines()
         );
         assert_eq!(frames(&mut link, 0.1, 100), [], "the wait goes on");
-        link.animation_event(WAITER, "SoundPlay.Open".to_owned());
+        link.animation_event(WAITER, "SoundPlay.FixtureOpen".to_owned());
         assert_eq!(run(&mut link), [message("True")]);
     }
 
     #[test]
     fn an_event_the_graph_raises_while_it_takes_the_request_ends_the_wait_with_true_at_once() {
-        let (mut link, _, token) = waiting_for("Stage2", "SoundPlay.Open");
+        let (mut link, _, token) = waiting_for("Stage2", "SoundPlay.FixtureOpen");
         let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
 
         play_for_script(
@@ -7237,7 +8301,7 @@ mod animation_wait {
             "Stage2",
             Some(AwaitedEvent {
                 token,
-                event: "SoundPlay.Open",
+                event: "SoundPlay.FixtureOpen",
             }),
         );
 
@@ -7246,6 +8310,1757 @@ mod animation_wait {
             [message("True")],
             "before any marker reaches the scripts"
         );
+    }
+
+    fn from_the_player(reference: &str, name: &str) -> Vec<GraphEvent> {
+        vec![GraphEvent {
+            reference: reference.to_owned(),
+            name: name.to_owned(),
+        }]
+    }
+
+    /// Forwards `events` under a log; the lines it logged.
+    fn forwarded(
+        objects: &mut AnimatedObjects,
+        link: &mut Linked,
+        events: Vec<GraphEvent>,
+    ) -> Vec<String> {
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            forward_graph_events(objects, link, events);
+        });
+        log.lines()
+    }
+
+    #[test]
+    fn a_graph_event_from_the_player_drives_the_graph_and_replaces_what_the_scripts_waited_on() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        link.animation_wait_started(token, playing(5.3));
+
+        let lines = forwarded(&mut objects, &mut link, from_the_player(WAITER, "Stage2"));
+
+        assert_eq!(
+            objects.take_markers(),
+            [MarkerReached {
+                key: WAITER.to_owned(),
+                name: "SoundPlay.FixtureOpen".to_owned()
+            }],
+            "the graph entered the transition"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains(
+                "graph event \"Stage2\" from the player on W: its behavior graph took it"
+            )),
+            "{lines:?}"
+        );
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn graph_events_from_the_player_reach_their_graph_in_the_order_they_were_sent() {
+        let (mut link, _, _) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+
+        let chain = ["Stage2", "TransitionComplete", "Stage1"]
+            .map(|name| from_the_player(WAITER, name))
+            .concat();
+
+        forwarded(&mut objects, &mut link, chain);
+
+        assert_eq!(
+            objects.send_event(refr_entity_id(WAITER), "Stage2"),
+            GraphReply::Ignored(IgnoredEvent::NotAcceptedInState {
+                state: "stage1Transition".to_owned(),
+                event: "Stage2".to_owned()
+            }),
+            "only this order reaches the close"
+        );
+    }
+
+    #[test]
+    fn a_graph_event_the_graph_ignores_is_logged_by_the_objects_and_changes_nothing() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        link.animation_wait_started(token, playing(5.3));
+
+        let lines = forwarded(&mut objects, &mut link, from_the_player(WAITER, "Stage1"));
+
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("ignored the event 'Stage1'")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("from the player")),
+            "no second line: {lines:?}"
+        );
+        assert_eq!(objects.take_markers(), []);
+        assert_eq!(run(&mut link), [], "the wait goes on");
+    }
+
+    #[test]
+    fn a_graph_event_for_an_object_without_a_graph_plays_no_clip_and_warns() {
+        let (mut link, _, _) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[UNLISTED_PROJECT]);
+
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            forward_graph_events(
+                &mut objects,
+                &mut link,
+                from_the_player(WAITER, "Stage2Transition"),
+            );
+        });
+        objects.tick(1.0);
+
+        let warnings = log.lines_at(tracing::Level::WARN);
+        assert!(
+            warnings.iter().any(|line| line.contains(
+                "graph event \"Stage2Transition\" from the player on W: it runs no behavior graph"
+            )),
+            "{warnings:?}"
+        );
+        assert_eq!(
+            objects.take_markers(),
+            [],
+            "the clip of that name never started"
+        );
+    }
+
+    #[test]
+    fn a_graph_event_a_failing_graph_cannot_take_is_logged_as_an_error() {
+        let (mut link, _, _) = waiting();
+        let (mut objects, _) = pods_without_their_unit(&[WAITER]);
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+
+        tracing::subscriber::with_default(subscriber, || {
+            forward_graph_events(&mut objects, &mut link, from_the_player(WAITER, "Stage2"));
+        });
+
+        let errors = log.lines_at(tracing::Level::ERROR);
+        assert!(
+            errors.iter().any(|line| line
+                .contains("graph event \"Stage2\" from the player on W: its behavior graph")),
+            "{errors:?}"
+        );
+    }
+
+    /// The `model` of the install, placed as the animated reference `reference` with the
+    /// graph its model is indexed for, as the streamer places it.
+    fn installed_root() -> String {
+        use crate::assets::{AssetRootEnv, resolve_asset_root};
+
+        resolve_asset_root(
+            &AssetRootEnv::from_process(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("set OPENFO4_INSTALL_DIR to a converted installation")
+        .to_str()
+        .expect("UTF-8 install path")
+        .to_owned()
+    }
+
+    /// The rig of the install's converted `model`.
+    fn installed_rig(model: &str) -> Arc<crate::anim::rig::AnimationRig> {
+        use crate::anim::gltf_import::AnimationAsset;
+        use crate::anim::rig::AnimationRig;
+
+        let path = format!(
+            "{}/meshes/{}",
+            installed_root(),
+            model.replace(".nif", ".glb")
+        );
+        let asset = AnimationAsset::load(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        Arc::new(AnimationRig::new(asset).expect("the model rig"))
+    }
+
+    /// The object as the streamer places it: it runs the graph project the install's index and
+    /// the allow-list give its model, none for a model off the list.
+    fn streamed_object(model: &str, reference: &str) -> AnimatedObjects {
+        use crate::anim::object_graph::model_index::ModelGraphIndex;
+        use crate::rendering::animated_objects::{ActivatorKind, AnimatedRefr};
+
+        let root = installed_root();
+        let root = root.as_str();
+        let rig = installed_rig(model);
+        let graph_project = ModelGraphIndex::load(root)
+            .expect("the behavior graph index")
+            .engaged_project(model)
+            .map(str::to_owned);
+        let mut objects = AnimatedObjects::with_graphs(ObjectGraphs::new(root));
+        objects.apply_events(vec![AnimatedObjectEvent::Added(AnimatedRefr {
+            entity: refr_entity_id(reference),
+            model_path: model.to_owned(),
+            form_key: reference.to_owned(),
+            world: glam::Mat4::IDENTITY,
+            rig,
+            activatable: true,
+            kind: ActivatorKind::Other,
+            graph_project,
+        })]);
+        objects.tick(0.0);
+        objects.take_markers();
+        objects
+    }
+
+    fn real_graph_object(model: &str, reference: &str) -> AnimatedObjects {
+        let objects = streamed_object(model, reference);
+        assert!(
+            objects
+                .graph_state_path(refr_entity_id(reference))
+                .is_some(),
+            "the model's graph is allowed"
+        );
+        objects
+    }
+
+    const PLAYER_POD: &str = "04A011:Fallout4.esm";
+
+    /// Registers for the animation event `event` of the reference it is attached to and shows
+    /// `heard <event>` when it hears it.
+    fn animation_listener(event: &str) -> ObjectBuilder {
+        script("AnimationListener")
+            .parent("ObjectReference")
+            .function(func("OnInit").method(
+                "RegisterForAnimationEvent",
+                id("self"),
+                "::nonevar",
+                vec![id("self"), string(event)],
+            ))
+            .function(notify(
+                func("OnAnimationEvent")
+                    .param("akSource", "ObjectReference")
+                    .param("asEventName", "String"),
+                &format!("heard {event}"),
+            ))
+    }
+
+    /// The seconds the clip `clip` of `rig` stands at after each tick of `tick_seconds`, the
+    /// first item being its start: the ticks add up in single precision and the clip stops at its
+    /// length, as the clip player moves it.
+    fn clip_times_by_tick(
+        rig: &crate::anim::rig::AnimationRig,
+        clip: &str,
+        tick_seconds: f32,
+    ) -> impl Iterator<Item = f32> {
+        let duration = clip_seconds(rig, clip);
+        std::iter::successors(Some(0.0_f32), move |&time| {
+            Some((time + tick_seconds).min(duration))
+        })
+    }
+
+    /// How many ticks of `tick_seconds`, counted from the start of the clip `clip` of `rig`, it
+    /// takes until the clip has reached its text key `key`.
+    fn ticks_to_reach_the_key(
+        rig: &crate::anim::rig::AnimationRig,
+        clip: &str,
+        key: &str,
+        tick_seconds: f32,
+    ) -> usize {
+        let index = rig
+            .clip_index(clip)
+            .unwrap_or_else(|| panic!("the model has no clip {clip}"));
+        let key_time = rig.asset.clips[index]
+            .markers()
+            .iter()
+            .find(|marker| marker.text == key)
+            .unwrap_or_else(|| panic!("the clip {clip} has no key {key}"))
+            .time;
+        assert!(
+            key_time <= clip_seconds(rig, clip),
+            "the key {key} lies after the end of {clip}"
+        );
+        clip_times_by_tick(rig, clip, tick_seconds)
+            .position(|time| time >= key_time)
+            .expect("a clip that stops at its length reaches a key inside it")
+    }
+
+    /// The cryo pods, each running its own graph: the player's pod and the spouse's pod.
+    mod the_cryo_pods {
+        use super::*;
+        use crate::papyrus::ScriptEffect;
+        use crate::rendering::activation;
+        use crate::rendering::animated_objects::ActivationError;
+
+        const PLAYER_POD_MODEL: &str = "furniture/cryopod/cryopod01.nif";
+        const SPOUSE_POD_MODEL: &str = "furniture/cryopod/cryopod02.nif";
+        const TICK_SECONDS: f32 = 1.0 / 60.0;
+        const FRAMES_PER_SECOND: usize = 60;
+
+        /// Shows `activated` when its reference is activated.
+        fn activation_reporter() -> ObjectBuilder {
+            script("ActivationReporter")
+                .parent("ObjectReference")
+                .function(notify(
+                    func("OnActivate").param("akActionRef", "ObjectReference"),
+                    "activated",
+                ))
+        }
+
+        /// The player's pod placed as the streamer places it, carrying an `exitStop` listener, an
+        /// activation reporter and a caller, after `PlayAnimation("g_idleSitInstant")` was handed
+        /// to the objects.
+        fn the_player_pod_after_the_sit_request() -> (Linked, AnimatedObjects) {
+            let mut link = link_with(
+                base_types()
+                    .add(animation_listener("exitStop"))
+                    .add(activation_reporter())
+                    .add(caller_of("g_idleSitInstant")),
+            );
+            let mut objects = real_graph_object(PLAYER_POD_MODEL, PLAYER_POD);
+            let scripted = Arc::new(CellScripts {
+                placements: vec![placement(PLAYER_POD, true)],
+                scripts: [(
+                    PLAYER_POD.to_owned(),
+                    vec![
+                        attached("AnimationListener"),
+                        attached("ActivationReporter"),
+                        attached("Caller"),
+                    ],
+                )]
+                .into_iter()
+                .collect(),
+                ..CellScripts::default()
+            });
+            load(&mut link, &scripted);
+            let asked = run(&mut link);
+            let [EngineAction::PlayAnimation { reference, clip }] = asked.as_slice() else {
+                panic!("the script asked for {asked:?}");
+            };
+            play_for_script(&mut objects, &mut link, reference, clip, None);
+            (link, objects)
+        }
+
+        /// Every `exitStop` the listener on the player's pod hears over `frames` frames,
+        /// one entry per delivery holding the frame, counted from the call, it came in.
+        fn exit_stop_deliveries(
+            link: &mut Linked,
+            objects: &mut AnimatedObjects,
+            frames: usize,
+        ) -> Vec<usize> {
+            (1..=frames)
+                .flat_map(|frame| {
+                    let heard = pump(objects, link, TICK_SECONDS, 1)
+                        .into_iter()
+                        .filter(|action| *action == message("heard exitStop"))
+                        .count();
+                    std::iter::repeat_n(frame, heard)
+                })
+                .collect()
+        }
+
+        /// The tick, counted from `standStart`, that raises `exitStop`. The tick in which
+        /// `GameStartCryo` reaches its key `Ready` enters `ExitCryo` at the clip's start, without
+        /// the rest of that tick, so the ticks of each clip to its key add up.
+        fn tick_of_exit_stop_after_stand_start() -> usize {
+            let rig = installed_rig(PLAYER_POD_MODEL);
+            ticks_to_reach_the_key(&rig, "GameStartCryo", "Ready", TICK_SECONDS)
+                + ticks_to_reach_the_key(&rig, "ExitCryo", "exitStop", TICK_SECONDS)
+        }
+
+        #[test]
+        #[ignore = "needs the converted cryopod01 model, its graph unit and the behavior graph index (OPENFO4_INSTALL_DIR)"]
+        fn real_install_stand_start_sent_to_the_player_pod_after_the_sit_request_raises_exit_stop_once_when_both_clips_reach_their_keys()
+         {
+            let (mut link, mut objects) = the_player_pod_after_the_sit_request();
+            let pod = refr_entity_id(PLAYER_POD);
+            let seated_in = objects.graph_state_path(pod);
+            let while_seated = exit_stop_deliveries(&mut link, &mut objects, FRAMES_PER_SECOND);
+
+            let reply = objects.send_event(pod, "standStart");
+            let expected = tick_of_exit_stop_after_stand_start();
+            let heard = exit_stop_deliveries(&mut link, &mut objects, 2 * expected);
+
+            assert_eq!(seated_in.as_deref(), Some("GameStartOccupied"));
+            assert_eq!(while_seated, Vec::<usize>::new());
+            assert!(matches!(reply, GraphReply::Accepted { .. }), "{reply:?}");
+            assert_eq!(heard, [expected]);
+            assert_eq!(
+                objects.graph_state_path(pod).as_deref(),
+                Some("UnoccupiedCryo")
+            );
+        }
+
+        /// An `Activate(player)` effect alone is no exit request for a pod its graph owns: the
+        /// default activation is refused and `exitStop` is not raised.
+        #[test]
+        #[ignore = "needs the converted cryopod01 model, its graph unit and the behavior graph index (OPENFO4_INSTALL_DIR)"]
+        fn real_install_an_activate_effect_on_the_seated_player_pod_runs_on_activate_and_raises_no_exit_stop()
+         {
+            let (mut link, mut objects) = the_player_pod_after_the_sit_request();
+            let pod = refr_entity_id(PLAYER_POD);
+
+            let mut actions = link.apply(vec![ScriptEffect::Activate {
+                target: HostIdentity {
+                    host_id: None,
+                    key: PLAYER_POD.to_owned(),
+                },
+                activator: Some(player_form().identity),
+                default_processing_only: false,
+            }]);
+            actions.extend(run(&mut link));
+            let (key, activator) = actions
+                .iter()
+                .find_map(|action| match action {
+                    EngineAction::DefaultActivation { key, activator } => {
+                        Some((key.clone(), activator.clone()))
+                    }
+                    _ => None,
+                })
+                .expect("the Activate asks for the default activation");
+            let toggled = objects.toggle(pod, None);
+            activation::toggle(&mut objects, &mut link, &key, pod, activator);
+            let heard = exit_stop_deliveries(
+                &mut link,
+                &mut objects,
+                2 * tick_of_exit_stop_after_stand_start(),
+            );
+
+            assert!(actions.contains(&message("activated")), "{actions:?}");
+            assert!(
+                matches!(toggled, Err(ActivationError::OwnedByGraph { .. })),
+                "{toggled:?}"
+            );
+            assert_eq!(heard, Vec::<usize>::new());
+            assert_eq!(
+                objects.graph_state_path(pod).as_deref(),
+                Some("GameStartOccupied")
+            );
+        }
+
+        /// A pod that was never seated, or was placed anew after its seating, stands in its start
+        /// state, which does not take `standStart`.
+        #[test]
+        #[ignore = "needs the converted cryopod01 model, its graph unit and the behavior graph index (OPENFO4_INSTALL_DIR)"]
+        fn real_install_stand_start_sent_to_the_player_pod_in_its_start_state_is_ignored() {
+            let mut objects = real_graph_object(PLAYER_POD_MODEL, PLAYER_POD);
+
+            let reply = objects.send_event(refr_entity_id(PLAYER_POD), "standStart");
+
+            assert_eq!(
+                reply,
+                GraphReply::Ignored(IgnoredEvent::NotAcceptedInState {
+                    state: "UnoccupiedIdle".to_owned(),
+                    event: "standStart".to_owned(),
+                })
+            );
+        }
+
+        #[test]
+        #[ignore = "needs the converted cryopod02 model, the StagesCycle graph unit and the behavior graph index (OPENFO4_INSTALL_DIR)"]
+        fn real_install_the_spouse_pod_still_runs_its_graph_and_takes_its_events() {
+            let spouse = refr_entity_id(SPOUSE_POD);
+            let mut objects = streamed_object(SPOUSE_POD_MODEL, SPOUSE_POD);
+            assert_eq!(
+                objects.graph_state_path(spouse).as_deref(),
+                Some("stage1State")
+            );
+            assert!(objects.toggle(spouse, None).is_err(), "the graph owns it");
+
+            let opened = objects.send_event(spouse, "Stage2");
+            let opening = clip_seconds(&installed_rig(SPOUSE_POD_MODEL), "Stage2Transition");
+            let frames = (opening / TICK_SECONDS).ceil() as usize + FRAMES_PER_SECOND;
+            for _ in 0..frames {
+                objects.tick(TICK_SECONDS);
+            }
+
+            assert!(matches!(opened, GraphReply::Accepted { .. }), "{opened:?}");
+            assert_eq!(
+                objects.graph_state_path(spouse).as_deref(),
+                Some("stage2State")
+            );
+            let raised: Vec<String> = objects
+                .take_markers()
+                .into_iter()
+                .map(|marker| marker.name)
+                .collect();
+            assert_eq!(
+                raised
+                    .iter()
+                    .filter(|name| *name == "TransitionComplete")
+                    .count(),
+                1,
+                "{raised:?}"
+            );
+        }
+    }
+
+    /// A script registered for `TransitionComplete` on the spouse pod, whose graph runs it, hears
+    /// it once, in the tick that carries the open's clip to its key.
+    #[test]
+    #[ignore = "needs the converted cryopod02 model, the StagesCycle graph unit and the behavior graph index (OPENFO4_INSTALL_DIR)"]
+    fn real_install_a_script_registered_for_transition_complete_hears_the_spouse_pods_open_once_at_the_tick_its_clip_reaches_the_key()
+     {
+        const MODEL: &str = "furniture/cryopod/cryopod02.nif";
+        const TICK_SECONDS: f32 = 1.0 / 60.0;
+        let mut link = link_with(base_types().add(animation_listener("TransitionComplete")));
+        load(
+            &mut link,
+            &cell(&[SPOUSE_POD], &[(SPOUSE_POD, "AnimationListener")]),
+        );
+        run(&mut link);
+        let mut objects = real_graph_object(MODEL, SPOUSE_POD);
+        let reaching = ticks_to_reach_the_key(
+            &installed_rig(MODEL),
+            "Stage2Transition",
+            "TransitionComplete",
+            TICK_SECONDS,
+        );
+
+        play_for_script(&mut objects, &mut link, SPOUSE_POD, "Stage2", None);
+        let heard: Vec<usize> = (1..=reaching + 120)
+            .filter(|_| {
+                pump(&mut objects, &mut link, TICK_SECONDS, 1)
+                    .contains(&message("heard TransitionComplete"))
+            })
+            .collect();
+
+        assert_eq!(heard, [reaching]);
+    }
+
+    /// A script that, once loaded, calls `PlayAnimation(event)` on the reference it is attached to.
+    fn caller_of(event: &str) -> ObjectBuilder {
+        script("Caller")
+            .parent("ObjectReference")
+            .function(func("OnInit").method(
+                "PlayAnimation",
+                id("self"),
+                "::nonevar",
+                vec![string(event)],
+            ))
+    }
+
+    /// Every joint's model-space pose of the one object `objects` holds.
+    fn object_pose(objects: &AnimatedObjects) -> Vec<glam::Mat4> {
+        objects
+            .skeletons()
+            .next()
+            .expect("the object is resident")
+            .model_pose
+            .to_vec()
+    }
+
+    /// How long the clip `name` of `rig` plays.
+    fn clip_seconds(rig: &crate::anim::rig::AnimationRig, name: &str) -> f32 {
+        let index = rig
+            .clip_index(name)
+            .unwrap_or_else(|| panic!("the model has no clip {name}"));
+        rig.asset.clips[index].duration()
+    }
+
+    /// The model-space pose `rig` takes after its clips `plays` ran one after the other, each to
+    /// the given second: a clip that clamps is at its end from its length on, a looping one is
+    /// wrapped by the caller. A channel a clip does not key stays as the clips before it left it
+    /// (the rest pose before the first), as the graph holds it.
+    fn played_pose(rig: &crate::anim::rig::AnimationRig, plays: &[(&str, f32)]) -> Vec<glam::Mat4> {
+        use crate::anim::pose::local_to_model;
+        use crate::anim::sampler::{ClipCursors, sample};
+
+        let mut local = rig.rest_local().to_vec();
+        for &(name, seconds) in plays {
+            let index = rig
+                .clip_index(name)
+                .unwrap_or_else(|| panic!("the model has no clip {name}"));
+            let clip = &rig.asset.clips[index];
+            sample(
+                clip,
+                rig.binding(index),
+                &mut ClipCursors::new(clip),
+                seconds.min(clip.duration()),
+                &mut local,
+            )
+            .expect("the clip samples");
+        }
+        let mut model = vec![glam::Mat4::IDENTITY; local.len()];
+        local_to_model(&rig.asset.skeleton, &local, &mut model)
+            .expect("the pose matches the skeleton");
+        model
+    }
+
+    /// The joints whose pose differs from `expected` by more than `tolerance` in the largest
+    /// difference of any matrix entry.
+    fn joints_off(pose: &[glam::Mat4], expected: &[glam::Mat4], tolerance: f32) -> Vec<usize> {
+        assert_eq!(
+            pose.len(),
+            expected.len(),
+            "the poses differ in joint count"
+        );
+        pose.iter()
+            .zip(expected)
+            .enumerate()
+            .filter(|(_, (pose, expected))| !pose.abs_diff_eq(**expected, tolerance))
+            .map(|(joint, _)| joint)
+            .collect()
+    }
+
+    /// What `PlayAnimation(event)` called by a script made of the object: it stood in `before`,
+    /// and after the frames it stands in `after`.
+    struct ScriptCallOutcome {
+        before: Vec<glam::Mat4>,
+        after: Vec<glam::Mat4>,
+        /// The seconds the frames after the call lasted.
+        elapsed: f32,
+    }
+
+    impl ScriptCallOutcome {
+        /// The object moved by the call and ended in the pose `expected`.
+        fn assert_ended_in(&self, expected: &[glam::Mat4]) {
+            self.assert_ended_in_holding(expected, &[], 0.0);
+        }
+
+        /// Like [`Self::assert_ended_in`], but the `held` joints only have to stand within
+        /// `held_tolerance` of `expected` in the largest difference of any matrix entry: they
+        /// show what an earlier clip left, whose exact pose a test of another property does not
+        /// pin.
+        fn assert_ended_in_holding(
+            &self,
+            expected: &[glam::Mat4],
+            held: &[usize],
+            held_tolerance: f32,
+        ) {
+            use crate::rendering::real_install_gear_door::END_POSE_UNITS;
+
+            let off: Vec<usize> = joints_off(&self.after, expected, END_POSE_UNITS)
+                .into_iter()
+                .filter(|joint| !held.contains(joint))
+                .collect();
+            assert!(
+                off.is_empty(),
+                "joints {off:?} did not end in the expected pose"
+            );
+            let held_off: Vec<usize> = joints_off(&self.after, expected, held_tolerance)
+                .into_iter()
+                .filter(|joint| held.contains(joint))
+                .collect();
+            assert!(
+                held_off.is_empty(),
+                "held joints {held_off:?} are not near the pose the earlier clip left"
+            );
+            let unmoved = joints_off(&self.before, expected, BODY_MOVED_UNITS);
+            assert!(
+                unmoved.len() < self.before.len(),
+                "the call moved no joint of the object"
+            );
+        }
+    }
+
+    /// Engine units (1 engine unit = 10 game units): the object is placed at the origin without
+    /// rotation or scale.
+    const BODY_MOVED_UNITS: f32 = 1.0;
+    const SCRIPT_CALL_FRAME_SECONDS: f32 = 1.0 / 60.0;
+
+    /// The script `Caller` on `reference` makes its own `PlayAnimation(event)` call; the link hands
+    /// the engine the action it asks for and the objects take it as a script's call does
+    /// (`State::apply_engine_action`); then `seconds` of frames run.
+    fn script_calls_and_frames_run(
+        objects: &mut AnimatedObjects,
+        reference: &str,
+        event: &str,
+        seconds: f32,
+    ) -> ScriptCallOutcome {
+        let mut link = link_with(base_types().add(caller_of(event)));
+        load(&mut link, &cell(&[reference], &[(reference, "Caller")]));
+        let asked = run(&mut link);
+        let [EngineAction::PlayAnimation { reference, clip }] = asked.as_slice() else {
+            panic!("the script asked for {asked:?}");
+        };
+        let before = object_pose(objects);
+        play_for_script(objects, &mut link, reference, clip, None);
+        let frames = (seconds / SCRIPT_CALL_FRAME_SECONDS).ceil() as usize;
+        pump(objects, &mut link, SCRIPT_CALL_FRAME_SECONDS, frames);
+        ScriptCallOutcome {
+            before,
+            after: object_pose(objects),
+            elapsed: frames as f32 * SCRIPT_CALL_FRAME_SECONDS,
+        }
+    }
+    const ELEVATOR_CAR: &str = "0244EB:Fallout4.esm";
+    const GEAR_DOOR: &str = "0330C3:Fallout4.esm";
+    const DOOR_PANEL: &str = "145DA1:Fallout4.esm";
+    const SPOUSE_POD: &str = "04A012:Fallout4.esm";
+
+    #[test]
+    #[ignore = "needs the converted elevator model, its graph unit and the behavior graph index (OPENFO4_INSTALL_DIR)"]
+    fn real_install_a_play_animation_stage2_call_lowers_the_elevator_car() {
+        const MODEL: &str = "interiors/vault/rooms/vltelevator/vltelevator.nif";
+        let mut objects = real_graph_object(MODEL, ELEVATOR_CAR);
+        let rig = installed_rig(MODEL);
+        let lowering = clip_seconds(&rig, "stage2");
+
+        let called = script_calls_and_frames_run(&mut objects, ELEVATOR_CAR, "Stage2", lowering);
+
+        called.assert_ended_in(&played_pose(&rig, &[("stage2", lowering)]));
+        assert_eq!(
+            objects
+                .graph_state_path(refr_entity_id(ELEVATOR_CAR))
+                .as_deref(),
+            Some("Stage2Idle")
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the converted gear door model, its graph unit and the behavior graph index (OPENFO4_INSTALL_DIR)"]
+    fn real_install_a_play_animation_stage2_call_opens_the_gear_door() {
+        const MODEL: &str = "interiors/vault/doors/vltgeardoor/vltgeardoor01.nif";
+        let mut objects = real_graph_object(MODEL, GEAR_DOOR);
+        let rig = installed_rig(MODEL);
+        let opening = clip_seconds(&rig, "Stage2");
+
+        let called = script_calls_and_frames_run(&mut objects, GEAR_DOOR, "Stage2", opening);
+
+        called.assert_ended_in(&played_pose(&rig, &[("Stage2", opening)]));
+        assert_eq!(
+            objects
+                .graph_state_path(refr_entity_id(GEAR_DOOR))
+                .as_deref(),
+            Some("stage3State")
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the converted door panel model, the StagesWithLoops graph unit and the behavior graph index (OPENFO4_INSTALL_DIR)"]
+    fn real_install_a_play_animation_stage2_call_flips_open_the_door_panel() {
+        const MODEL: &str = "interiors/vault/vault111/setdressing/v111geardoorconsole01.nif";
+        const SECONDS_IN_THE_LOOP: f32 = 0.5;
+        let mut objects = real_graph_object(MODEL, DOOR_PANEL);
+        let rig = installed_rig(MODEL);
+        let panel = refr_entity_id(DOOR_PANEL);
+        let settled_in_its_loop = (0..1_800).any(|_| {
+            objects.tick(SCRIPT_CALL_FRAME_SECONDS);
+            objects.graph_state_path(panel).as_deref() == Some("stage1LoopState")
+        });
+        assert!(settled_in_its_loop, "the panel never reached its loop");
+        let flip = clip_seconds(&rig, "Stage2");
+
+        let called = script_calls_and_frames_run(
+            &mut objects,
+            DOOR_PANEL,
+            "Stage2",
+            flip + SECONDS_IN_THE_LOOP,
+        );
+
+        let in_the_loop = (called.elapsed - flip) % clip_seconds(&rig, "Stage2Loop");
+        called.assert_ended_in(&played_pose(&rig, &[("Stage2Loop", in_the_loop)]));
+        assert_eq!(
+            objects.graph_state_path(panel).as_deref(),
+            Some("stage2LoopState")
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the converted cryopod02 model, the StagesCycle graph unit and the behavior graph index (OPENFO4_INSTALL_DIR)"]
+    fn real_install_a_play_animation_stage2_call_opens_the_spouse_pod() {
+        let pod = SpousePodAfterItsOpening::run();
+
+        pod.called.assert_ended_in_holding(
+            &played_pose(
+                &pod.rig,
+                &[
+                    ("Stage2Transition", pod.opening),
+                    ("Stage2", pod.in_the_loop),
+                ],
+            ),
+            &pod.joints_the_loop_leaves_to_the_transition(),
+            pod.largest_entry_change_of_the_held_joints_in_one_tick(),
+        );
+        assert_eq!(
+            pod.objects
+                .graph_state_path(refr_entity_id(SPOUSE_POD))
+                .as_deref(),
+            Some("stage2State")
+        );
+    }
+
+    /// The seconds the clip `clip` of `rig` stands at in the last tick of `tick_seconds` before
+    /// the one that reaches its text key `key`.
+    fn last_tick_before_the_key(
+        rig: &crate::anim::rig::AnimationRig,
+        clip: &str,
+        key: &str,
+        tick_seconds: f32,
+    ) -> f32 {
+        let ticks = ticks_to_reach_the_key(rig, clip, key, tick_seconds);
+        clip_times_by_tick(rig, clip, tick_seconds)
+            .nth(ticks.saturating_sub(1))
+            .expect("the times go on")
+    }
+
+    // Unsourced: the collision plug `ColPush01` that the open pod's loop does not key shows what
+    // the previous tick left, so this pins what our graph does, and that it depends on the tick
+    // length. Positions are in engine units (1 engine unit = 10 game units), Y up: a game position
+    // (x, y, z) is (0.1x, 0.1z, -0.1y) (`src/installer/file_converters/game_coordinates.cs:21`).
+    #[test]
+    #[ignore = "needs the converted cryopod02 model, the StagesCycle graph unit and the behavior graph index (OPENFO4_INSTALL_DIR)"]
+    fn unmeasured_real_install_the_spouse_pods_held_collision_plug_is_the_last_tick_before_the_switch_at_every_frame_time()
+     {
+        use crate::rendering::real_install_gear_door::END_POSE_UNITS;
+
+        const MODEL: &str = "furniture/cryopod/cryopod02.nif";
+        let rig = installed_rig(MODEL);
+        let plug = usize::from(
+            rig.joint_by_name("ColPush01")
+                .expect("the collision plug joint"),
+        );
+        let opening = clip_seconds(&rig, "Stage2Transition");
+        let plug_in_the_loop = |transition_seconds: f32| {
+            played_pose(
+                &rig,
+                &[("Stage2Transition", transition_seconds), ("Stage2", 0.0)],
+            )[plug]
+                .w_axis
+                .truncate()
+        };
+        let loop_moves_it = plug_in_the_loop(opening).distance(
+            played_pose(&rig, &[("Stage2Transition", opening), ("Stage2", 1.0)])[plug]
+                .w_axis
+                .truncate(),
+        );
+        assert!(
+            loop_moves_it < END_POSE_UNITS,
+            "the loop keys the plug or a joint above it"
+        );
+
+        let ticks = [
+            ("60 Hz", 1.0 / 60.0),
+            ("30 Hz", 1.0 / 30.0),
+            ("10 Hz", 0.1),
+            (
+                "a tick one second longer than the transition",
+                opening + 1.0,
+            ),
+        ];
+        for (name, tick_seconds) in ticks {
+            let mut objects = real_graph_object(MODEL, SPOUSE_POD);
+            let entity = refr_entity_id(SPOUSE_POD);
+            assert!(matches!(
+                objects.send_event(entity, "Stage2"),
+                GraphReply::Accepted { .. }
+            ));
+            for _ in 0..((opening + 0.5) / tick_seconds).ceil() as usize {
+                objects.tick(tick_seconds);
+            }
+            assert_eq!(
+                objects.graph_state_path(entity).as_deref(),
+                Some("stage2State"),
+                "{name}"
+            );
+
+            let expected = plug_in_the_loop(last_tick_before_the_key(
+                &rig,
+                "Stage2Transition",
+                "TransitionComplete",
+                tick_seconds,
+            ));
+
+            let shown = object_pose(&objects)[plug].w_axis.truncate();
+            assert!(
+                shown.distance(expected) < END_POSE_UNITS,
+                "{name}: the plug is at {shown}, the last tick before the switch left it at {expected}"
+            );
+        }
+    }
+
+    // Unsourced: what the original holds for a channel the new state does not key is not
+    // established; this pins what our graph does (`instance.rs:573`, the previous tick's output).
+    #[test]
+    #[ignore = "needs the converted cryopod02 model, the StagesCycle graph unit and the behavior graph index (OPENFO4_INSTALL_DIR)"]
+    fn unmeasured_real_install_the_spouse_pods_unkeyed_channels_hold_the_tick_before_the_switch() {
+        use crate::rendering::real_install_gear_door::END_POSE_UNITS;
+
+        let pod = SpousePodAfterItsOpening::run();
+        let held = pod.joints_the_loop_leaves_to_the_transition();
+        let tick_before_the_switch = pod.opening - SCRIPT_CALL_FRAME_SECONDS;
+        let expected = played_pose(
+            &pod.rig,
+            &[
+                ("Stage2Transition", tick_before_the_switch),
+                ("Stage2", pod.in_the_loop),
+            ],
+        );
+
+        let off: Vec<usize> = joints_off(&pod.called.after, &expected, END_POSE_UNITS)
+            .into_iter()
+            .filter(|joint| held.contains(joint))
+            .collect();
+
+        assert!(off.is_empty(), "held joints {off:?} are off");
+    }
+
+    /// The spouse pod after a `Stage2` play request, its `Stage2Transition` and half a second of
+    /// its `Stage2` loop.
+    struct SpousePodAfterItsOpening {
+        objects: AnimatedObjects,
+        rig: Arc<crate::anim::rig::AnimationRig>,
+        called: ScriptCallOutcome,
+        /// How long the `Stage2Transition` clip plays.
+        opening: f32,
+        /// How far into the `Stage2` loop the frames after the call end.
+        in_the_loop: f32,
+    }
+
+    impl SpousePodAfterItsOpening {
+        fn run() -> Self {
+            const MODEL: &str = "furniture/cryopod/cryopod02.nif";
+            const SECONDS_IN_THE_LOOP: f32 = 0.5;
+            let mut objects = real_graph_object(MODEL, SPOUSE_POD);
+            let rig = installed_rig(MODEL);
+            let opening = clip_seconds(&rig, "Stage2Transition");
+            let called = script_calls_and_frames_run(
+                &mut objects,
+                SPOUSE_POD,
+                "Stage2",
+                opening + SECONDS_IN_THE_LOOP,
+            );
+            let in_the_loop = (called.elapsed - opening) % clip_seconds(&rig, "Stage2");
+            Self {
+                objects,
+                rig,
+                called,
+                opening,
+                in_the_loop,
+            }
+        }
+
+        /// The joints that show what the transition left because the loop keys none of what
+        /// moves them: the joints the pose differs in whether the transition played first or not.
+        fn joints_the_loop_leaves_to_the_transition(&self) -> Vec<usize> {
+            use crate::rendering::real_install_gear_door::END_POSE_UNITS;
+
+            let held = joints_off(
+                &played_pose(&self.rig, &[("Stage2", self.in_the_loop)]),
+                &played_pose(
+                    &self.rig,
+                    &[
+                        ("Stage2Transition", self.opening),
+                        ("Stage2", self.in_the_loop),
+                    ],
+                ),
+                END_POSE_UNITS,
+            );
+            assert!(
+                !held.is_empty(),
+                "the loop keys every channel the transition keys"
+            );
+            held
+        }
+
+        /// The largest difference of any matrix entry of the held joints over the last tick of
+        /// the transition: the pose they show may be that of any tick before the switch, so it
+        /// differs no more than this from the one at the transition's end.
+        fn largest_entry_change_of_the_held_joints_in_one_tick(&self) -> f32 {
+            use crate::rendering::real_install_gear_door::END_POSE_UNITS;
+
+            let after_the_transition_at = |seconds: f32| {
+                played_pose(
+                    &self.rig,
+                    &[("Stage2Transition", seconds), ("Stage2", self.in_the_loop)],
+                )
+            };
+            let end = after_the_transition_at(self.opening);
+            let tick_before = after_the_transition_at(self.opening - SCRIPT_CALL_FRAME_SECONDS);
+            let moved = self
+                .joints_the_loop_leaves_to_the_transition()
+                .into_iter()
+                .flat_map(|joint| {
+                    end[joint]
+                        .to_cols_array()
+                        .into_iter()
+                        .zip(tick_before[joint].to_cols_array())
+                        .map(|(end, before)| (end - before).abs())
+                })
+                .fold(0.0, f32::max);
+            moved + END_POSE_UNITS
+        }
+    }
+    mod the_engines_toggle_of_an_object {
+        use super::*;
+        use crate::anim::Cycle;
+        use crate::rendering::activation;
+        use crate::rendering::animated_objects::tests::{placed, rig};
+
+        #[test]
+        fn a_refused_toggle_leaves_the_scripts_waiting_on_the_object() {
+            let (mut link, _, token) = waiting();
+            let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+            link.animation_wait_started(token, playing(5.3));
+
+            activation::toggle(
+                &mut objects,
+                &mut link,
+                WAITER,
+                refr_entity_id(WAITER),
+                Some("player".to_owned()),
+            );
+
+            assert_eq!(
+                run(&mut link),
+                [],
+                "the graph owns the animation: no toggle"
+            );
+        }
+
+        #[test]
+        fn a_toggle_that_started_ends_the_waits_on_the_object_with_false() {
+            let (mut link, _, token) = waiting();
+            let mut objects = AnimatedObjects::default();
+            objects.apply_events(vec![placed(WAITER, &rig(&[("Open", Cycle::Clamp)]), true)]);
+            link.animation_wait_started(token, playing(5.3));
+
+            activation::toggle(
+                &mut objects,
+                &mut link,
+                WAITER,
+                refr_entity_id(WAITER),
+                Some("player".to_owned()),
+            );
+
+            assert_eq!(run(&mut link), [message("False")]);
+        }
+    }
+
+    mod the_frame_of_the_animated_objects {
+        use super::*;
+        use crate::anim::Cycle;
+        use crate::anim::object_graph::ObjectGraphs;
+        use crate::anim::object_graph::test_support::write_pod_unit;
+        use crate::rendering::auto_anim::AutoAnim;
+        use crate::sim::pipboy::PipBoyAction;
+        use crate::sim::{EyeHeights, PlayerMovement, SimCommand, WorldClock};
+
+        fn sim_sending(reference: &str, name: &str) -> SimWorld {
+            let mut sim = SimWorld::new(
+                PlayerMovement::default(),
+                EyeHeights::default(),
+                WorldClock::fixture(),
+            );
+            for event in from_the_player(reference, name) {
+                sim.send_graph_event(event);
+            }
+            sim
+        }
+
+        /// One frame of dt seconds.
+        fn frame(
+            streamed: Vec<AnimatedObjectEvent>,
+            sim: &mut SimWorld,
+            objects: &mut AnimatedObjects,
+            dt: f32,
+        ) {
+            let (mut link, _, _) = waiting();
+            advance_animated_objects(
+                streamed,
+                sim,
+                objects,
+                &mut link,
+                &mut AutoAnim::from_env(),
+                true,
+                whole_frame(dt),
+                tick_by_the_world_step,
+            );
+        }
+
+        #[test]
+        fn an_event_the_player_sent_advances_its_graph_in_the_frame_that_delivers_it() {
+            let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+            let mut sim = sim_sending(WAITER, "Stage2");
+
+            frame(vec![], &mut sim, &mut objects, CAPPED_STEP);
+
+            let raised: Vec<String> = objects
+                .take_markers()
+                .into_iter()
+                .map(|marker| marker.name)
+                .collect();
+            assert_eq!(
+                raised,
+                ["SoundPlay.FixtureOpen"],
+                "the event started its clip and advanced it in the frame that delivered it"
+            );
+            assert_eq!(
+                objects.graph_state_path(refr_entity_id(WAITER)).as_deref(),
+                Some("stage2Transition")
+            );
+            assert_eq!(sim.drain_graph_events(), [], "the queue was taken");
+        }
+
+        #[test]
+        fn an_event_the_player_sent_runs_the_clip_it_started_to_its_end_over_the_frames_that_follow()
+         {
+            let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+            let mut sim = sim_sending(WAITER, "Stage2");
+
+            let mut raised: Vec<String> = Vec::new();
+            for _ in 0..FRAMES_OF_THIRTY_SECONDS {
+                frame(vec![], &mut sim, &mut objects, CAPPED_STEP);
+                raised.extend(objects.take_markers().into_iter().map(|marker| marker.name));
+            }
+
+            assert_eq!(
+                raised,
+                ["SoundPlay.FixtureOpen", "TransitionComplete", "Entered"],
+                "the clip the event started ran to its end"
+            );
+            assert_eq!(
+                objects.graph_state_path(refr_entity_id(WAITER)).as_deref(),
+                Some("stage2State")
+            );
+            assert_eq!(sim.drain_graph_events(), [], "the queue was taken");
+        }
+
+        /// 30 s of frames at the cap.
+        const FRAMES_OF_THIRTY_SECONDS: usize = 450;
+
+        /// The markers a spouse pod of the install raises over `seconds` of frames at the cap,
+        /// the first of which delivers the player's `Stage2` to it, and over `then` seconds of
+        /// such frames after them.
+        fn real_cryopod_markers(seconds: f32, then: f32) -> (Vec<String>, Vec<String>) {
+            let mut objects = real_graph_object("furniture/cryopod/cryopod02.nif", WAITER);
+            let mut sim = sim_sending(WAITER, "Stage2");
+            let mut raised = |seconds: f32, sim: &mut SimWorld| {
+                let mut names = Vec::new();
+                for _ in 0..(seconds / CAPPED_STEP).round() as usize {
+                    frame(vec![], sim, &mut objects, CAPPED_STEP);
+                    names.extend(objects.take_markers().into_iter().map(|marker| marker.name));
+                }
+                names
+            };
+            let first = raised(seconds, &mut sim);
+            (first, raised(then, &mut sim))
+        }
+
+        /// The open of the spouse pod's `StagesCycle` has its sound key at the start of the clip,
+        /// which the frame that delivers `Stage2` carries: the event is delivered before the
+        /// tick, a tick first would leave the clip to the next frame.
+        #[test]
+        #[ignore = "needs the converted cryopod02 model, the StagesCycle graph unit and the behavior graph index"]
+        fn real_install_the_player_event_opens_a_cryopod_in_the_frame_that_delivers_it() {
+            let (delivering, _) = real_cryopod_markers(CAPPED_STEP, 0.0);
+
+            assert!(
+                delivering
+                    .iter()
+                    .any(|raised| raised == "SoundPlay.DRSVault111CryopodOpen"),
+                "the sound key in the delivering frame: {delivering:?}"
+            );
+        }
+
+        /// `TransitionComplete` is keyed at the end of the open in the converted clip. The frames
+        /// of the 6 s after the event carry it and the sound key. Only what the frames contain is
+        /// asserted, not the order within them.
+        #[test]
+        #[ignore = "needs the converted cryopod02 model, the StagesCycle graph unit and the behavior graph index"]
+        fn real_install_the_player_event_opens_a_cryopod_over_the_six_seconds_of_frames_after_it() {
+            let (frames, _) = real_cryopod_markers(6.0, 0.0);
+
+            for marker in ["SoundPlay.DRSVault111CryopodOpen", "TransitionComplete"] {
+                assert!(
+                    frames.iter().any(|raised| raised == marker),
+                    "{marker} in the frames after the event: {frames:?}"
+                );
+            }
+        }
+
+        #[test]
+        #[ignore = "needs the converted cryopod02 model, the StagesCycle graph unit and the behavior graph index"]
+        fn real_install_a_cryopod_completes_its_open_between_five_and_five_point_four_seconds() {
+            let (before, after) = real_cryopod_markers(5.0, 0.4);
+
+            let sound = "SoundPlay.DRSVault111CryopodOpen";
+            assert!(before.iter().any(|raised| raised == sound), "{before:?}");
+            assert!(
+                !before.iter().any(|raised| raised == "TransitionComplete"),
+                "{before:?}"
+            );
+            assert!(
+                after.iter().any(|raised| raised == "TransitionComplete"),
+                "{after:?}"
+            );
+            assert!(!after.iter().any(|raised| raised == sound), "{after:?}");
+        }
+        #[test]
+        fn an_object_streamed_in_during_the_frame_takes_the_event_of_that_frame() {
+            let root = tempfile::tempdir().unwrap();
+            write_pod_unit(root.path());
+            let mut objects =
+                AnimatedObjects::with_graphs(ObjectGraphs::new(root.path().to_str().unwrap()));
+            let mut sim = sim_sending(WAITER, "Stage2");
+
+            frame(
+                vec![placed_pod(WAITER, Some(POD_PROJECT.to_owned()))],
+                &mut sim,
+                &mut objects,
+                0.1,
+            );
+
+            assert_eq!(
+                objects.take_markers(),
+                [MarkerReached {
+                    key: WAITER.to_owned(),
+                    name: "SoundPlay.FixtureOpen".to_owned()
+                }]
+            );
+        }
+
+        #[test]
+        fn a_frame_without_events_moves_nothing() {
+            let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+            let mut sim = sim_sending(WAITER, "Stage2");
+            sim.drain_graph_events();
+            let before = objects.graph_state_path(refr_entity_id(WAITER));
+            frame(vec![], &mut sim, &mut objects, 30.0);
+
+            assert_eq!(objects.take_markers(), []);
+            assert_eq!(objects.graph_state_path(refr_entity_id(WAITER)), before);
+        }
+
+        /// A frame longer than the simulation's cap of 4 fixed steps of 1/60 s.
+        const LONG_FRAME: f32 = 0.3;
+        const LONG_FRAME_UNDER_THE_CLIP_CAP: f32 = 0.09;
+        const CAPPED_STEP: f32 = 4.0 / 60.0;
+        const FRAME_UNDER_THE_CAP: f32 = 0.05;
+        /// A frame that brings the dev hook's interval of 3 s in two frames, not in 45.
+        const AUTO_ANIM_FRAME: f32 = 1.6;
+        /// The length a wait is told its clip has. With the wait's slack of one second the
+        /// deadline is 2.99 s of clip time: 45 frames of the capped step 4/60 s, 34 of 0.09 s, 30
+        /// of the clip clamp of 0.1 s.
+        const TOLD_CLIP_SECONDS: f32 = 1.99;
+        const FRAMES_BEFORE_THE_CAPPED_WAIT_ENDS: usize = 44;
+        /// 33 x 0.09 s = 2.97 s is short of the deadline of 2.99 s.
+        const FRAMES_UNDER_THE_CLAMP_BEFORE_THE_WAIT_ENDS: usize = 33;
+        /// A frame over the clip clamp moves a clip by the clamp: 29 x 0.1 s = 2.9 s is short of
+        /// the deadline of 2.99 s, 30 x 0.1 s = 3.0 s is past it.
+        const FRAME_OVER_THE_CLIP_CLAMP: f32 = 0.15;
+        const FRAMES_OVER_THE_CLAMP_BEFORE_THE_WAIT_ENDS: usize = 29;
+        /// A clip of 3 s with its marker at 2.95 s: the capped step reaches the marker in the 45th
+        /// frame (44 x 4/60 s = 2.933 s, 45 x 4/60 s = 3.0 s). The deadline of the wait is 3 s and
+        /// its slack, 4 s, which 0.1 s per frame reaches in the 40th.
+        const LONG_CLIP_SECONDS: f32 = 3.0;
+        const LONG_CLIP_MARKER_SECONDS: f32 = 2.95;
+        const LONG_CLIP_MARKER: &str = "TransitionComplete";
+        const FRAMES_BEFORE_THE_LONG_CLIP_REACHES_ITS_MARKER: usize = 44;
+        /// 30 frames of 0.3 s are 9 s, three times the deadline of 2.99 s.
+        const FRAMES_OF_A_PAUSE: usize = 30;
+
+        fn whole_frame(dt: f32) -> FrameTimes {
+            FrameTimes {
+                world: dt,
+                frame: dt,
+            }
+        }
+
+        fn tick_by_the_world_step(objects: &mut AnimatedObjects, times: FrameTimes) {
+            objects.tick(times.world);
+        }
+
+        fn animated_player() -> SimWorld {
+            use crate::anim::actor::tests::test_animator;
+            use crate::sim::mouse_look::tests::original_settings;
+            use crate::sim::player_anim::PlayerAnimation;
+            use crate::sim::test_world::{SPAWN_AT, spawned_at, tick};
+
+            let mut sim = spawned_at(flat_world(), SPAWN_AT);
+            sim.install_player_animation(Box::new(PlayerAnimation::new(
+                Box::new(test_animator()),
+                HashMap::new(),
+                original_settings(),
+            )));
+            tick(&mut sim, 2);
+            sim
+        }
+
+        /// One object that has a clip `Open` of one second in `cycle`, and plays nothing.
+        fn placed_object(cycle: Cycle) -> AnimatedObjects {
+            use crate::rendering::animated_objects::tests::{placed, rig};
+
+            let mut objects = AnimatedObjects::default();
+            objects.apply_events(vec![placed(WAITER, &rig(&[("Open", cycle)]), true)]);
+            objects
+        }
+
+        /// One object that plays its clip `Open` of one second in `cycle`, and nothing else.
+        fn playing_object(cycle: Cycle) -> AnimatedObjects {
+            let mut objects = placed_object(cycle);
+            objects.play_named(refr_entity_id(WAITER), "Open").unwrap();
+            objects
+        }
+
+        fn playing_clip_object() -> AnimatedObjects {
+            playing_object(Cycle::Clamp)
+        }
+
+        /// How far the one clip of `objects` has played, in seconds.
+        fn clip_seconds_played(objects: &AnimatedObjects) -> f32 {
+            let skeleton = objects.skeletons().next().expect("one resident object");
+            skeleton.model_pose[0].w_axis.x
+        }
+
+        fn player_clip_times(sim: &SimWorld) -> Vec<f32> {
+            let times: Vec<f32> = sim
+                .player_active_clip_states()
+                .iter()
+                .map(|clip| clip.time)
+                .collect();
+            assert!(!times.is_empty(), "the player's animation plays no clip");
+            times
+        }
+
+        /// One frame as the game runs it: the objects take the world's time of the frame, then the
+        /// simulation ticks.
+        fn game_frame(sim: &mut SimWorld, objects: &mut AnimatedObjects, frame_dt: f32) {
+            let world_dt = sim.world_dt(frame_dt);
+            frame(vec![], sim, objects, world_dt);
+            sim.tick(frame_dt);
+        }
+
+        fn assert_seconds(actual: f32, expected: f32) {
+            assert!(
+                (actual - expected).abs() < 1e-4,
+                "advanced by {actual} s, expected {expected} s"
+            );
+        }
+
+        /// The seconds the clip of the object and each clip of the player's animation advance in
+        /// one game frame of `frame_dt` seconds.
+        fn advances_in_a_frame(
+            sim: &mut SimWorld,
+            objects: &mut AnimatedObjects,
+            frame_dt: f32,
+        ) -> (f32, Vec<f32>) {
+            let (object_before, player_before) =
+                (clip_seconds_played(objects), player_clip_times(sim));
+            game_frame(sim, objects, frame_dt);
+            let player_after = player_clip_times(sim);
+            let player = player_before
+                .iter()
+                .zip(&player_after)
+                .map(|(before, after)| after - before)
+                .collect();
+            (clip_seconds_played(objects) - object_before, player)
+        }
+
+        #[test]
+        fn a_lid_on_frame_time_takes_the_whole_frame_while_another_clip_takes_the_capped_step() {
+            use crate::rendering::animated_objects::tests::{placed, rig};
+            use crate::rendering::container_menu::LidsOnFrameTime;
+
+            const LID: &str = "0A0000:Fallout4.esm";
+            const DOOR: &str = "0A0001:Fallout4.esm";
+            let rig = rig(&[("Open", Cycle::Clamp)]);
+            let mut objects = AnimatedObjects::default();
+            objects.apply_events(vec![placed(LID, &rig, true), placed(DOOR, &rig, true)]);
+            for key in [LID, DOOR] {
+                objects.play_named(refr_entity_id(key), "Open").unwrap();
+            }
+            let mut lids = LidsOnFrameTime::default();
+            lids.set_moving([refr_entity_id(LID)]);
+            let (mut link, _, _) = waiting();
+
+            advance_animated_objects(
+                vec![],
+                &mut flat_world(),
+                &mut objects,
+                &mut link,
+                &mut AutoAnim::from_env(),
+                true,
+                whole_frame(LONG_FRAME_UNDER_THE_CLIP_CAP),
+                |objects, times| lids.advance_clips(objects, times),
+            );
+
+            let mut played: Vec<f32> = objects
+                .skeletons()
+                .map(|skeleton| skeleton.model_pose[0].w_axis.x)
+                .collect();
+            played.sort_by(f32::total_cmp);
+            assert_eq!(played.len(), 2);
+            assert_seconds(played[0], CAPPED_STEP);
+            assert_seconds(played[1], LONG_FRAME_UNDER_THE_CLIP_CAP);
+        }
+
+        #[test]
+        fn a_wait_on_a_plain_clip_gives_up_in_the_frame_the_clip_has_moved_its_length_and_the_slack()
+         {
+            let (mut link, _, token) = waiting();
+            link.animation_wait_started(token, playing(TOLD_CLIP_SECONDS));
+            let (mut sim, mut objects) = (animated_player(), playing_object(Cycle::Loop));
+            let mut frame = || {
+                advance_animated_objects(
+                    vec![],
+                    &mut sim,
+                    &mut objects,
+                    &mut link,
+                    &mut AutoAnim::from_env(),
+                    true,
+                    whole_frame(LONG_FRAME),
+                    tick_by_the_world_step,
+                );
+                frames(&mut link, LONG_FRAME, 1)
+            };
+
+            for _ in 0..FRAMES_BEFORE_THE_CAPPED_WAIT_ENDS {
+                assert_eq!(
+                    frame(),
+                    [],
+                    "the clip has not moved its length and the slack"
+                );
+            }
+            assert_eq!(frame(), [message("False")]);
+        }
+
+        /// A wait told `TOLD_CLIP_SECONDS` on a looping clip of a lid on frame time, in frames of
+        /// `frame_dt`: quiet for `frames_before`, then it gives up in the next frame.
+        fn assert_a_lid_wait_gives_up_after(frames_before: usize, frame_dt: f32) {
+            use crate::rendering::container_menu::LidsOnFrameTime;
+
+            let (mut link, _, token) = waiting();
+            link.animation_wait_started(token, playing(TOLD_CLIP_SECONDS));
+            let (mut sim, mut objects) = (animated_player(), playing_object(Cycle::Loop));
+            let mut lids = LidsOnFrameTime::default();
+            lids.set_moving([refr_entity_id(WAITER)]);
+            let mut frame = || {
+                advance_animated_objects(
+                    vec![],
+                    &mut sim,
+                    &mut objects,
+                    &mut link,
+                    &mut AutoAnim::from_env(),
+                    true,
+                    whole_frame(frame_dt),
+                    |objects, times| lids.advance_clips(objects, times),
+                );
+                frames(&mut link, frame_dt, 1)
+            };
+
+            for _ in 0..frames_before {
+                assert_eq!(
+                    frame(),
+                    [],
+                    "the lid has not moved its length and the slack"
+                );
+            }
+            assert_eq!(frame(), [message("False")]);
+        }
+
+        #[test]
+        fn a_wait_on_a_lid_on_frame_time_gives_up_in_the_frame_the_lid_has_moved_its_length_and_the_slack()
+         {
+            assert_a_lid_wait_gives_up_after(
+                FRAMES_UNDER_THE_CLAMP_BEFORE_THE_WAIT_ENDS,
+                LONG_FRAME_UNDER_THE_CLIP_CAP,
+            );
+        }
+
+        #[test]
+        fn a_wait_on_a_lid_on_a_frame_over_the_clip_clamp_counts_the_clamp_and_not_the_frame() {
+            assert_a_lid_wait_gives_up_after(
+                FRAMES_OVER_THE_CLAMP_BEFORE_THE_WAIT_ENDS,
+                FRAME_OVER_THE_CLIP_CLAMP,
+            );
+        }
+
+        #[test]
+        fn a_wait_on_a_clip_over_two_seconds_resumes_with_the_event_in_the_frame_the_clip_reaches_its_marker()
+         {
+            use crate::rendering::animated_objects::tests::{placed, rig_of_length};
+
+            let (mut link, _, token) = waiting_for("Open", LONG_CLIP_MARKER);
+            let rig = rig_of_length(
+                &[("Open", Cycle::Clamp)],
+                &[(LONG_CLIP_MARKER_SECONDS, LONG_CLIP_MARKER)],
+                LONG_CLIP_SECONDS,
+            );
+            let mut objects = AnimatedObjects::default();
+            objects.apply_events(vec![placed(WAITER, &rig, true)]);
+            play_for_script(
+                &mut objects,
+                &mut link,
+                WAITER,
+                "Open",
+                Some(AwaitedEvent {
+                    token,
+                    event: LONG_CLIP_MARKER,
+                }),
+            );
+            let mut sim = animated_player();
+            let mut frame = || {
+                advance_animated_objects(
+                    vec![],
+                    &mut sim,
+                    &mut objects,
+                    &mut link,
+                    &mut AutoAnim::from_env(),
+                    true,
+                    whole_frame(LONG_FRAME),
+                    tick_by_the_world_step,
+                );
+                hand_over(&mut objects, &mut link);
+                frames(&mut link, LONG_FRAME, 1)
+            };
+
+            for _ in 0..FRAMES_BEFORE_THE_LONG_CLIP_REACHES_ITS_MARKER {
+                assert_eq!(
+                    frame(),
+                    [],
+                    "the clip has not reached its marker, and the wait has not given up"
+                );
+            }
+            assert_eq!(frame(), [message("True")]);
+        }
+
+        #[test]
+        fn a_wait_on_a_clip_that_is_not_ticked_gives_up_after_its_length_and_the_slack_on_the_frames()
+         {
+            let (mut link, _, token) = waiting();
+            link.animation_wait_started(token, playing(TOLD_CLIP_SECONDS));
+            let (mut sim, mut objects) = (animated_player(), placed_object(Cycle::Clamp));
+            let mut frame = || {
+                advance_animated_objects(
+                    vec![],
+                    &mut sim,
+                    &mut objects,
+                    &mut link,
+                    &mut AutoAnim::from_env(),
+                    true,
+                    whole_frame(LONG_FRAME_UNDER_THE_CLIP_CAP),
+                    tick_by_the_world_step,
+                );
+                frames(&mut link, LONG_FRAME_UNDER_THE_CLIP_CAP, 1)
+            };
+
+            for _ in 0..FRAMES_UNDER_THE_CLAMP_BEFORE_THE_WAIT_ENDS {
+                assert_eq!(frame(), [], "the slack of the clip has not passed");
+            }
+            assert_eq!(frame(), [message("False")]);
+        }
+
+        #[test]
+        fn a_wait_on_a_plain_clip_stands_still_while_the_pipboy_pauses_the_world() {
+            let (mut link, _, token) = waiting();
+            link.animation_wait_started(token, playing(TOLD_CLIP_SECONDS));
+            let (mut sim, mut objects) = (animated_player(), playing_object(Cycle::Loop));
+            sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+            assert!(sim.paused_by_menu(), "the Pip-Boy did not pause the world");
+            let before = clip_seconds_played(&objects);
+
+            for _ in 0..FRAMES_OF_A_PAUSE {
+                let world_dt = sim.world_dt(LONG_FRAME);
+                advance_animated_objects(
+                    vec![],
+                    &mut sim,
+                    &mut objects,
+                    &mut link,
+                    &mut AutoAnim::from_env(),
+                    true,
+                    FrameTimes {
+                        world: world_dt,
+                        frame: LONG_FRAME,
+                    },
+                    tick_by_the_world_step,
+                );
+                assert_eq!(
+                    frames(&mut link, world_dt, 1),
+                    [],
+                    "the wait moved in a pause"
+                );
+            }
+
+            assert_seconds(clip_seconds_played(&objects) - before, 0.0);
+        }
+
+        #[test]
+        fn the_auto_anim_hook_waits_while_the_world_is_not_revealed() {
+            let (mut sim, mut objects) = (animated_player(), placed_object(Cycle::Clamp));
+            assert!(sim.player_eye().is_some(), "the player is placed");
+            let (mut link, _, _) = waiting();
+            let mut auto_anim = AutoAnim::toggling(&[WAITER]);
+            let mut frame = |objects: &mut AnimatedObjects, world_revealed: bool| {
+                advance_animated_objects(
+                    vec![],
+                    &mut sim,
+                    objects,
+                    &mut link,
+                    &mut auto_anim,
+                    world_revealed,
+                    whole_frame(AUTO_ANIM_FRAME),
+                    tick_by_the_world_step,
+                );
+                objects.is_playing(refr_entity_id(WAITER))
+            };
+
+            assert!(!frame(&mut objects, false), "1.6 s behind the black screen");
+            assert!(!frame(&mut objects, false), "3.2 s behind the black screen");
+            assert!(!frame(&mut objects, true), "1.6 s of the 3 s interval");
+            assert!(frame(&mut objects, true), "3.2 s of the 3 s interval");
+        }
+
+        #[test]
+        fn the_auto_anim_hook_waits_while_the_player_is_not_placed() {
+            use crate::sim::test_world::{SPAWN_AT, spawned_at};
+
+            let (mut sim, mut objects) = (flat_world(), placed_object(Cycle::Clamp));
+            assert!(sim.player_eye().is_none(), "the player is not placed");
+            let (mut link, _, _) = waiting();
+            let mut auto_anim = AutoAnim::toggling(&[WAITER]);
+            let mut frame = |sim: &mut SimWorld, objects: &mut AnimatedObjects| {
+                advance_animated_objects(
+                    vec![],
+                    sim,
+                    objects,
+                    &mut link,
+                    &mut auto_anim,
+                    true,
+                    whole_frame(AUTO_ANIM_FRAME),
+                    tick_by_the_world_step,
+                );
+                objects.is_playing(refr_entity_id(WAITER))
+            };
+
+            assert!(!frame(&mut sim, &mut objects), "1.6 s without a player");
+            assert!(!frame(&mut sim, &mut objects), "3.2 s without a player");
+            let mut sim = spawned_at(sim, SPAWN_AT);
+            assert!(!frame(&mut sim, &mut objects), "1.6 s of the 3 s interval");
+            assert!(frame(&mut sim, &mut objects), "3.2 s of the 3 s interval");
+        }
+
+        /// Two frames of `times` against the hook's interval of 3 s (`auto_anim.rs:13`): a world
+        /// time of 1.6 s per frame toggles in the second frame and not in the first.
+        fn assert_the_auto_anim_hook_toggles_in_the_second_frame_of(times: FrameTimes) {
+            let (mut sim, mut objects) = (animated_player(), placed_object(Cycle::Clamp));
+            let (mut link, _, _) = waiting();
+            let mut auto_anim = AutoAnim::toggling(&[WAITER]);
+            let mut frame = |objects: &mut AnimatedObjects| {
+                advance_animated_objects(
+                    vec![],
+                    &mut sim,
+                    objects,
+                    &mut link,
+                    &mut auto_anim,
+                    true,
+                    times,
+                    tick_by_the_world_step,
+                );
+                objects.is_playing(refr_entity_id(WAITER))
+            };
+
+            assert!(!frame(&mut objects), "1.6 s of the 3 s interval");
+            assert!(frame(&mut objects), "3.2 s of the 3 s interval");
+        }
+
+        #[test]
+        fn the_auto_anim_hook_counts_the_raw_frame_while_the_clips_take_the_capped_step() {
+            assert_the_auto_anim_hook_toggles_in_the_second_frame_of(whole_frame(AUTO_ANIM_FRAME));
+        }
+
+        #[test]
+        fn the_auto_anim_hook_counts_the_world_time_and_not_the_frames_own_time() {
+            assert_the_auto_anim_hook_toggles_in_the_second_frame_of(FrameTimes {
+                world: AUTO_ANIM_FRAME,
+                frame: FRAME_UNDER_THE_CAP,
+            });
+        }
+
+        #[test]
+        fn the_capped_frame_times_cap_the_world_and_keep_the_frames_own_time() {
+            let capped = FrameTimes {
+                world: AUTO_ANIM_FRAME,
+                frame: LONG_FRAME,
+            }
+            .world_capped();
+
+            assert_seconds(capped.world, CAPPED_STEP);
+            assert_seconds(capped.frame, LONG_FRAME);
+        }
+
+        #[test]
+        fn a_long_frame_advances_a_clip_object_and_the_players_animation_by_the_same_capped_step() {
+            let (mut sim, mut objects) = (animated_player(), playing_clip_object());
+
+            let (object, player) = advances_in_a_frame(&mut sim, &mut objects, LONG_FRAME);
+
+            assert_seconds(object, CAPPED_STEP);
+            for advance in player {
+                assert_seconds(advance, CAPPED_STEP);
+            }
+        }
+
+        #[test]
+        fn a_frame_under_the_cap_advances_a_clip_object_and_the_players_animation_by_the_frame() {
+            let (mut sim, mut objects) = (animated_player(), playing_clip_object());
+
+            let (object, player) = advances_in_a_frame(&mut sim, &mut objects, FRAME_UNDER_THE_CAP);
+
+            assert_seconds(object, FRAME_UNDER_THE_CAP);
+            for advance in player {
+                assert_seconds(advance, FRAME_UNDER_THE_CAP);
+            }
+        }
+
+        #[test]
+        fn a_clip_object_stands_still_while_the_pipboy_pauses_the_world() {
+            let (mut sim, mut objects) = (animated_player(), playing_clip_object());
+            sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+            assert!(sim.paused_by_menu(), "the Pip-Boy did not pause the world");
+            let before = clip_seconds_played(&objects);
+
+            game_frame(&mut sim, &mut objects, LONG_FRAME);
+
+            assert_seconds(clip_seconds_played(&objects) - before, 0.0);
+        }
+
+        #[test]
+        fn a_clip_object_advances_by_the_capped_step_while_a_load_holds_the_simulation() {
+            let (mut sim, mut objects) = (animated_player(), playing_clip_object());
+            sim.set_fold_hold(true);
+            let before = clip_seconds_played(&objects);
+
+            game_frame(&mut sim, &mut objects, LONG_FRAME);
+
+            assert_seconds(clip_seconds_played(&objects) - before, CAPPED_STEP);
+        }
+
+        /// The frames of `LONG_FRAME` that bring the capped steps just short of, and just past,
+        /// the two seconds of the pod's opening clip.
+        const FRAMES_SHORT_OF_THE_OPENING: usize = 29;
+        const FRAMES_PAST_THE_OPENING: usize = 31;
+
+        fn pod_after_long_frames(frames: usize) -> Option<String> {
+            let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+            let mut sim = sim_sending(WAITER, "Stage2");
+            for _ in 0..frames {
+                frame(vec![], &mut sim, &mut objects, LONG_FRAME);
+            }
+            objects.graph_state_path(refr_entity_id(WAITER))
+        }
+
+        #[test]
+        fn a_graph_object_is_still_opening_after_long_frames_whose_capped_steps_fall_short_of_the_clip()
+         {
+            assert_eq!(
+                pod_after_long_frames(FRAMES_SHORT_OF_THE_OPENING).as_deref(),
+                Some("stage2Transition")
+            );
+        }
+
+        #[test]
+        fn a_graph_object_has_opened_after_long_frames_whose_capped_steps_pass_the_clip() {
+            assert_eq!(
+                pod_after_long_frames(FRAMES_PAST_THE_OPENING).as_deref(),
+                Some("stage2State")
+            );
+        }
     }
 
     /// What the frame does for the wait requests among `actions`, in order.
@@ -7679,11 +10494,11 @@ mod animation_wait {
         );
     }
 
-    /// `Stage2` raises `SoundPlay.Open` as the graph takes it; `TransitionComplete` then moves on
+    /// `Stage2` raises `SoundPlay.FixtureOpen` as the graph takes it; `TransitionComplete` then moves on
     /// at once and raises `Entered`. The earlier request's event is not the waiting one's.
     #[test]
     fn an_event_an_earlier_request_of_the_frame_raised_does_not_end_a_later_wait() {
-        let (mut link, _, token) = waiting_for("TransitionComplete", "SoundPlay.Open");
+        let (mut link, _, token) = waiting_for("TransitionComplete", "SoundPlay.FixtureOpen");
         let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
 
         play_for_script(&mut objects, &mut link, WAITER, "Stage2", None);
@@ -7694,7 +10509,7 @@ mod animation_wait {
             "TransitionComplete",
             Some(AwaitedEvent {
                 token,
-                event: "SoundPlay.Open",
+                event: "SoundPlay.FixtureOpen",
             }),
         );
 
@@ -7750,7 +10565,7 @@ mod animation_wait {
 
     #[test]
     fn a_request_that_fails_ends_an_earlier_wait_for_an_event_it_raised_with_false() {
-        let (mut link, _, token) = waiting_for("Stage2", "SoundPlay.Open");
+        let (mut link, _, token) = waiting_for("Stage2", "SoundPlay.FixtureOpen");
         let (_root, mut objects) = objects_with_a_failing_graph(WAITER);
         link.animation_wait_started(token, WaitStart::Playing { clip_length: None });
 
@@ -7760,7 +10575,7 @@ mod animation_wait {
         assert_eq!(run(&mut link), [message("False")], "the graph raised it");
         assert!(
             errors.iter().any(|line| line.starts_with(&format!(
-                "PlayAnimationAndWait(\"Stage2\", \"SoundPlay.Open\") by Waiter.OnActivate on W ends without the event: its behavior graph {POD_PROJECT} could not take the event 'Stage2': "
+                "PlayAnimationAndWait(\"Stage2\", \"SoundPlay.FixtureOpen\") by Waiter.OnActivate on W ends without the event: its behavior graph {POD_PROJECT} could not take the event 'Stage2': "
             ))),
             "{errors:?}"
         );

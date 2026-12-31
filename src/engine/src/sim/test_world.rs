@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec2, Vec3};
 
+use super::bake::BakedCellColliders;
 use super::collision::{CellColliderBatch, ColShape, ObjectColliderGroup, PartShape};
 use super::commands::{PlayerInput, SimCommand};
 use super::physics::test_support::{bake, box_shape, ground_batch, object_group, placement};
@@ -76,7 +77,8 @@ pub fn prop_entity(index: usize) -> super::EntityId {
     super::refr_entity_id(&prop_ref_key(index))
 }
 
-fn prop_ref_key(index: usize) -> String {
+/// The form key of the `index`-th prop handed to [`world_with`] or [`world_in`].
+pub fn prop_ref_key(index: usize) -> String {
     format!("{:06X}:Fallout4.esm", 0x0A_0000 + index)
 }
 
@@ -94,17 +96,19 @@ pub fn flat_world_with_eye_heights(eye_heights: EyeHeights) -> SimWorld {
     world_in_with_eye_heights(ground_batch(), &[], eye_heights)
 }
 
-fn world_in_with_eye_heights(
+/// `batch` with `props` added as the objects `first_index`, `first_index + 1`, ... and the batch
+/// baked.
+pub fn cell_with_props(
     mut batch: CellColliderBatch,
     props: &[Prop],
-    eye_heights: EyeHeights,
-) -> SimWorld {
-    for (index, prop) in props.iter().enumerate() {
+    first_index: usize,
+) -> (CellColliderBatch, BakedCellColliders) {
+    for (offset, prop) in props.iter().enumerate() {
         batch.objects.push(ObjectColliderGroup {
             pinned: prop.pinned,
             ..object_group(
                 prop.path,
-                vec![placement(&prop_ref_key(index), prop.at)],
+                vec![placement(&prop_ref_key(first_index + offset), prop.at)],
                 prop.dynamic,
                 prop.mass,
             )
@@ -115,6 +119,37 @@ fn world_in_with_eye_heights(
         .map(|prop| (prop.path, vec![prop.shape.clone()]))
         .collect();
     let baked = bake(&batch, &shapes);
+    (batch, baked)
+}
+
+/// Adds flat ground at `grid` and `props` (numbered from `first_index`) to a running world, as a
+/// cell that streams in after the player was placed.
+pub fn add_cell_later(sim: &mut SimWorld, grid: (i32, i32), props: &[Prop], first_index: usize) {
+    let (batch, baked) = cell_with_props(ground_batch(), props, first_index);
+    sim.apply(SimCommand::AddCellColliders {
+        grid,
+        batch: Arc::new(batch),
+        baked: Some(baked),
+    });
+}
+
+/// Adds `props` (numbered from `first_index`) to cell (0, 0) of a running world without ground, as
+/// objects that enter the world after the player was placed.
+pub fn add_props_later(sim: &mut SimWorld, props: &[Prop], first_index: usize) {
+    let (batch, baked) = cell_with_props(CellColliderBatch::default(), props, first_index);
+    sim.apply(SimCommand::AddWorldObjects {
+        grid: (0, 0),
+        batch: Arc::new(batch),
+        baked: Some(baked),
+    });
+}
+
+fn world_in_with_eye_heights(
+    batch: CellColliderBatch,
+    props: &[Prop],
+    eye_heights: EyeHeights,
+) -> SimWorld {
+    let (batch, baked) = cell_with_props(batch, props, 0);
     let mut sim = SimWorld::new(
         PlayerMovement::default(),
         eye_heights,

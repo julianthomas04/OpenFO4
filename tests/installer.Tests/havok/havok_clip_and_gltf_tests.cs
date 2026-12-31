@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text.Json.Nodes;
 using AssetConverter.Havok;
 using InstallerTests.Archives;
 using SharpGLTF.Schema2;
@@ -34,6 +35,17 @@ namespace InstallerTests.Havok
             Tracks = tracks,
             Annotations = [],
         };
+
+        /// <summary>The written <c>reference_frame</c> key of the model's only animation; fails with an assertion when the key is missing.</summary>
+        public static JsonNode ReferenceFrameKey(ModelRoot model)
+        {
+            string extras = model.LogicalAnimations.Single().Extras.ToJsonString();
+            Assert.Contains("\"reference_frame\"", extras, StringComparison.Ordinal);
+            return JsonNode.Parse(extras)!["reference_frame"]!;
+        }
+
+        public static float[] ReferenceFrameSamples(JsonNode referenceFrameKey) =>
+            referenceFrameKey["samples"]!.AsArray().Select(sample => sample!.GetValue<float>()).ToArray();
     }
 
     public class HavokClipBuilderTests
@@ -129,8 +141,48 @@ namespace InstallerTests.Havok
             Assert.Equal(0, dropped);
         }
 
+        [Fact]
+        public void Build_AnimationWithAReferenceFrame_CarriesItOnTheClip()
+        {
+            var referenceFrame = new HavokReferenceFrame(1f, [Vector4.Zero, new Vector4(1, 2, 3, 0)]);
+            var binding = Binding([0], 1, 2, referenceFrame: referenceFrame);
+
+            var clip = HavokClipBuilder.Build("door", binding);
+
+            Assert.Same(referenceFrame, clip.ReferenceFrame);
+        }
+
+        [Fact]
+        public void Build_AnimationWithoutAReferenceFrame_HasNone()
+        {
+            var clip = HavokClipBuilder.Build("door", Binding([0], 1, 2));
+
+            Assert.Null(clip.ReferenceFrame);
+        }
+
+        [Fact]
+        public void Build_ReferenceFrameThatNeverMoves_IsKeptWithAllItsRows()
+        {
+            var binding = Binding([0], 1, 3, referenceFrame: new HavokReferenceFrame(2f, [Vector4.Zero, Vector4.Zero, Vector4.Zero]));
+
+            var clip = HavokClipBuilder.Build("idle", binding);
+
+            Assert.Equal(3, clip.ReferenceFrame?.Rows.Count);
+        }
+
+        [Fact]
+        public void Build_AnimationWithARejectedReferenceFrame_CarriesTheProblemAndNoFrame()
+        {
+            var binding = Binding([0], 1, 2, referenceFrameProblem: "bad rows");
+
+            var clip = HavokClipBuilder.Build("door", binding);
+
+            Assert.Equal<(string?, HavokReferenceFrame?)>(("bad rows", null), (clip.ReferenceFrameProblem, clip.ReferenceFrame));
+        }
+
         private static HavokAnimationBinding Binding(short[] trackToBone, int tracks, int frames, Func<int, Quaternion>? rotation = null,
-            HavokBlendHint blendHint = HavokBlendHint.Normal, IReadOnlyList<HavokAnnotationTrack>? annotations = null)
+            HavokBlendHint blendHint = HavokBlendHint.Normal, IReadOnlyList<HavokAnnotationTrack>? annotations = null,
+            HavokReferenceFrame? referenceFrame = null, string? referenceFrameProblem = null)
         {
             var transforms = new List<HavokTransform>();
             for (int f = 0; f < frames; f++)
@@ -150,6 +202,8 @@ namespace InstallerTests.Havok
                     FrameCount = frames,
                     FrameDuration = 1f,
                     AnnotationTracks = annotations ?? [],
+                    ReferenceFrame = referenceFrame,
+                    ReferenceFrameProblem = referenceFrameProblem,
                     Transforms = transforms,
                 },
             };
@@ -250,6 +304,80 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void WriteClipPackGlb_ReferenceFrame_ConvertsPositionsToGltfSpace()
+        {
+            var clip = ClipWithReferenceFrame(new HavokReferenceFrame(1f, [new Vector4(1, 2, 3, 0), new Vector4(4, 5, 6, 0)]));
+
+            var key = HavokTestData.ReferenceFrameKey(WriteAndLoad(HavokTestData.TwoBoneSkeleton(), clip));
+
+            AssertSamplesClose([0.1f, 0.3f, -0.2f, 0f, 0.4f, 0.6f, -0.5f, 0f], HavokTestData.ReferenceFrameSamples(key));
+        }
+
+        [Fact]
+        public void WriteClipPackGlb_ReferenceFrame_WritesTheStepAsDurationOverIntervals()
+        {
+            var clip = ClipWithReferenceFrame(new HavokReferenceFrame(6f, [Vector4.Zero, Vector4.Zero, Vector4.Zero, Vector4.Zero]));
+
+            var key = HavokTestData.ReferenceFrameKey(WriteAndLoad(HavokTestData.TwoBoneSkeleton(), clip));
+
+            Assert.Equal(2f, key["step"]!.GetValue<float>());
+        }
+
+        [Fact]
+        public void WriteClipPackGlb_ReferenceFrame_WritesYawUnchanged()
+        {
+            const float tiny = 1e-6f;
+            float oneStepAboveOne = MathF.BitIncrement(1f);
+            var clip = ClipWithReferenceFrame(new HavokReferenceFrame(2f,
+                [new Vector4(0, 0, 0, -0f), new Vector4(0, 0, 0, tiny), new Vector4(0, 0, 0, oneStepAboveOne)]));
+
+            var key = HavokTestData.ReferenceFrameKey(WriteAndLoad(HavokTestData.TwoBoneSkeleton(), clip));
+
+            float[] writtenYaw = HavokTestData.ReferenceFrameSamples(key).Where((_, index) => index % 4 == 3).ToArray();
+            Assert.Equal(new[] { -0f, tiny, oneStepAboveOne }, writtenYaw);
+        }
+
+        [Fact]
+        public void WriteClipPackGlb_ReferenceFrameOfOneRow_WritesStepZero()
+        {
+            var clip = ClipWithReferenceFrame(new HavokReferenceFrame(0f, [Vector4.Zero]));
+
+            var key = HavokTestData.ReferenceFrameKey(WriteAndLoad(HavokTestData.TwoBoneSkeleton(), clip));
+
+            Assert.Equal(0f, key["step"]!.GetValue<float>());
+        }
+
+        [Fact]
+        public void WriteClipPackGlb_ClipWithoutAReferenceFrame_WritesStateNone()
+        {
+            var clip = ClipWithReferenceFrame(null);
+
+            string extras = WriteAndLoad(HavokTestData.TwoBoneSkeleton(), clip).LogicalAnimations.Single().Extras.ToJsonString();
+
+            Assert.Contains("\"state\":\"none\"", extras, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void WriteClipPackGlb_ClipWithARejectedReferenceFrame_WritesStateRejected()
+        {
+            var clip = ClipWithReferenceFrame(null) with { ReferenceFrameProblem = "bad rows" };
+
+            string extras = WriteAndLoad(HavokTestData.TwoBoneSkeleton(), clip).LogicalAnimations.Single().Extras.ToJsonString();
+
+            Assert.Contains("\"state\":\"rejected\"", extras, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void WriteClipPackGlb_ClipWithAReferenceFrame_WritesStateExported()
+        {
+            var clip = ClipWithReferenceFrame(new HavokReferenceFrame(1f, [Vector4.Zero, Vector4.Zero]));
+
+            string extras = WriteAndLoad(HavokTestData.TwoBoneSkeleton(), clip).LogicalAnimations.Single().Extras.ToJsonString();
+
+            Assert.Contains("\"state\":\"exported\"", extras, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void WriteClipPackGlb_SeveralClips_BecomeNamedAnimationsInOrder()
         {
             var skeleton = HavokTestData.TwoBoneSkeleton();
@@ -320,6 +448,41 @@ namespace InstallerTests.Havok
 
             HavokGltfWriter.RequireWritable(HavokTestData.TwoBoneSkeleton(), clip);
         }
+
+        [Fact]
+        public void RequireWritable_ReferenceFrameWithANonFiniteValue_Throws()
+        {
+            var clip = ClipWithReferenceFrame(new HavokReferenceFrame(1f, [Vector4.Zero, new Vector4(float.NaN, 0, 0, 0)]));
+
+            Assert.Throws<HavokFormatException>(() => HavokGltfWriter.RequireWritable(HavokTestData.TwoBoneSkeleton(), clip));
+        }
+
+        [Fact]
+        public void RequireWritable_ReferenceFrameWithANegativeDuration_Throws()
+        {
+            var clip = ClipWithReferenceFrame(new HavokReferenceFrame(-1f, [Vector4.Zero, Vector4.Zero]));
+
+            Assert.Throws<HavokFormatException>(() => HavokGltfWriter.RequireWritable(HavokTestData.TwoBoneSkeleton(), clip));
+        }
+
+        [Fact]
+        public void RequireWritable_ReferenceFrameAndAProblemTogether_Throws()
+        {
+            var clip = ClipWithReferenceFrame(new HavokReferenceFrame(1f, [Vector4.Zero, Vector4.Zero])) with { ReferenceFrameProblem = "bad rows" };
+
+            Assert.Throws<HavokFormatException>(() => HavokGltfWriter.RequireWritable(HavokTestData.TwoBoneSkeleton(), clip));
+        }
+
+        private static HavokClip ClipWithReferenceFrame(HavokReferenceFrame? referenceFrame)
+        {
+            var clip = HavokTestData.Clip("Door", 1f, new HavokClipTrack(0, [HavokTestData.At(Vector3.Zero), HavokTestData.At(Vector3.One)]));
+            return clip with { ReferenceFrame = referenceFrame };
+        }
+
+        private static void AssertSamplesClose(float[] expected, float[] actual) =>
+            Assert.True(
+                expected.Length == actual.Length && expected.Zip(actual, (e, a) => MathF.Abs(e - a) <= Tolerance).All(close => close),
+                $"expected [{string.Join(", ", expected)}] but was [{string.Join(", ", actual)}]");
 
         private static ModelRoot WriteAndLoad(HavokSkeleton skeleton, params HavokClip[] clips)
         {

@@ -8,10 +8,10 @@ use super::query::{is_cyclic, output_additive_mode, output_is_additive};
 use super::{Ctx, NodeData, PoseBuf, generate, handle_event, reset_subtree, visit};
 use crate::anim::behavior::format::EffectSelfTransitionMode;
 use crate::anim::behavior::graph::{
-    CompiledBehavior, NodeId, NodeKind, SelectorNode, StartPolicy, StateMachineNode, StateNode,
-    Transition, effect_params, selector_params, state_machine_params,
+    CompiledBehavior, MachineStart, NodeId, NodeKind, SelectorNode, StartPolicy, StateMachineNode,
+    StateNode, Transition, effect_params, selector_params, state_machine_params,
 };
-use crate::anim::behavior::names::EventId;
+use crate::anim::behavior::names::{EventId, VariableStore};
 
 /// A selector cross-fades from the previous child to the newly selected one.
 const SELECTOR_MAX_FADES: usize = 2;
@@ -122,20 +122,72 @@ fn index_of_state(
 }
 
 /// The state named by `start_id`, or the first state when the machine has no such state.
+fn start_state_index(
+    behavior: &CompiledBehavior,
+    machine: &StateMachineNode,
+    start_id: i32,
+) -> Option<usize> {
+    index_of_state(behavior, machine, start_id)
+        .or_else(|| (!machine.states.is_empty()).then_some(0))
+}
+
 fn start_by_id(
     ctx: &mut Ctx<'_>,
     id: NodeId,
     machine: &StateMachineNode,
     start_id: i32,
 ) -> Option<usize> {
-    index_of_state(ctx.behavior, machine, start_id).or_else(|| {
+    if index_of_state(ctx.behavior, machine, start_id).is_none() {
         ctx.warn_node(id, "start-state", || {
             format!("start state id {start_id} does not exist; starting with the first state")
         });
-        (!machine.states.is_empty()).then_some(0)
-    })
+    }
+    start_state_index(ctx.behavior, machine, start_id)
 }
 
+/// Where the machine `id` starts before anything has run, from the values the graph starts with:
+/// the configured start state id, as a bound variable overrides it, or the sync variable, resolved
+/// the way [`start_index`] resolves them. A start the interpreter draws or ignores is reported as
+/// such; so is an id that names no state, which the interpreter answers with the first state.
+pub(super) fn static_start(
+    behavior: &CompiledBehavior,
+    id: NodeId,
+    machine: &StateMachineNode,
+) -> MachineStart {
+    if let Some(ignored) = machine.start_ignored {
+        return MachineStart::Ignored(ignored);
+    }
+    if machine.states.is_empty() {
+        return MachineStart::NoStates;
+    }
+    let configured_id = configured_start_id(behavior, id);
+    let Some(start_id) = policy_start_id(machine, configured_id, &behavior.initial_values) else {
+        return MachineStart::Drawn;
+    };
+    index_of_state(behavior, machine, start_id)
+        .map_or(MachineStart::UnknownId(start_id), MachineStart::At)
+}
+
+/// The start state id the machine's policy names, from `configured_id` or from the variable
+/// values in `vars`; `None` for a random start, which is drawn.
+fn policy_start_id(
+    machine: &StateMachineNode,
+    configured_id: i32,
+    vars: &VariableStore,
+) -> Option<i32> {
+    match machine.start {
+        StartPolicy::StateId => Some(configured_id),
+        StartPolicy::Variable(variable) => {
+            Some(vars.variable(variable).as_scalar().unwrap_or(0.0) as i32)
+        }
+        StartPolicy::Random => None,
+    }
+}
+
+/// `startStateId` as the machine starts with it.
+fn configured_start_id(behavior: &CompiledBehavior, id: NodeId) -> i32 {
+    behavior.initial_param(id, state_machine_params::START_STATE_ID) as i32
+}
 /// A start state drawn with each enabled state's probability as its weight, as Havok's random
 /// start state mode picks it; a state with probability 0 is never drawn. `None` when no state
 /// has a positive weight.
@@ -163,20 +215,16 @@ fn draw_weighted_start(ctx: &mut Ctx<'_>, machine: &StateMachineNode) -> Option<
 
 fn start_index(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMachineNode) -> Option<usize> {
     let configured_id = ctx.param(id, state_machine_params::START_STATE_ID) as i32;
-    let start_id = match machine.start {
-        StartPolicy::StateId => configured_id,
-        StartPolicy::Variable(variable) => {
-            ctx.vars.variable(variable).as_scalar().unwrap_or(0.0) as i32
+    let start_id = if let Some(start_id) = policy_start_id(machine, configured_id, ctx.vars) {
+        start_id
+    } else {
+        if let Some(start) = draw_weighted_start(ctx, machine) {
+            return Some(start);
         }
-        StartPolicy::Random => {
-            if let Some(start) = draw_weighted_start(ctx, machine) {
-                return Some(start);
-            }
-            ctx.warn_node(id, "random-start", || {
-                "no enabled state has a positive probability; starting with startStateId".to_owned()
-            });
-            configured_id
-        }
+        ctx.warn_node(id, "random-start", || {
+            "no enabled state has a positive probability; starting with startStateId".to_owned()
+        });
+        configured_id
     };
     start_by_id(ctx, id, machine, start_id)
 }
