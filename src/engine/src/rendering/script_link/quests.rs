@@ -6,10 +6,11 @@ use std::fmt::Display;
 
 use super::identity;
 use crate::papyrus::{
-    HostForm, HostIdentity, PropertyInput, PropertyValue, QuestHost, QuestHostError, QuestResult,
-    ScriptVm, VariableReader,
+    HostForm, HostIdentity, HostInventoryError, InventoryHost, InventoryResult, PropertyInput,
+    PropertyValue, QuestHost, QuestHostError, QuestResult, ScriptVm, VariableReader,
 };
 use crate::sim::scenes::SceneError;
+use crate::sim::script_inventory::ScriptInventoryError;
 use crate::sim::{
     AliasKey, AliasKind, LocationKey, QuestKey, RefKey, RefScriptType, ResetOutcome, ScriptContext,
     ScriptObject, ScriptRef, ScriptVariables, SimWorld,
@@ -151,6 +152,60 @@ impl<'a> QuestSeam<'a> {
     }
 }
 
+/// The host's refusal of the same cause as the sim's. A count of no units is the only way
+/// `InvalidCount` reaches the seam, as the natives refuse a count below one themselves.
+fn inventory_error(error: ScriptInventoryError) -> HostInventoryError {
+    match error {
+        ScriptInventoryError::UnknownItem { form } => HostInventoryError::UnknownItem { form },
+        ScriptInventoryError::NotHeld { form } => HostInventoryError::NotHeld { form },
+        ScriptInventoryError::InsufficientUnits {
+            form,
+            requested,
+            held,
+        } => HostInventoryError::InsufficientUnits {
+            form,
+            requested,
+            held,
+        },
+        ScriptInventoryError::NotEquippable { form } => HostInventoryError::NotEquippable { form },
+        ScriptInventoryError::NotEquipped { form } => HostInventoryError::NotEquipped { form },
+        ScriptInventoryError::InvalidCount => HostInventoryError::InvalidCount { count: 0 },
+        ScriptInventoryError::CountOverflow { form } => HostInventoryError::CountOverflow { form },
+        ScriptInventoryError::CapsUnsupported => HostInventoryError::CapsUnsupported,
+        ScriptInventoryError::EquipNotHeldPendingSource { form } => {
+            HostInventoryError::EquipNotHeldPendingSource { form }
+        }
+        ScriptInventoryError::Pipboy(error) => HostInventoryError::Refused {
+            reason: error.to_string(),
+        },
+    }
+}
+
+impl InventoryHost for QuestSeam<'_> {
+    fn add_player_item(&mut self, item: &HostIdentity, count: u32) -> InventoryResult<()> {
+        self.sim
+            .script_add_item(&item.key, count)
+            .map_err(inventory_error)
+    }
+
+    fn remove_player_item(&mut self, item: &HostIdentity, count: u32) -> InventoryResult<()> {
+        self.sim
+            .script_remove_item(&item.key, count)
+            .map_err(inventory_error)
+    }
+
+    fn equip_player_item(&mut self, item: &HostIdentity) -> InventoryResult<()> {
+        self.sim
+            .script_equip_item(&item.key)
+            .map_err(inventory_error)
+    }
+
+    fn unequip_player_item(&mut self, item: &HostIdentity) -> InventoryResult<()> {
+        self.sim
+            .script_unequip_item(&item.key)
+            .map_err(inventory_error)
+    }
+}
 impl QuestHost for QuestSeam<'_> {
     fn quest_start(
         &mut self,
@@ -605,5 +660,185 @@ mod tests {
             !player_sees(&mut hidden, PLAYER_REF, TARGET),
             "behind a wall"
         );
+    }
+
+    fn definition(form_key: &str, wearable: bool) -> crate::sim::inventory::ItemDefinition {
+        use crate::sim::inventory::{
+            ApparelStats, InventoryCategory, ItemDefinition, ItemDetails, ItemKind,
+        };
+
+        let (kind, category, details) = if wearable {
+            (
+                ItemKind::Armor,
+                InventoryCategory::Apparel,
+                ItemDetails::Apparel(ApparelStats {
+                    resistances: Vec::new(),
+                    covers: Vec::new(),
+                    slot_mask: 8,
+                }),
+            )
+        } else {
+            (ItemKind::Misc, InventoryCategory::Misc, ItemDetails::Misc)
+        };
+        ItemDefinition {
+            form_key: form_key.to_owned(),
+            kind,
+            editor_id: None,
+            name: form_key.to_owned(),
+            category,
+            weight: 1.0,
+            value: 1,
+            details,
+        }
+    }
+
+    fn catalog_world(items: Vec<crate::sim::inventory::ItemDefinition>) -> SimWorld {
+        use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyCatalog};
+
+        let mut sim = flat_world();
+        sim.set_pipboy_catalog(
+            std::sync::Arc::new(PipBoyCatalog {
+                items,
+                ..PipBoyCatalog::default()
+            }),
+            MarkerDiscoveryStart::All,
+        );
+        sim
+    }
+
+    fn held_error(form: &str, requested: u32, held: u32) -> Result<(), HostInventoryError> {
+        Err(HostInventoryError::InsufficientUnits {
+            form: form.to_owned(),
+            requested,
+            held,
+        })
+    }
+
+    #[test]
+    fn the_seam_adds_and_removes_on_the_players_inventory_by_the_items_key() {
+        const KEY: &str = "0A0001:Test.esm";
+        let mut sim = catalog_world(vec![definition(KEY, false)]);
+        let item = identity(KEY);
+        let mut seam = QuestSeam::new(&mut sim);
+
+        assert_eq!(seam.add_player_item(&item, 3), Ok(()));
+        assert_eq!(seam.remove_player_item(&item, 4), held_error(KEY, 4, 3));
+        assert_eq!(seam.remove_player_item(&item, 2), Ok(()));
+        assert_eq!(seam.remove_player_item(&item, 2), held_error(KEY, 2, 1));
+        assert_eq!(seam.remove_player_item(&item, 1), Ok(()));
+        assert_eq!(
+            seam.remove_player_item(&item, 1),
+            Err(HostInventoryError::NotHeld {
+                form: KEY.to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn the_seam_answers_a_refusal_with_the_cause_and_adds_nothing() {
+        const KEY: &str = "0A0001:Test.esm";
+        let mut sim = catalog_world(vec![definition(KEY, true)]);
+        let item = identity(KEY);
+        let mut seam = QuestSeam::new(&mut sim);
+
+        assert_eq!(
+            seam.add_player_item(&identity("0A00FF:Test.esm"), 1),
+            Err(HostInventoryError::UnknownItem {
+                form: "0A00FF:Test.esm".to_owned()
+            })
+        );
+        assert_eq!(
+            seam.equip_player_item(&item),
+            Err(HostInventoryError::EquipNotHeldPendingSource {
+                form: KEY.to_owned()
+            })
+        );
+        assert_eq!(
+            seam.remove_player_item(&item, 1),
+            Err(HostInventoryError::NotHeld {
+                form: KEY.to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn the_seam_equips_and_unequips_a_held_item() {
+        const KEY: &str = "0A0001:Test.esm";
+        let mut sim = catalog_world(vec![definition(KEY, true)]);
+        let item = identity(KEY);
+        let mut seam = QuestSeam::new(&mut sim);
+        let not_worn = || {
+            Err(HostInventoryError::NotEquipped {
+                form: KEY.to_owned(),
+            })
+        };
+
+        assert_eq!(seam.add_player_item(&item, 1), Ok(()));
+        assert_eq!(seam.unequip_player_item(&item), not_worn());
+        assert_eq!(seam.equip_player_item(&item), Ok(()));
+        assert_eq!(seam.unequip_player_item(&item), Ok(()));
+        assert_eq!(seam.unequip_player_item(&item), not_worn());
+    }
+    #[test]
+    fn every_script_inventory_error_becomes_the_host_error_of_the_same_cause() {
+        use crate::sim::pipboy::PipBoyActionError;
+
+        let form = || "F".to_owned();
+        let cases = [
+            (
+                ScriptInventoryError::UnknownItem { form: form() },
+                HostInventoryError::UnknownItem { form: form() },
+            ),
+            (
+                ScriptInventoryError::NotHeld { form: form() },
+                HostInventoryError::NotHeld { form: form() },
+            ),
+            (
+                ScriptInventoryError::InsufficientUnits {
+                    form: form(),
+                    requested: 3,
+                    held: 2,
+                },
+                HostInventoryError::InsufficientUnits {
+                    form: form(),
+                    requested: 3,
+                    held: 2,
+                },
+            ),
+            (
+                ScriptInventoryError::NotEquippable { form: form() },
+                HostInventoryError::NotEquippable { form: form() },
+            ),
+            (
+                ScriptInventoryError::NotEquipped { form: form() },
+                HostInventoryError::NotEquipped { form: form() },
+            ),
+            (
+                ScriptInventoryError::InvalidCount,
+                HostInventoryError::InvalidCount { count: 0 },
+            ),
+            (
+                ScriptInventoryError::CountOverflow { form: form() },
+                HostInventoryError::CountOverflow { form: form() },
+            ),
+            (
+                ScriptInventoryError::CapsUnsupported,
+                HostInventoryError::CapsUnsupported,
+            ),
+            (
+                ScriptInventoryError::EquipNotHeldPendingSource { form: form() },
+                HostInventoryError::EquipNotHeldPendingSource { form: form() },
+            ),
+            (
+                ScriptInventoryError::Pipboy(PipBoyActionError::ZeroQuantity),
+                HostInventoryError::Refused {
+                    reason: PipBoyActionError::ZeroQuantity.to_string(),
+                },
+            ),
+        ];
+
+        for (error, expected) in cases {
+            assert_eq!(inventory_error(error), expected);
+        }
     }
 }

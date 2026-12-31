@@ -965,7 +965,7 @@ fn print_run(report: &RunReport) {
         .print("stacks ended by an error, by reason", TOP);
     report
         .errors
-        .print("logged script errors (stack continued)", 90);
+        .print("logged script errors (stack continued)", usize::MAX);
     report.warnings.print("warnings", TOP);
     report.unbound.print("unbound natives called (calls)", 40);
     report

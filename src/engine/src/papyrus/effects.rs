@@ -221,13 +221,63 @@ pub trait VariableReader {
     ) -> Option<f32>;
 }
 
+/// Why the player's inventory refused a call. Each variant is its own cause; the machine logs the
+/// text once with the native's name in front.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HostInventoryError {
+    #[error("no inventory is connected")]
+    NoInventory,
+    #[error("{form} has no catalog entry")]
+    UnknownItem { form: String },
+    #[error("the player holds no {form}")]
+    NotHeld { form: String },
+    #[error("the player holds {held} of {form}, {requested} were asked")]
+    InsufficientUnits {
+        form: String,
+        requested: u32,
+        held: u32,
+    },
+    #[error("{form} cannot be equipped")]
+    NotEquippable { form: String },
+    #[error("{form} is not equipped")]
+    NotEquipped { form: String },
+    #[error("{count} is not a count of units")]
+    InvalidCount { count: i32 },
+    #[error("{form} would exceed the largest stack")]
+    CountOverflow { form: String },
+    #[error("caps cannot be removed by a script yet")]
+    CapsUnsupported,
+    #[error("{form} is not held, and equipping an item that is not held is pending a source")]
+    EquipNotHeldPendingSource { form: String },
+    #[error("{reason}")]
+    Refused { reason: String },
+}
+
+pub type InventoryResult<T> = Result<T, HostInventoryError>;
+
+/// The player's inventory as the natives change it, by the item's identity. The natives have
+/// checked that the call is the player's; a host without an inventory refuses every call.
+pub trait InventoryHost {
+    fn add_player_item(&mut self, _item: &HostIdentity, _count: u32) -> InventoryResult<()> {
+        Err(HostInventoryError::NoInventory)
+    }
+    fn remove_player_item(&mut self, _item: &HostIdentity, _count: u32) -> InventoryResult<()> {
+        Err(HostInventoryError::NoInventory)
+    }
+    fn equip_player_item(&mut self, _item: &HostIdentity) -> InventoryResult<()> {
+        Err(HostInventoryError::NoInventory)
+    }
+    fn unequip_player_item(&mut self, _item: &HostIdentity) -> InventoryResult<()> {
+        Err(HostInventoryError::NoInventory)
+    }
+}
 /// The quest, alias and global variable operations the natives call. Every method works at once
 /// and answers at once, so a read after a write in the same function sees the write. Aliases are
 /// named by their own key, a reference or location by its identity; a reference handed in carries
 /// its native type, and one handed out does too, so a cast to `Actor` works on it.
 ///
 /// A write that evaluates conditions gets a [`VariableReader`] over the machine's scripts.
-pub trait QuestHost {
+pub trait QuestHost: InventoryHost {
     // Quest run state
     fn quest_start(
         &mut self,
@@ -388,6 +438,8 @@ pub struct NoQuests;
 fn unknown<T>(form: &HostIdentity) -> QuestResult<T> {
     Err(QuestHostError::UnknownForm(form.key.clone()))
 }
+
+impl InventoryHost for NoQuests {}
 
 impl QuestHost for NoQuests {
     fn quest_start(&mut self, quest: &HostIdentity, _: &dyn VariableReader) -> QuestResult<()> {

@@ -18,6 +18,7 @@ mod debug;
 mod game;
 mod global_variable;
 mod input_enable_layer;
+mod inventory;
 mod math;
 mod object_reference;
 mod quest;
@@ -40,8 +41,8 @@ use crate::random::RandomSource;
 
 use super::class::FunctionDef;
 use super::effects::{
-    HostForm, HostIdentity, HostView, QuestHost, QuestHostError, QuestResult, ScriptEffect,
-    SoundHost, VariableReader,
+    HostForm, HostIdentity, HostInventoryError, HostView, QuestHost, QuestHostError, QuestResult,
+    ScriptEffect, SoundHost, VariableReader,
 };
 use super::events::Delivery;
 use super::name::Name;
@@ -102,6 +103,14 @@ pub(crate) enum NativeError {
     NotATime { name: &'static str, value: f32 },
     #[error(transparent)]
     Quests(#[from] QuestHostError),
+    #[error(transparent)]
+    Inventory(#[from] HostInventoryError),
+    #[error("only the player's inventory can be changed by a script yet")]
+    NotThePlayer,
+    #[error("moving items to another container is not supported yet")]
+    TransferUnsupported,
+    #[error("removing all items is pending a source for what it does with worn items and caps")]
+    RemoveAllItemsPendingSource,
 }
 
 /// Everything a native sees: its self object, its arguments, the world, the host and the sinks.
@@ -139,6 +148,7 @@ const STANDARD: &[&[NativeEntry]] = &[
     game::NATIVES,
     global_variable::NATIVES,
     input_enable_layer::NATIVES,
+    inventory::NATIVES,
     math::NATIVES,
     object_reference::NATIVES,
     quest::NATIVES,
@@ -315,6 +325,8 @@ fn acknowledge(result: QuestResult<()>) -> Result<NativeOutcome, NativeError> {
 mod fade_weather_tests;
 #[cfg(test)]
 mod furniture_tests;
+#[cfg(test)]
+mod inventory_tests;
 #[cfg(test)]
 mod quest_tests;
 #[cfg(test)]
