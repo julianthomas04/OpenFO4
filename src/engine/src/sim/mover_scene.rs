@@ -14,6 +14,7 @@
 
 use rapier3d::prelude::*;
 
+use super::collider_user_data::REF_BITS;
 use super::mirror::static_scene_query_filter;
 use super::physics::PhysicsContext;
 
@@ -38,6 +39,9 @@ pub(super) struct MoverScene<'a> {
     friction: Friction<'a>,
     support: Option<RigidBodyHandle>,
     hidden: Option<RigidBodyHandle>,
+    /// The reference bits of the furniture the character occupies: none of its colliders, static
+    /// or on a body, is part of the scene.
+    exempt: Option<u128>,
 }
 
 impl<'a> MoverScene<'a> {
@@ -50,6 +54,7 @@ impl<'a> MoverScene<'a> {
             friction: Friction::Library,
             support: None,
             hidden: None,
+            exempt: None,
         }
     }
 
@@ -77,6 +82,15 @@ impl<'a> MoverScene<'a> {
         }
     }
 
+    /// This scene without any collider of the reference whose packed bits are `reference`, while
+    /// the character occupies it as furniture; `None` exempts nothing.
+    pub(super) fn exempting(self, reference: Option<u128>) -> Self {
+        Self {
+            exempt: reference,
+            ..self
+        }
+    }
+
     pub(super) fn physics(&self) -> &'a PhysicsContext {
         self.physics
     }
@@ -84,20 +98,27 @@ impl<'a> MoverScene<'a> {
     /// Runs `run` over the queries of the scene.
     pub(super) fn queries<R>(&self, run: impl FnOnce(&QueryPipeline<'_>) -> R) -> R {
         let world = &self.physics.world;
+        let bodies = &world.bodies;
+        let exempt = self.exempt;
+        let friction_off = matches!(self.friction, Friction::Off(_));
+        let keeps = |_: ColliderHandle, collider: &Collider| {
+            let exempted = exempt.is_some_and(|bits| collider.user_data & REF_BITS == bits);
+            let dynamic = friction_off
+                && collider
+                    .parent()
+                    .and_then(|body| bodies.get(body))
+                    .is_some_and(RigidBody::is_dynamic);
+            !exempted && !dynamic
+        };
         let mut filter = static_scene_query_filter(self.sees_npc_bodies);
         filter.exclude_rigid_body = self.hidden;
+        if exempt.is_some() || friction_off {
+            filter.predicate = Some(&keeps);
+        }
         match self.friction {
             Friction::Library => run(&world.query_pipeline_with_filter(filter)),
             Friction::Off(no_bodies) => {
-                let bodies = &world.bodies;
-                let is_not_dynamic = |_: ColliderHandle, collider: &Collider| {
-                    !collider
-                        .parent()
-                        .and_then(|body| bodies.get(body))
-                        .is_some_and(RigidBody::is_dynamic)
-                };
                 filter.flags.remove(QueryFilterFlags::EXCLUDE_DYNAMIC);
-                filter.predicate = Some(&is_not_dynamic);
                 let mut queries = world.query_pipeline_with_filter(filter);
                 queries.bodies = no_bodies;
                 run(&queries)
@@ -112,6 +133,7 @@ mod tests {
 
     use super::*;
     use crate::sim::FIXED_DT;
+    use crate::sim::collider_user_data::pack_ref;
     use crate::sim::mirror::{KinematicMirror, NPC_BODY_GROUP};
 
     const DECK_HALF: Vec3 = Vec3::new(20.0, 0.5, 20.0);
@@ -385,6 +407,51 @@ mod tests {
 
         let bodiless = MoverScene::carried(&physics, false, &empty, RigidBodyHandle::invalid());
         assert_eq!(hits(&bodiless, Vec3::ZERO), 0, "the predicate keeps it out");
+    }
+
+    /// A static collider and a kinematic body's collider of one reference, at x 0 and 3, and a
+    /// static collider of another at x 6, attributed as a cell attributes them.
+    fn two_references() -> (PhysicsContext, u128) {
+        let occupied = pack_ref(0x0A_0001, 1);
+        let other = pack_ref(0x0A_0002, 1);
+        let mut physics = PhysicsContext::new();
+        physics.world.gravity = Vec3::ZERO;
+        physics.world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5).user_data(occupied),
+            None,
+        );
+        let part = physics
+            .world
+            .insert_body(RigidBodyBuilder::kinematic_position_based().translation(Vec3::X * 3.0));
+        physics.world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5).user_data(occupied),
+            Some(part),
+        );
+        physics.world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5)
+                .translation(Vec3::X * 6.0)
+                .user_data(other),
+            None,
+        );
+        physics.world.step();
+        (physics, occupied)
+    }
+
+    #[test]
+    fn a_scene_exempting_a_reference_leaves_out_its_static_and_kinematic_colliders_only() {
+        let (physics, occupied) = two_references();
+        let empty = RigidBodySet::new();
+        let some_body = physics.world.bodies.iter().next().unwrap().0;
+        for scene in [
+            MoverScene::library(&physics, false),
+            MoverScene::carried(&physics, false, &empty, some_body),
+        ] {
+            let hits_along = |scene: &MoverScene| [0.0, 3.0, 6.0].map(|x| hits(scene, Vec3::X * x));
+
+            assert_eq!(hits_along(&scene), [1, 1, 1]);
+            assert_eq!(hits_along(&scene.exempting(Some(occupied))), [0, 0, 1]);
+            assert_eq!(hits_along(&scene.exempting(None)), [1, 1, 1]);
+        }
     }
 
     /// One collider of each kind a scene query meets, at `x` along the line.

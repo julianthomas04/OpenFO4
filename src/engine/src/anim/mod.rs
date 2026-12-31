@@ -38,6 +38,8 @@ pub mod scalar_track;
 pub mod skeleton;
 pub mod subgraphs;
 #[cfg(test)]
+pub(crate) mod test_converted;
+#[cfg(test)]
 pub(crate) mod test_glb;
 
 pub use active_set::ActiveSet;

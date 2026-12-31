@@ -77,7 +77,9 @@ use npc_body::{NpcBodyId, NpcBodyState, NpcOrder, PlayerContact};
 use weather::{WeatherCycle, WeatherStep};
 
 pub use carry::{CarriedInfo, GrabRefusal, ReleaseReason};
-pub use commands::{AddedObjects, KinematicPose, PlayerInput, SimCommand, look_direction};
+pub use commands::{
+    AddedObjects, GraphEvent, KinematicPose, PlayerInput, SimCommand, look_direction,
+};
 pub use furniture_state::{FurniturePhase, PlayerFurniture};
 pub use globals::GlobalStore;
 pub use hud::{
@@ -170,9 +172,34 @@ pub const FIXED_DT: f32 = 1.0 / 60.0;
 /// slows down). Normal frame rates never reach it, so stepping is unchanged.
 const MAX_SUBSTEPS_PER_TICK: u32 = 4;
 
-/// The most time one frame advances the world and the player's animation by: the time of
-/// [`MAX_SUBSTEPS_PER_TICK`] fixed steps. A longer frame slows both down together.
+/// The most time one frame advances the world, the player's animation and the animated objects
+/// by: the time of [`MAX_SUBSTEPS_PER_TICK`] fixed steps. A longer frame slows them down
+/// together.
 const MAX_FRAME_SECONDS: f32 = MAX_SUBSTEPS_PER_TICK as f32 * FIXED_DT;
+
+/// The seconds a frame of `frame_dt` advances the animations that follow the world by.
+pub(crate) fn capped_frame_seconds(frame_dt: f32) -> f32 {
+    frame_dt.min(MAX_FRAME_SECONDS)
+}
+
+/// The two times of one frame: what the world advances by, which a menu pause sets to 0, and the
+/// frame's own time. Both are seconds, so only the field names keep them apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameTimes {
+    pub world: f32,
+    pub frame: f32,
+}
+
+impl FrameTimes {
+    /// The same frame with the world's time capped like the player's animation.
+    #[must_use]
+    pub fn world_capped(self) -> Self {
+        Self {
+            world: capped_frame_seconds(self.world),
+            frame: self.frame,
+        }
+    }
+}
 
 /// World-space size of one exterior cell. The streamer asserts its own
 /// constant equals this one (single contract, two modules).
@@ -304,6 +331,7 @@ pub struct SimWorld {
     pending_colliders: DeferredQueue<CellPayload>,
     footsteps: Vec<FootstepEvent>,
     player_sounds: Vec<String>,
+    graph_events: Vec<GraphEvent>,
     inventory_events: Vec<InventoryEvent>,
     /// Why the latest refused grab was refused, until taken.
     grab_refusal: Option<GrabRefusal>,
@@ -322,6 +350,7 @@ pub struct SimWorld {
     quick_loot: quick_loot::QuickLoot,
     container_menu: Option<container_menu::ContainerMenuSession>,
     container_menu_rules: container_menu::ContainerMenuRules,
+    furniture: furniture_state::FurnitureOccupancy,
 }
 
 impl SimWorld {
@@ -346,6 +375,7 @@ impl SimWorld {
             pending_colliders: DeferredQueue::new(),
             footsteps: Vec::new(),
             player_sounds: Vec::new(),
+            graph_events: Vec::new(),
             inventory_events: Vec::new(),
             grab_refusal: None,
             quests: quests::QuestSystem::default(),
@@ -358,6 +388,7 @@ impl SimWorld {
             quick_loot: quick_loot::QuickLoot::default(),
             container_menu: None,
             container_menu_rules: container_menu::ContainerMenuRules::default(),
+            furniture: furniture_state::FurnitureOccupancy::default(),
         }
     }
 
@@ -370,6 +401,17 @@ impl SimWorld {
     /// sound descriptor, in the order they happened.
     pub fn drain_player_sounds(&mut self) -> Vec<String> {
         std::mem::take(&mut self.player_sounds)
+    }
+
+    /// Sends `event` to the behavior graph of a placed reference. The sim holds no animated
+    /// objects, so the renderer delivers it, at the start of its next object tick.
+    pub fn send_graph_event(&mut self, event: GraphEvent) {
+        self.graph_events.push(event);
+    }
+
+    /// The graph events sent since the last drain, in the order they were sent.
+    pub fn drain_graph_events(&mut self) -> Vec<GraphEvent> {
+        std::mem::take(&mut self.graph_events)
     }
 
     /// Inventory events since the last drain, in the order they happened.
@@ -625,6 +667,13 @@ impl SimWorld {
                     tracing::debug!("sim: throw ignored, nothing is carried");
                 }
             }
+            SimCommand::SitInFurniture { reference } => {
+                if self.furniture.sit(reference) {
+                    self.player.place_pending_spawn_on_its_point();
+                }
+            }
+            SimCommand::BeginFurnitureExit => self.furniture.begin_exit(),
+            SimCommand::LeaveFurniture => self.furniture.leave(),
         }
     }
 
@@ -930,6 +979,12 @@ impl SimWorld {
             }
             {
                 let _span = tracing::trace_span!("sim_player_step").entered();
+                self.player
+                    .occupy_furniture(self.furniture.reference().map(|reference| {
+                        character_motion::OccupiedFurniture {
+                            colliders: self.physics.packed_ref_key(reference),
+                        }
+                    }));
                 player::step_player(&mut self.player, &input, &mut self.physics, FIXED_DT);
             }
             launched |= self.player.launched;
@@ -1067,10 +1122,9 @@ impl SimWorld {
         })
     }
 
-    /// The furniture the player is in. Nothing stores it yet: the furniture interaction does
-    /// (a later package), so it answers `None`.
+    /// The furniture the player is in, as the last `SitInFurniture` or `LeaveFurniture` left it.
     pub fn player_furniture(&self) -> Option<PlayerFurniture> {
-        None
+        self.furniture.current()
     }
 
     /// Spawned onto the ground and not waiting for a teleport's destination collision.
@@ -1478,6 +1532,8 @@ fn trace_dropped_bodies(physics: &physics::PhysicsContext, batch: &collision::Ce
 #[cfg(test)]
 mod carry_tests;
 #[cfg(test)]
+mod furniture_collision_tests;
+#[cfg(test)]
 mod interior_spawn_real_install_tests;
 #[cfg(test)]
 mod npc_solid_tests;
@@ -1554,6 +1610,30 @@ mod tests {
         sim.player.horizontal_vel = Vec2::new(1.5, -2.0);
         sim.player.footing.vertical_vel = 3.0;
         assert_eq!(sim.player_velocity(), Vec3::new(1.5, 3.0, -2.0));
+    }
+
+    #[test]
+    fn graph_events_are_drained_once_in_the_order_they_were_sent() {
+        let mut sim = SimWorld::new(
+            PlayerMovement::default(),
+            EyeHeights::default(),
+            WorldClock::fixture(),
+        );
+        let event = |reference: &str, name: &str| GraphEvent {
+            reference: reference.to_owned(),
+            name: name.to_owned(),
+        };
+        sim.send_graph_event(event("075039:Fallout4.esm", "Off"));
+        sim.send_graph_event(event("04A011:Fallout4.esm", "standStart"));
+
+        assert_eq!(
+            sim.drain_graph_events(),
+            [
+                event("075039:Fallout4.esm", "Off"),
+                event("04A011:Fallout4.esm", "standStart")
+            ]
+        );
+        assert_eq!(sim.drain_graph_events(), []);
     }
 
     #[test]

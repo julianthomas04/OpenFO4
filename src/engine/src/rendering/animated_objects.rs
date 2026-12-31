@@ -92,9 +92,9 @@ pub enum ActivationError {
     #[error("{0}: could not reset the pose before playing: {1}")]
     Pose(String, #[source] TickError),
     #[error(
-        "{0}: its behavior graph owns its animation; neither an activation nor a clip played by name moves it"
+        "{reference}: its behavior graph {graph} owns its animation; neither an activation nor a clip played by name moves it"
     )]
-    OwnedByGraph(String),
+    OwnedByGraph { reference: String, graph: String },
     #[error(
         "{reference}: its behavior graph {graph} is unavailable ({reason}); neither an activation nor a clip played by name moves it"
     )]
@@ -340,7 +340,10 @@ impl AnimatedObjectState {
     fn refuse_unless_clips(&self) -> Result<(), ActivationError> {
         match &self.animator {
             Animator::Clips => Ok(()),
-            Animator::Graph { .. } => Err(ActivationError::OwnedByGraph(self.refr.clone())),
+            Animator::Graph { project, .. } => Err(ActivationError::OwnedByGraph {
+                reference: self.refr.clone(),
+                graph: project.clone(),
+            }),
             Animator::GraphUnavailable { project, reason } => {
                 Err(ActivationError::GraphUnavailable {
                     reference: self.refr.clone(),
@@ -756,6 +759,8 @@ pub struct AnimatedObjects {
     fired: Vec<FiredMarker>,
     /// Entities whose pose changed this frame, for the row writer.
     updated: Vec<EntityId>,
+    /// The seconds each animation was handed in the last tick.
+    steps: Vec<(EntityId, f32)>,
     kinematic: Vec<KinematicPose>,
     finished: Vec<EntityId>,
     /// Objects that reached their open or closed state since the last `take_settled`.
@@ -791,6 +796,7 @@ impl AnimatedObjects {
             active: ActiveSet::new(),
             fired: Vec::new(),
             updated: Vec::new(),
+            steps: Vec::new(),
             kinematic: Vec::new(),
             finished: Vec::new(),
             settled: Vec::new(),
@@ -886,6 +892,15 @@ impl AnimatedObjects {
     /// Whether the entity's clip is playing.
     pub fn is_playing(&self, entity: EntityId) -> bool {
         self.active.contains(entity)
+    }
+
+    /// The active states of the entity's running graph from the root down, joined with `/`;
+    /// `None` when it runs no graph.
+    pub fn graph_state_path(&self, entity: EntityId) -> Option<String> {
+        match &self.states.get(&entity)?.animator {
+            Animator::Graph { graph, .. } => Some(graph.state_path()),
+            Animator::Clips | Animator::GraphUnavailable { .. } => None,
+        }
     }
 
     /// The door the entity is, when it is an activatable one.
@@ -1038,6 +1053,7 @@ impl AnimatedObjects {
     /// none plays.
     pub fn tick_each(&mut self, dt_of: impl Fn(EntityId) -> f32) {
         self.updated.clear();
+        self.steps.clear();
         self.kinematic.clear();
         if self.active.is_empty() {
             return;
@@ -1048,7 +1064,9 @@ impl AnimatedObjects {
                 self.finished.push(entity);
                 continue;
             };
-            match state.advance(dt_of(entity), &mut self.fired, &mut self.markers) {
+            let step = dt_of(entity);
+            self.steps.push((entity, step));
+            match state.advance(step, &mut self.fired, &mut self.markers) {
                 Ok(finished) => {
                     self.updated.push(entity);
                     state.push_kinematic_poses(entity, &mut self.kinematic);
@@ -1079,6 +1097,11 @@ impl AnimatedObjects {
         for entity in &self.finished {
             self.active.remove(*entity);
         }
+    }
+
+    /// The seconds each animation was handed in the last tick, for the scripts waiting on them.
+    pub fn steps(&self) -> &[(EntityId, f32)] {
+        &self.steps
     }
 
     /// The objects an activation opened or closed since the last call. Doors, containers and the
@@ -1219,6 +1242,58 @@ pub(crate) mod tests {
                     })
                     .collect();
                 Clip::new((*name).to_owned(), 1.0, *cycle, vec![track], markers).unwrap()
+            })
+            .collect();
+        let asset = AnimationAsset {
+            skeleton,
+            anim_joints: vec![],
+            clips,
+            skins: vec![],
+            warnings: vec![],
+        };
+        Arc::new(AnimationRig::new(asset).unwrap())
+    }
+
+    /// Every clip is `seconds` long and carries the markers `(time, text)`.
+    pub(crate) fn rig_of_length(
+        clips: &[(&str, Cycle)],
+        markers: &[(f32, &str)],
+        seconds: f32,
+    ) -> Arc<AnimationRig> {
+        let skeleton = Skeleton::new(
+            vec!["node".to_owned()],
+            vec![None],
+            vec![Trs {
+                translation: Vec3::ZERO,
+                rotation: glam::Quat::IDENTITY,
+                scale: Vec3::ONE,
+            }],
+        )
+        .unwrap();
+        let clips = clips
+            .iter()
+            .map(|(name, cycle)| {
+                let track = NodeTrack {
+                    node_name: "node".to_owned(),
+                    translation: Some(
+                        Keys::new(
+                            vec![0.0, seconds],
+                            vec![Vec3::ZERO, Vec3::X],
+                            Interpolation::Linear,
+                        )
+                        .unwrap(),
+                    ),
+                    rotation: None,
+                    scale: None,
+                };
+                let markers = markers
+                    .iter()
+                    .map(|&(time, text)| Marker {
+                        time,
+                        text: text.to_owned(),
+                    })
+                    .collect();
+                Clip::new((*name).to_owned(), seconds, *cycle, vec![track], markers).unwrap()
             })
             .collect();
         let asset = AnimationAsset {
@@ -2065,7 +2140,7 @@ pub(crate) mod tests {
         use super::*;
         use crate::anim::object_graph::ObjectGraphs;
         use crate::anim::object_graph::test_support::{
-            POD_MODEL_KEY, POD_PROJECT, pod_index, pod_rig, write_pod_unit,
+            POD_MODEL_KEY, POD_PROJECT, UNLISTED_PROJECT, pod_index, pod_rig, write_pod_unit,
         };
         use crate::audio::test_support::SharedBuffer;
 
@@ -2093,6 +2168,14 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn placed_pod(key: &str, graph_project: Option<String>) -> AnimatedObjectEvent {
+            placed_pod_as(key, graph_project, ActivatorKind::Other)
+        }
+
+        pub(crate) fn placed_pod_as(
+            key: &str,
+            graph_project: Option<String>,
+            kind: ActivatorKind,
+        ) -> AnimatedObjectEvent {
             AnimatedObjectEvent::Added(AnimatedRefr {
                 entity: refr_entity_id(key),
                 model_path: POD_MODEL_KEY.to_owned(),
@@ -2100,7 +2183,7 @@ pub(crate) mod tests {
                 world: Mat4::IDENTITY,
                 rig: pod_rig(),
                 activatable: true,
-                kind: ActivatorKind::Other,
+                kind,
                 graph_project,
             })
         }
@@ -2127,7 +2210,7 @@ pub(crate) mod tests {
 
         #[test]
         fn an_object_whose_graph_is_not_allowed_keeps_its_rest_pose_and_the_clip_path() {
-            let (_root, mut objects) = pod_objects(&["furniture/cryopod/cryopod01.hkx"]);
+            let (_root, mut objects) = pod_objects(&[UNLISTED_PROJECT]);
 
             assert!((x_of(&objects, POD) - crate::anim::behavior::tests::REST_X).abs() < 1e-4);
             assert_eq!(
@@ -2142,7 +2225,7 @@ pub(crate) mod tests {
 
             let refusal = objects.toggle(refr_entity_id(POD), None);
 
-            assert!(matches!(refusal, Err(ActivationError::OwnedByGraph(_))));
+            assert!(matches!(refusal, Err(ActivationError::OwnedByGraph { .. })));
             assert!((x_of(&objects, POD) - 1.0).abs() < 1e-4, "nothing moved");
         }
 
@@ -2180,7 +2263,7 @@ pub(crate) mod tests {
                 objects.take_markers(),
                 [MarkerReached {
                     key: POD.to_owned(),
-                    name: "SoundPlay.Open".to_owned()
+                    name: "SoundPlay.FixtureOpen".to_owned()
                 }]
             );
         }
@@ -2318,7 +2401,7 @@ pub(crate) mod tests {
 
             let refusal = objects.play_named(refr_entity_id(POD), "Stage2Transition");
 
-            assert!(matches!(refusal, Err(ActivationError::OwnedByGraph(_))));
+            assert!(matches!(refusal, Err(ActivationError::OwnedByGraph { .. })));
             objects.tick(1.0);
             assert!(
                 (x_of(&objects, POD) - 1.0).abs() < 1e-4,
@@ -2353,7 +2436,7 @@ pub(crate) mod tests {
 
             assert!(matches!(
                 state.start(0, false),
-                Err(ActivationError::OwnedByGraph(_))
+                Err(ActivationError::OwnedByGraph { .. })
             ));
         }
 
@@ -2517,7 +2600,11 @@ pub(crate) mod tests {
                 ))),
                 "{reply:?}"
             );
-            assert_eq!(objects.take_markers(), [], "SoundPlay.Open was raised");
+            assert_eq!(
+                objects.take_markers(),
+                [],
+                "SoundPlay.FixtureOpen was raised"
+            );
         }
 
         #[test]
@@ -2550,7 +2637,7 @@ pub(crate) mod tests {
             objects.apply_events(vec![placed_pod("clips", None)]);
             let pod = refr_entity_id(POD);
 
-            for raisable in ["Entered", "soundplay.open", " TransitionComplete "] {
+            for raisable in ["Entered", "soundplay.fixtureopen", " TransitionComplete "] {
                 assert_eq!(objects.cannot_raise(pod, raisable), None, "{raisable}");
             }
             assert_eq!(
@@ -2586,7 +2673,7 @@ pub(crate) mod tests {
             let refusal = objects.play_named(refr_entity_id(POD), "NoSuchClip");
 
             assert!(
-                matches!(refusal, Err(ActivationError::OwnedByGraph(_))),
+                matches!(refusal, Err(ActivationError::OwnedByGraph { .. })),
                 "{refusal:?}"
             );
         }

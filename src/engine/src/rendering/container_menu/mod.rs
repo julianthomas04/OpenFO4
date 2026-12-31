@@ -54,8 +54,7 @@ use std::sync::Arc;
 use egui::Vec2;
 use winit::event::WindowEvent;
 
-use controller::LidsOnFrameTime;
-pub use controller::{LidClock, ScreenFeedback, ScreenNotices, ScreenWorld};
+pub use controller::{LidClock, LidsOnFrameTime, ScreenFeedback, ScreenNotices, ScreenWorld};
 use input::{BindingError, KeyBindings, KeyEvent, ScreenKeys};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
@@ -73,7 +72,7 @@ use crate::rendering::scaleform::vignette::VignetteLayer;
 use crate::rendering::ui_colour::UiColours;
 use crate::sim::container_menu::{ContainerMenuRules, ContainerMenuSnapshot};
 use crate::sim::quick_loot::{AimedContainer, LidMotion};
-use crate::sim::{EntityId, SimWorld};
+use crate::sim::{FrameTimes, SimWorld};
 use crate::ui_layout::{UiLayout, UiLayoutError};
 
 #[derive(Debug, thiserror::Error)]
@@ -193,15 +192,9 @@ impl ContainerMenuOverlay {
         self.lids.follow_aim(sim, aimed);
     }
 
-    /// Lets the frame's own time pass for the lids waiting to start, and starts those that are due.
-    pub fn release_due_lids(&mut self, frame_dt: f32, lids: &mut AnimatedObjects) {
-        self.lids.release_due(frame_dt, lids);
-    }
-
-    /// How far each clip advances this frame (see [`LidClock`]); `playing` tells whether a clip
-    /// still plays.
-    pub fn lid_clock(&mut self, playing: impl Fn(EntityId) -> bool) -> LidClock<'_> {
-        self.lids.clock(playing)
+    /// See [`LidsOnFrameTime::advance_clips`].
+    pub fn advance_clips(&mut self, objects: &mut AnimatedObjects, times: FrameTimes) {
+        self.lids.advance_clips(objects, times);
     }
 
     /// Carries out what a key event asks of the open screen.

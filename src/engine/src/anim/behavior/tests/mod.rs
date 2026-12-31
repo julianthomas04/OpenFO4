@@ -168,6 +168,10 @@ impl BehaviorResolver for TestBehaviors {
     fn behavior(&mut self, raw_behavior_name: &str) -> Option<Arc<BehaviorFile>> {
         self.0.get(raw_behavior_name).cloned()
     }
+
+    fn identity(&self, raw_behavior_name: &str) -> String {
+        raw_behavior_name.replace('\\', "/").to_lowercase()
+    }
 }
 
 /// Builds one behavior file node by node; ids are assigned in order.
@@ -263,6 +267,21 @@ impl Graph {
         )
     }
 
+    /// A clip generator as `clip` builds it, with `fields` (an object) set over its defaults.
+    pub fn clip_with_fields(
+        &mut self,
+        name: &str,
+        animation: &str,
+        mode: &str,
+        fields: &Json,
+    ) -> i32 {
+        let id = self.clip(name, animation, mode);
+        for (key, value) in fields.as_object().expect("clip fields are an object") {
+            self.nodes[id as usize]["fields"][key] = value.clone();
+        }
+        id
+    }
+
     /// A `BGSGamebryoSequenceGenerator` playing the sequence `sequence`.
     pub fn sequence(&mut self, name: &str, sequence: &str) -> i32 {
         self.node(
@@ -294,6 +313,12 @@ impl Graph {
     /// Makes state `state` raise `event` when it is entered.
     pub fn notify_on_enter(&mut self, state: i32, event: i32) {
         self.nodes[state as usize]["fields"]["enterNotifyEvents"] =
+            json!([{ "id": event, "payload": null }]);
+    }
+
+    /// Makes state `state` raise `event` when it is left.
+    pub fn notify_on_exit(&mut self, state: i32, event: i32) {
+        self.nodes[state as usize]["fields"]["exitNotifyEvents"] =
             json!([{ "id": event, "payload": null }]);
     }
 

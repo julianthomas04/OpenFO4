@@ -14,6 +14,8 @@ use crate::anim::rig::AnimationRig;
 
 pub(crate) const POD_PROJECT: &str = "genericbehaviors/stagescycle/stagescycle.hkx";
 pub(crate) const POD_MODEL: &str = "furniture/cryopod/cryopod02.nif";
+/// A project of the converted index that is not on the allow-list.
+pub(crate) const UNLISTED_PROJECT: &str = "magic/idleonload.hkx";
 /// A model path as a placed reference carries it.
 pub(crate) const POD_MODEL_KEY: &str = r"meshes\Furniture\CryoPod\CryoPod02.glb";
 

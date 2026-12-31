@@ -23,7 +23,8 @@ pub struct EventsDifferOnlyInCase {
 /// A graph's events by the name a script gives, compared without regard to ASCII case: the
 /// game's own scripts name graph events in another case than the graph does (the extendable
 /// catwalk's `Default2StateActivator` plays `stage2` on a `StagesCycle` graph whose event is
-/// `Stage2`). The graph's own text keys keep matching exactly.
+/// `Stage2`). A graph whose events differ only in case is refused, so neither a script's name
+/// nor a text key of its clips can name two of them.
 #[derive(Debug)]
 pub struct ScriptEvents {
     /// The graph's event names, by [`EventId`].
@@ -104,8 +105,8 @@ pub struct ObjectGraph {
 impl ObjectGraph {
     /// A graph at its start state, its sequences taken from `clips` and the events scripts send
     /// looked up in `events`. `seed` fixes the graph's random choices. A channel the playing
-    /// sequences do not key stays where the object last showed it, as the cryo pod's collision
-    /// pusher stays out while the open pod's `Stage2` sequence does not key it.
+    /// sequences do not key keeps the value of the previous tick (unmeasured: nothing shows what
+    /// the original shows there).
     pub fn new(
         compiled: Arc<CompiledBehavior>,
         events: Arc<ScriptEvents>,
@@ -149,6 +150,13 @@ impl ObjectGraph {
     /// The local pose of the last tick, one transform per joint of the model's skeleton.
     pub fn pose(&self) -> &[Trs] {
         &self.output.local_pose
+    }
+
+    /// The text keys the clips of the last tick or accepted event crossed, each with the graph
+    /// event it raised, if any.
+    #[cfg(test)]
+    pub fn annotations(&self) -> &[crate::anim::behavior::Annotation] {
+        &self.output.annotations
     }
 
     /// The names of the active states from the root down, joined with `/`.
@@ -255,7 +263,7 @@ impl ObjectGraph {
 mod tests {
     use super::*;
     use crate::anim::behavior::tests::pod::{pod_graph, pod_sequences_lasting};
-    use crate::anim::behavior::tests::{Graph, held_clip, transition_with};
+    use crate::anim::behavior::tests::{Graph, held_clip, marker, transition_with};
     use crate::anim::clip::Cycle;
     use crate::anim::object_graph::test_support::{pod_rig, rig_of};
 
@@ -422,6 +430,29 @@ mod tests {
         }
     }
 
+    fn is_resting_in_a_transition(graph: &ObjectGraph) -> bool {
+        graph.is_settled() && graph.state_path().ends_with("Transition")
+    }
+
+    #[test]
+    fn the_pod_graph_never_rests_in_a_transition_at_any_of_six_tick_lengths() {
+        for step in [0.001_f32, 0.01, 1.0 / 60.0, 0.5, 5.3333, 5.4] {
+            let mut graph = pod_with_real_durations();
+            graph.send_event("Stage2").unwrap();
+            let mut elapsed = 0.0;
+            while elapsed < 12.0 {
+                graph.tick(step).unwrap();
+                elapsed += step;
+                assert!(
+                    !is_resting_in_a_transition(&graph),
+                    "step {step}: settled in {} at {elapsed} s",
+                    graph.state_path()
+                );
+            }
+            assert_eq!(graph.state_path(), "stage2State", "step {step}");
+        }
+    }
+
     #[test]
     fn the_state_move_names_both_paths_when_a_tick_or_event_changed_the_state_and_nothing_when_not()
     {
@@ -564,11 +595,35 @@ mod tests {
         let mut graph = running_pod();
 
         graph.send_event("Stage2").unwrap();
-        assert_eq!(graph.take_stream(), ["SoundPlay.Open"]);
+        assert_eq!(graph.take_stream(), ["SoundPlay.FixtureOpen"]);
 
         graph.tick(2.0).unwrap();
         assert_eq!(graph.take_stream(), ["TransitionComplete", "Entered"]);
         assert!(graph.take_stream().is_empty(), "taken once");
+    }
+
+    #[test]
+    fn a_text_key_that_raised_an_event_in_another_case_reaches_the_stream_once_as_the_graph_spells_it()
+     {
+        let (graph, root) = pod_graph();
+        let mut sequences = pod_sequences_lasting(2.0, 2.0);
+        sequences[1] = held_clip(
+            "Stage2Transition",
+            2.0,
+            2.0,
+            Cycle::Clamp,
+            vec![marker(2.0, "transitioncomplete")],
+        );
+        let rig = rig_of(sequences);
+        let mut graph = running(compiled(&graph, root), &mut RigClips::new(&rig, "pod"));
+        graph.tick(0.0).unwrap();
+        graph.send_event("Stage2").unwrap();
+        graph.take_stream();
+
+        graph.tick(2.5).unwrap();
+
+        assert_eq!(graph.state_path(), "stage2State");
+        assert_eq!(graph.take_stream(), ["TransitionComplete", "Entered"]);
     }
 
     #[test]
@@ -582,7 +637,7 @@ mod tests {
             names,
             [
                 "Entered",
-                "SoundPlay.Open",
+                "SoundPlay.FixtureOpen",
                 "Stage1",
                 "Stage2",
                 "TransitionComplete",

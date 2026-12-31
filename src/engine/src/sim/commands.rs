@@ -123,6 +123,14 @@ pub enum SimCommand {
     DropCarried,
     /// Throw the carried body along the view, at the speed of a throw charged this long.
     ThrowCarried { charge_secs: f32 },
+    /// The player sits in the furniture `reference`; refused with a warning while they occupy
+    /// furniture.
+    SitInFurniture { reference: String },
+    /// The seated player starts to leave the furniture; refused with a warning in any other
+    /// phase.
+    BeginFurnitureExit,
+    /// The player is free of the furniture they occupied; a warning when they occupied none.
+    LeaveFurniture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,6 +162,14 @@ pub struct KinematicPose {
     pub joint: u16,
     pub translation: Vec3,
     pub rotation: Quat,
+}
+
+/// A graph event the player's animation sends to the behavior graph of a placed reference, by
+/// the reference's form key; the renderer delivers it in the next frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphEvent {
+    pub reference: String,
+    pub name: String,
 }
 
 /// Unit look direction of a camera at `yaw` and `pitch` in radians, the convention of

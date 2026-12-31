@@ -2,7 +2,7 @@
 //! weapon graph and a Pip-Boy graph swapped into a root graph's swap node.
 
 use glam::Vec3;
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 use super::LocomotionSignals;
 use super::first_person::FIRST_PERSON_BINDINGS;
@@ -16,6 +16,7 @@ use crate::anim::clip::{Clip, Cycle, Interpolation, Keys, NodeTrack};
 use crate::anim::subgraphs::{PathClipSource, Perspective, Role, Subgraph, SubgraphSelector};
 
 mod furniture;
+pub(crate) mod furniture_entry;
 
 const DT: f32 = 1.0 / 60.0;
 /// The longest a test waits for the graph to reach a state; every clip of the fixtures ends well
@@ -37,6 +38,9 @@ const PIPBOY_UP: f32 = 7.0;
 const PIPBOY_DOWN: f32 = 8.0;
 const GUN_EQUIP_FAST: f32 = 9.0;
 const FURNITURE_POSE: f32 = 10.0;
+const FURNITURE_SEAT_POSE: f32 = 11.0;
+const FURNITURE_EXIT_POSE: f32 = 12.0;
+pub(crate) const FURNITURE_EXIT_SECONDS: f32 = 1.0;
 
 /// The length of the furniture clip, and the seconds the furniture graph blends in over.
 const FURNITURE_SECONDS: f32 = 1.0;
@@ -125,6 +129,11 @@ fn clips() -> Clips {
                 arm_clip("GunUnequip", 0.5, GUN_UNEQUIP, &[]),
             )
             .with("Furniture.hkt", furniture_clip())
+            .with("Seat.hkt", arm_clip("Seat", 1.0, FURNITURE_SEAT_POSE, &[]))
+            .with(
+                "Exit.hkt",
+                arm_clip("Exit", FURNITURE_EXIT_SECONDS, FURNITURE_EXIT_POSE, &[]),
+            )
             .with("PipIdle.hkt", arm_clip("PipIdle", 1.0, PIPBOY_IDLE, &[]))
             .with("PipUp.hkt", arm_clip("PipUp", 0.3, PIPBOY_UP, &[]))
             .with(
@@ -153,26 +162,43 @@ fn root_graph() -> crate::anim::behavior::format::BehaviorFile {
 const WEAPON_ENTRY_SECONDS: f32 = 0.2;
 const UNARMED_ENTRY_SECONDS: f32 = 0.5;
 
+/// The zero-duration entry event of the furniture test graphs.
+pub(crate) const FURNITURE_START_AT_ONCE: &str = "enterTheFixtureAtOnce";
+const ENTRY_WILDCARD_FLAGS: [&str; 2] = [
+    "isGlobalWildcard",
+    "allowSelfTransitionByTransitionFromAnyState",
+];
+
+/// An entry wildcard into state 0 that blends over `seconds`; both flags, as the real graphs
+/// carry them.
+fn flagged_entry_wildcard(graph: &mut Graph, event: i32, seconds: f32) -> Json {
+    let effect = graph.self_transition_effect(seconds, "smooth", "default", "blend");
+    transition_with(event, 0, None, Some(effect), &ENTRY_WILDCARD_FLAGS)
+}
+
 /// With `entry_seconds`, puts `generator` in the one state of a root machine that `event` enters
 /// again from itself with a smooth blend over that time, as the first-person graphs' roots do.
 fn entered_root(graph: &mut Graph, generator: i32, event: i32, entry_seconds: Option<f32>) -> i32 {
     let Some(seconds) = entry_seconds else {
         return generator;
     };
-    let effect = graph.self_transition_effect(seconds, "smooth", "default", "blend");
+    let wildcard = flagged_entry_wildcard(graph, event, seconds);
     let state = graph.state("Entered", 0, generator, vec![]);
-    graph.machine(
-        "EntryRoot",
-        &[state],
-        0,
-        vec![transition_with(
-            event,
-            0,
-            None,
-            Some(effect),
-            &["allowSelfTransitionByTransitionFromAnyState"],
-        )],
-    )
+    graph.machine("EntryRoot", &[state], 0, vec![wildcard])
+}
+
+/// The root of a furniture graph: `generator` in one state that `blending_event` enters again over
+/// `FURNITURE_ENTRY_SECONDS` and `instant_event` enters again at once.
+fn furniture_entered_root(
+    graph: &mut Graph,
+    generator: i32,
+    blending_event: i32,
+    instant_event: i32,
+) -> i32 {
+    let blending = flagged_entry_wildcard(graph, blending_event, FURNITURE_ENTRY_SECONDS);
+    let at_once = flagged_entry_wildcard(graph, instant_event, 0.0);
+    let state = graph.state("Entered", 0, generator, vec![]);
+    graph.machine("EntryRoot", &[state], 0, vec![blending, at_once])
 }
 
 /// Idle and Run with foot marks, and a Jump state that `jumpStart` enters; numeric variables of
@@ -323,11 +349,85 @@ fn pipboy_graph() -> crate::anim::behavior::format::BehaviorFile {
     graph.file(machine)
 }
 
-/// As the real furniture graph: one state playing its clip once, which the start event enters
-/// again from itself with a smooth blend. `mode` is the clip's playback mode.
+/// The blending entry event of the test furniture graphs.
+pub(crate) const FURNITURE_START: &str = "activateStartFromStand";
+
+/// As the real furniture graph: one state playing its clip once, which a blending and an instant
+/// entry event enter again from itself. `mode` is the clip's playback mode.
 fn furniture_graph(mode: &str) -> crate::anim::behavior::format::BehaviorFile {
+    furniture_graph_entered_on(mode, FURNITURE_START, FURNITURE_START_AT_ONCE)
+}
+
+/// The event that takes [`seat_and_exit_graph`] from its seat to its exit.
+pub(crate) const FURNITURE_EXIT_REQUEST: &str = "standStart";
+/// The event [`seat_and_exit_graph`] raises as it is deactivated, as the cryo pod's furniture
+/// graph raises `CameraOverrideStop`.
+pub(crate) const FURNITURE_DEACTIVATION_EVENT: &str = "SeatDeactivated";
+
+/// As the cryo pod's furniture graph: the start event enters a looping seat, the exit request
+/// goes from it to an exit clip played in `exit_mode`, and a modifier raises an event on
+/// deactivation. "singlePlay" ends; "looping" never does.
+fn seat_and_exit_graph_with(exit_mode: &str) -> crate::anim::behavior::format::BehaviorFile {
     let mut graph = Graph::new("Behaviors/Furniture.hkx");
-    let start = graph.event("activateStartFromStand");
+    let start = graph.event(FURNITURE_START);
+    let at_once = graph.event(FURNITURE_START_AT_ONCE);
+    let exit = graph.event(FURNITURE_EXIT_REQUEST);
+    let deactivated = graph.event(FURNITURE_DEACTIVATION_EVENT);
+    let seat_clip = graph.clip("Seat", "Seat.hkt", "looping");
+    let exit_clip = graph.clip("Exit", "Exit.hkt", exit_mode);
+    let seat = graph.state("Seat", 0, seat_clip, vec![transition(exit, 1)]);
+    let leaving = graph.state("Exit", 1, exit_clip, vec![]);
+    let machine = graph.machine("Seated", &[seat, leaving], 0, vec![]);
+    let on_deactivate = graph.node(
+        "BSEventOnDeactivateModifier",
+        Some("OnDeactivate"),
+        json!({ "enable": true, "event": { "id": deactivated, "payload": null } }),
+    );
+    let modified = graph.modifier_generator(on_deactivate, machine);
+    let root = furniture_entered_root(&mut graph, modified, start, at_once);
+    graph.file(root)
+}
+
+fn seat_and_exit_graph() -> crate::anim::behavior::format::BehaviorFile {
+    seat_and_exit_graph_with("singlePlay")
+}
+
+fn actor_with_furniture_graph(furniture: crate::anim::behavior::format::BehaviorFile) -> Actor {
+    let behaviors = TestBehaviors::default()
+        .with(UNARMED, unarmed_graph(None))
+        .with(FURNITURE, furniture);
+    actor_of(&[Role::Mt, Role::Furniture], behaviors).unwrap()
+}
+
+fn seat_actor() -> Actor {
+    actor_with_furniture_graph(seat_and_exit_graph())
+}
+
+/// An animator whose furniture graph seats in a loop until [`FURNITURE_EXIT_REQUEST`], for tests
+/// of its callers.
+pub(crate) fn seat_test_animator() -> ActorAnimator {
+    seat_actor().animator
+}
+
+/// A seat whose exit state loops: the exit request is taken, nothing ends.
+pub(crate) fn looping_exit_test_animator() -> ActorAnimator {
+    actor_with_furniture_graph(seat_and_exit_graph_with("looping")).animator
+}
+
+/// A furniture graph the entry rule refuses (looping, no exit): the swap fails.
+pub(crate) fn refused_furniture_test_animator() -> ActorAnimator {
+    actor_with_furniture_graph(furniture_graph("looping")).animator
+}
+
+/// [`furniture_graph`] whose entry transitions take `blending` and `at_once` instead.
+fn furniture_graph_entered_on(
+    mode: &str,
+    blending: &str,
+    at_once: &str,
+) -> crate::anim::behavior::format::BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Furniture.hkx");
+    let blending = graph.event(blending);
+    let at_once = graph.event(at_once);
     let no_perspective_switch = graph.event("idleChairSittingNoPerspectiveSwitch");
     let get_up = graph.event("idleChairGetUp");
     let clip = graph.clip_with_triggers(
@@ -339,7 +439,7 @@ fn furniture_graph(mode: &str) -> crate::anim::behavior::format::BehaviorFile {
             trigger(0.95, get_up, false),
         ],
     );
-    let root = entered_root(&mut graph, clip, start, Some(FURNITURE_ENTRY_SECONDS));
+    let root = furniture_entered_root(&mut graph, clip, blending, at_once);
     graph.file(root)
 }
 

@@ -180,6 +180,10 @@ impl BehaviorResolver for BehaviorFiles {
             }
         }
     }
+
+    fn identity(&self, raw_behavior_name: &str) -> String {
+        format!("{}:{}", self.unit_path, self.key_of(raw_behavior_name))
+    }
 }
 
 /// The one file directly in `unit_dir` ending in the project suffix (any case).
@@ -311,6 +315,27 @@ mod tests {
             let file = files.behavior(name).unwrap_or_else(|| panic!("{name}"));
             assert_eq!(file.file, "Behaviors/Sub/Walk.hkx");
         }
+    }
+
+    #[test]
+    fn every_spelling_of_one_behavior_has_one_identity_and_units_keep_theirs_apart() {
+        let root = unit();
+        let files = open(&root);
+        let identity = files.identity(r"Behaviors\Sub\Walk.hkx");
+        for name in [
+            r"behaviors/sub/walk.hkx",
+            r"Actors\Unit\Behaviors\Sub\Walk.hkx",
+            r"Meshes\Actors\Unit\Behaviors\Sub\Walk.hkx",
+        ] {
+            assert_eq!(files.identity(name), identity, "{name}");
+        }
+        assert_ne!(files.identity(r"Behaviors\Sub\Run.hkx"), identity);
+
+        let other_unit = BehaviorFiles {
+            unit_path: normalize_folder(r"Actors\Other"),
+            ..open(&root)
+        };
+        assert_ne!(other_unit.identity(r"Behaviors\Sub\Walk.hkx"), identity);
     }
 
     #[test]

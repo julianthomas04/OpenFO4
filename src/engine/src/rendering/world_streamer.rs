@@ -136,6 +136,8 @@ mod moving_collision_real_install_tests;
 #[cfg(test)]
 mod persistent_marker_boxes_real_install_tests;
 mod physics_prebake;
+#[cfg(test)]
+mod pod_seat_collision_real_install_tests;
 mod primitive_colliders;
 #[cfg(test)]
 mod respec_move_real_install_tests;
@@ -150,6 +152,7 @@ mod reference_lights;
 mod reference_lights_tests;
 mod row_poses;
 mod script_placement_pose;
+pub(crate) use script_placement_pose::PlacementPoseError;
 mod script_visibility;
 mod weapons;
 mod world_edits;
@@ -7823,18 +7826,26 @@ pub(crate) mod real_install {
             .collect()
     }
 
-    pub(super) fn installed_streamer() -> WorldStreamer {
-        let db_path = installed_database_path();
-        let asset_root = resolve_asset_root(
+    /// The converted installation the real-install tests read, as the text the asset layer takes.
+    pub(crate) fn installed_asset_root() -> String {
+        resolve_asset_root(
             &AssetRootEnv::from_process(),
             Path::new(env!("CARGO_MANIFEST_DIR")),
         )
-        .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+        .expect("set OPENFO4_INSTALL_DIR to a converted installation")
+        .to_str()
+        .expect("the asset root is UTF-8")
+        .to_owned()
+    }
+
+    pub(super) fn installed_streamer() -> WorldStreamer {
+        let db_path = installed_database_path();
+        let asset_root = installed_asset_root();
         let grass = GrassSettings::from_ini(&GameIni::from_texts(["[Grass]\niMinGrassSize=20\n"]))
             .expect("the grass settings parse");
         WorldStreamer::new(
             &db_path,
-            asset_root.to_str().expect("the asset root is UTF-8"),
+            &asset_root,
             COMMONWEALTH,
             Arc::new(Mutex::new(HashSet::new())),
             ResidencyPolicy {
@@ -9670,5 +9681,34 @@ mod tests {
                 assert!(!posed_shapes.is_empty(), "{plain_path} has no collider");
             }
         }
+    }
+
+    #[test]
+    #[ignore = "needs a converted installation with the oxygen tank model and the collision manifest"]
+    fn real_install_a_havok_dynamic_oxygen_tank_loads_without_a_rig_so_it_runs_no_graph() {
+        use crate::assets::{AssetRootEnv, resolve_asset_root};
+        use crate::sim::collision::{load_manifest, manifest_key};
+
+        const TANK: &str = r"meshes\setdressing\oxygentank\oxygentank.glb";
+        let root = resolve_asset_root(
+            &AssetRootEnv::from_process(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+        let root = root.to_str().expect("the asset root is UTF-8");
+        let manifest = load_manifest(&collision_manifest_path(root)).expect("the manifest loads");
+        let dynamic = manifest
+            .get(&manifest_key(TANK))
+            .expect("the manifest lists the tank")
+            .dynamic;
+
+        let full_path = format!("{root}/{}", TANK.replace('\\', "/"));
+        let asset = load_model(&full_path, TANK, dynamic).expect("the tank loads");
+
+        assert!(dynamic, "the manifest marks the tank Havok-dynamic");
+        assert!(
+            matches!(asset.model, LoadedModel::Static(_)),
+            "a Havok-dynamic model loads static, with no rig to engage a graph"
+        );
     }
 }

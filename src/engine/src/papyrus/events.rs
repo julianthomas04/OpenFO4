@@ -129,6 +129,14 @@ impl Machine {
                 &Name::new(animation_event_name(name)),
             )
             .to_vec();
+        if !listeners.is_empty() {
+            tracing::info!(
+                target: super::LOG_TARGET,
+                "animation event '{name}' of {}: {} registered instance(s) notified",
+                self.world.forms.get(sender).identity.key,
+                listeners.len()
+            );
+        }
         let args = vec![
             Value::Object(ObjectValue {
                 form: sender,

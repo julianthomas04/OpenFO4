@@ -15,6 +15,13 @@ pub(crate) const WITHOUT_SCRIPT_TABLES: &str =
     "DROP TABLE script_attachments; DROP TABLE script_fragments;
      DROP TABLE placed_linked_refs; DROP TABLE form_keywords;";
 
+/// The keyword form key that [`WITH_FORCE_FIRST_PERSON_KEYWORD`] gives the editor id
+/// `FurnitureForce1stPerson`, as the furniture catalog looks it up when it loads.
+pub(crate) const FORCE_FIRST_PERSON_KEYWORD_KEY: &str = "0B0F01:Test.esm";
+
+/// The one `keywords` row a database needs for the furniture catalog to load.
+pub(crate) const WITH_FORCE_FIRST_PERSON_KEYWORD: &str = "INSERT INTO keywords (form_key, editor_id) VALUES ('0B0F01:Test.esm', 'FurnitureForce1stPerson');";
+
 /// The real schema in memory; `statements` run on it before the client reads it, and may drop
 /// columns to stand for a database from an older installer.
 pub(crate) fn database_with(statements: &str) -> DbClient {

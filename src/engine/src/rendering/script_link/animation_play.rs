@@ -4,8 +4,11 @@
 
 use super::{LOG_TARGET, ScriptLink, WaitStart};
 use crate::papyrus::LatentToken;
-use crate::rendering::animated_objects::{AnimatedObjects, GraphReply, PlayedClip};
-use crate::sim::refr_entity_id;
+use crate::rendering::animated_objects::{
+    AnimatedObjectEvent, AnimatedObjects, GraphReply, PlayedClip,
+};
+use crate::rendering::auto_anim::AutoAnim;
+use crate::sim::{FrameTimes, GraphEvent, SimWorld, refr_entity_id};
 
 /// The wait a `PlayAnimationAndWait` registered: its token and the event it waits for.
 pub(crate) struct AwaitedEvent<'a> {
@@ -38,6 +41,68 @@ pub(crate) fn play_for_script(
 /// the last call; see [`ScriptLink::hear_object_animation`].
 pub(crate) fn hand_over(objects: &mut AnimatedObjects, scripts: &mut ScriptLink) {
     scripts.hear_object_animation(objects.take_lost(), objects.take_markers());
+}
+
+/// One frame of the animated objects: the objects streamed in are registered, the graph events
+/// the player's animation sent in the last simulation step are delivered to them, and only then
+/// do the clips advance, which `tick_clips` does for the caller's clock, given the frame's times
+/// with the world's time capped like the player's animation. An event sent in one frame
+/// therefore reaches its graph in the next, before that graph's tick, and an object streamed in
+/// this frame can take it. The dev hook of `auto_anim` counts the uncapped world time.
+pub(in crate::rendering) fn advance_animated_objects(
+    streamed: Vec<AnimatedObjectEvent>,
+    sim: &mut SimWorld,
+    objects: &mut AnimatedObjects,
+    scripts: &mut ScriptLink,
+    auto_anim: &mut AutoAnim,
+    times: FrameTimes,
+    tick_clips: impl FnOnce(&mut AnimatedObjects, FrameTimes),
+) {
+    objects.apply_events(streamed);
+    for command in objects.take_kinematic_releases() {
+        sim.apply(command);
+    }
+    forward_graph_events(objects, scripts, sim.drain_graph_events());
+    auto_anim.tick(times.world, || sim.player_eye().is_some(), objects);
+    tick_clips(objects, times.world_capped());
+    scripts.follow_steps(objects.steps());
+    let kinematic = objects.kinematic_poses();
+    if !kinematic.is_empty() {
+        sim.set_kinematic_poses(kinematic);
+    }
+}
+
+/// Delivers the graph events the player's animation sent, in order, each to the behavior graph
+/// of its reference. A graph that took one replaces whatever played, as for a script's request.
+/// The event is no script's `PlayAnimation`, so an object without a graph plays no clip for it.
+/// What the graphs raise reaches the scripts with the frame's next [`hand_over`].
+pub(crate) fn forward_graph_events(
+    objects: &mut AnimatedObjects,
+    scripts: &mut ScriptLink,
+    events: Vec<GraphEvent>,
+) {
+    for GraphEvent { reference, name } in events {
+        match objects.send_event(refr_entity_id(&reference), &name) {
+            GraphReply::Accepted { time_left } => {
+                tracing::info!(
+                    target: LOG_TARGET,
+                    "graph event {name:?} from the player on {reference}: its behavior graph took it, {time_left:?} s of clip left"
+                );
+                scripts.animation_replaced(&reference);
+            }
+            // The objects warn about it themselves, naming the graph and its state.
+            GraphReply::Ignored(_) => {}
+            GraphReply::Failed(reason) => {
+                tracing::error!(target: LOG_TARGET, "graph event {name:?} from the player on {reference}: {reason}");
+            }
+            GraphReply::NoGraph => {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    "graph event {name:?} from the player on {reference}: it runs no behavior graph"
+                );
+            }
+        }
+    }
 }
 
 fn request(

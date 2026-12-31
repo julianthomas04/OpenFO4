@@ -2,6 +2,7 @@ use std::cell::Cell;
 
 use super::*;
 use crate::anim::behavior::{SwapBlend, SwapError, Value};
+use crate::audio::test_support::SharedBuffer;
 
 const GUN: &str = "Behaviors\\GunBehavior.hkx";
 const MELEE: &str = "Behaviors\\MeleeBehavior.hkx";
@@ -68,6 +69,10 @@ impl BehaviorResolver for CountingBehaviors {
     fn behavior(&mut self, raw_behavior_name: &str) -> Option<Arc<BehaviorFile>> {
         self.loads.set(self.loads.get() + 1);
         self.inner.behavior(raw_behavior_name)
+    }
+
+    fn identity(&self, raw_behavior_name: &str) -> String {
+        self.inner.identity(raw_behavior_name)
     }
 }
 
@@ -547,6 +552,45 @@ fn leaving_and_ready() -> TestBehaviors {
 #[test]
 fn a_swap_at_once_raises_what_the_replaced_graph_raises_as_it_ends() {
     let mut behaviors = leaving_and_ready();
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(LEAVING, &mut behaviors, &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    instance
+        .swap_graph(MELEE, &mut behaviors, &mut clips())
+        .unwrap();
+
+    let output = tick(&mut instance, 0.1);
+    assert_eq!(event_names(&instance, &output), ["Fire"]);
+}
+
+const ROOT_STATE_LEFT: &str = "RootStateLeft";
+
+/// As the player's furniture graph: the one state of its root machine notifies on exit, and its
+/// generator raises `Fire` when it is deactivated.
+fn leaving_root_machine_graph(file: &str) -> BehaviorFile {
+    let mut graph = Graph::new(file);
+    let fire = graph.event("Fire");
+    let left = graph.event(ROOT_STATE_LEFT);
+    let on_deactivate = graph.node(
+        "BSEventOnDeactivateModifier",
+        Some("OnLeave"),
+        json!({ "enable": true, "event": { "id": fire, "payload": null } }),
+    );
+    let clip = graph.clip("Clip", "Firing.hkx", "looping");
+    let modified = graph.modifier_generator(on_deactivate, clip);
+    let state = graph.state("Seated", 0, modified, vec![]);
+    graph.notify_on_exit(state, left);
+    let machine = graph.machine("Root", &[state], 0, vec![]);
+    graph.file(machine)
+}
+
+#[test]
+fn a_swap_at_once_raises_the_deactivate_modifiers_event_once_and_not_the_root_states_exit_notify() {
+    let mut behaviors = TestBehaviors::default()
+        .with(LEAVING, leaving_root_machine_graph("Behaviors/Leaving.hkx"))
+        .with(MELEE, weapon_graph("Behaviors/Melee.hkx"));
     let mut instance = instance(&swap_root(), &mut clips());
     instance
         .swap_graph(LEAVING, &mut behaviors, &mut clips())
@@ -1052,4 +1096,152 @@ fn a_swap_reports_the_clips_it_cannot_bind() {
         .swap_graph(GUN, &mut behaviors(), &mut TestClips::default())
         .unwrap();
     assert_eq!(report.entries().len(), 2);
+}
+
+/// A gun graph whose `Ready` state raises `Fire` with two payloads, one of them empty.
+fn gun_file_with_a_payload() -> BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Gun.hkx");
+    let fire = graph.event("Fire");
+    let clip = graph.clip("ReadyClip", "Behaviors/Gun.hkx.Ready", "looping");
+    let ready = graph.state("Ready", 0, clip, vec![]);
+    let machine = graph.machine("Weapon", &[ready], 0, vec![]);
+    let mut document = graph.json(machine);
+    document["nodes"][usize::try_from(ready).unwrap()]["fields"]["enterNotifyEvents"] =
+        json!([{ "id": fire, "payload": "Boom.Node" }, { "id": fire, "payload": "" }]);
+    serde_json::from_value(document).unwrap()
+}
+
+fn gun_with_a_payload() -> TestBehaviors {
+    TestBehaviors::default().with(GUN, gun_file_with_a_payload())
+}
+
+const MESHES_RELATIVE_GUN: &str = "Meshes\\Behaviors\\GunBehavior.hkx";
+
+/// Finds files like [`TestBehaviors`], and names a graph as a unit's resolver does: the same
+/// whatever the case, the slashes or a leading meshes folder, and apart from other units.
+struct UnitBehaviors {
+    unit: &'static str,
+    inner: TestBehaviors,
+    reads: Cell<usize>,
+}
+
+impl UnitBehaviors {
+    fn new(unit: &'static str, inner: TestBehaviors) -> Self {
+        Self {
+            unit,
+            inner,
+            reads: Cell::new(0),
+        }
+    }
+}
+
+impl BehaviorResolver for UnitBehaviors {
+    fn behavior(&mut self, raw_behavior_name: &str) -> Option<Arc<BehaviorFile>> {
+        self.reads.set(self.reads.get() + 1);
+        self.inner.behavior(raw_behavior_name)
+    }
+
+    fn identity(&self, raw_behavior_name: &str) -> String {
+        let name = self.inner.identity(raw_behavior_name);
+        let below_meshes = name.strip_prefix("meshes/").unwrap_or(&name);
+        format!("{}:{below_meshes}", self.unit)
+    }
+}
+
+/// One file of the unit, found under the name with and without the meshes folder.
+fn the_gun_under_both_spellings() -> UnitBehaviors {
+    let loud = gun_file_with_a_payload();
+    UnitBehaviors::new(
+        "unit",
+        TestBehaviors::default()
+            .with(GUN, loud.clone())
+            .with(MESHES_RELATIVE_GUN, loud),
+    )
+}
+
+const GUN_PAYLOAD_WARNING: &str = "WARN behavior: Behaviors\\GunBehavior.hkx: 1 payloads of the event 'Fire' are not delivered, e.g. 'Boom.Node'";
+
+#[test]
+fn the_payloads_of_a_swapped_in_graph_are_logged_once_when_it_is_compiled() {
+    let mut behaviors = gun_with_a_payload();
+    let mut instance = instance(&swap_root(), &mut clips());
+    let log = SharedBuffer::default();
+    let guard = log.capture("warn");
+
+    instance
+        .swap_graph(GUN, &mut behaviors, &mut clips())
+        .unwrap();
+    instance
+        .swap_graph(GUN, &mut behaviors, &mut clips())
+        .unwrap();
+
+    drop(guard);
+    assert_eq!(log.drain().trim(), GUN_PAYLOAD_WARNING);
+}
+
+#[test]
+fn the_payloads_of_a_graph_swapped_into_many_instances_are_logged_once_for_all() {
+    let mut behaviors = gun_with_a_payload();
+    let log = SharedBuffer::default();
+    let guard = log.capture("warn");
+
+    for _ in 0..3 {
+        instance(&swap_root(), &mut clips())
+            .swap_graph(GUN, &mut behaviors, &mut clips())
+            .unwrap();
+    }
+
+    drop(guard);
+    assert_eq!(log.drain().trim(), GUN_PAYLOAD_WARNING);
+}
+
+#[test]
+fn the_payloads_of_one_graph_asked_for_by_two_spellings_are_logged_once() {
+    let mut behaviors = the_gun_under_both_spellings();
+    let mut instance = instance(&swap_root(), &mut clips());
+    let log = SharedBuffer::default();
+    let guard = log.capture("warn");
+
+    for spelling in [GUN, MESHES_RELATIVE_GUN] {
+        instance
+            .swap_graph(spelling, &mut behaviors, &mut clips())
+            .unwrap();
+    }
+
+    drop(guard);
+    assert_eq!(log.drain().trim(), GUN_PAYLOAD_WARNING);
+}
+
+#[test]
+fn one_file_asked_for_by_two_spellings_is_read_and_compiled_once() {
+    let mut behaviors = the_gun_under_both_spellings();
+    let mut instance = instance(&swap_root(), &mut clips());
+
+    for spelling in [GUN, MESHES_RELATIVE_GUN] {
+        instance
+            .swap_graph(spelling, &mut behaviors, &mut clips())
+            .unwrap();
+    }
+
+    assert_eq!(behaviors.reads.get(), 1);
+}
+
+#[test]
+fn the_payloads_of_two_graphs_asked_for_by_one_name_in_two_units_are_each_logged() {
+    let log = SharedBuffer::default();
+    let guard = log.capture("warn");
+
+    for unit in ["unit-a", "unit-b"] {
+        let mut behaviors = UnitBehaviors::new(unit, gun_with_a_payload());
+        instance(&swap_root(), &mut clips())
+            .swap_graph(GUN, &mut behaviors, &mut clips())
+            .unwrap();
+    }
+
+    drop(guard);
+    let log = log.drain();
+    assert_eq!(
+        log.lines().map(str::trim).collect::<Vec<_>>(),
+        [GUN_PAYLOAD_WARNING, GUN_PAYLOAD_WARNING]
+    );
 }

@@ -1,5 +1,6 @@
 use super::*;
-use crate::anim::behavior::{Issue, NodeLabel};
+use crate::anim::behavior::format::BehaviorFile;
+use crate::anim::behavior::{DroppedPayload, Issue, NodeLabel};
 
 fn issues(behavior: &CompiledBehavior) -> Vec<(Option<String>, Issue)> {
     behavior
@@ -189,4 +190,57 @@ fn a_file_of_another_schema_is_rejected() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("schema 2"), "{error}");
+}
+
+#[test]
+fn the_payloads_of_events_are_counted_per_event_name_with_the_first_as_example() {
+    let mut graph = Graph::new("Behaviors/Loud.hkx");
+    let play = graph.event("SoundPlay");
+    let stop = graph.event("SoundStop");
+    let open_clip = graph.sequence("OpenClip", "Idle");
+    let open = graph.state("open", 0, open_clip, vec![]);
+    let closed_clip = graph.sequence("ClosedClip", "Idle");
+    let closed = graph.state("closed", 1, closed_clip, vec![]);
+    let machine = graph.machine("M", &[open, closed], 0, vec![]);
+    let mut document = graph.json(machine);
+    let [open, closed] = [open, closed].map(|state| usize::try_from(state).unwrap());
+    document["nodes"][open]["fields"]["enterNotifyEvents"] =
+        json!([{ "id": play, "payload": "OpenLP" }]);
+    document["nodes"][open]["fields"]["exitNotifyEvents"] =
+        json!([{ "id": stop, "payload": "OpenLP" }]);
+    document["nodes"][closed]["fields"]["enterNotifyEvents"] = json!([
+        { "id": play, "payload": "CloseLP.Node" },
+        { "id": stop, "payload": null },
+        { "id": stop, "payload": "" }
+    ]);
+    let file: BehaviorFile = serde_json::from_value(document).unwrap();
+
+    let behavior = compiled(&file, &mut TestBehaviors::default());
+
+    let dropped = |event: &str, count, example: &str| DroppedPayload {
+        event: event.to_owned(),
+        count,
+        example: example.to_owned(),
+    };
+    assert_eq!(
+        behavior.dropped_payloads(),
+        [
+            dropped("SoundPlay", 2, "OpenLP"),
+            dropped("SoundStop", 1, "OpenLP")
+        ]
+    );
+}
+
+#[test]
+fn a_graph_whose_events_carry_no_payload_drops_none() {
+    let mut graph = Graph::new("Behaviors/Quiet.hkx");
+    let entered = graph.event("Entered");
+    let clip = graph.sequence("IdleClip", "Idle");
+    let idle = graph.state("idle", 0, clip, vec![]);
+    graph.notify_on_enter(idle, entered);
+    let machine = graph.machine("M", &[idle], 0, vec![]);
+
+    let behavior = compiled(&graph.file(machine), &mut TestBehaviors::default());
+
+    assert_eq!(behavior.dropped_payloads(), []);
 }

@@ -503,7 +503,7 @@ impl PhysicsContext {
 
     /// The packing `pack_ref_key` gave `ref_key`, without interning its plugin: `None` when no
     /// collider can carry it (a plugin no placement registered, a key outside the scheme).
-    fn packed_ref_key(&self, ref_key: &str) -> Option<u128> {
+    pub(super) fn packed_ref_key(&self, ref_key: &str) -> Option<u128> {
         let (form_id, plugin) = split_ref_key(ref_key)?;
         let slot = self.plugin_index.get(plugin)?;
         Some(pack_ref(form_id, *slot))
