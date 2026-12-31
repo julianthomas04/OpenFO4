@@ -35,6 +35,7 @@ fn stage_set(quest: &str, stage: u16, entries: &[u32]) -> QuestEvent {
         quest: qk(quest),
         stage,
         entries: entries.to_vec(),
+        startup: false,
     }
 }
 
@@ -78,8 +79,8 @@ fn a_start_fills_the_aliases_then_reports_the_start_then_sets_the_startup_stages
             filled(Q1, 7, R1),
             filled(Q1, 3, R2),
             started(Q1),
-            stage_set(Q1, 10, &[0]),
-            stage_set(Q1, 20, &[]),
+            startup_stage_set(Q1, 10, &[0]),
+            startup_stage_set(Q1, 20, &[]),
         ]
     );
     assert_eq!(
@@ -286,7 +287,7 @@ fn resetting_a_running_start_game_quest_stops_it_reports_the_reset_and_starts_it
             QuestEvent::Stopped { quest: qk(Q1) },
             QuestEvent::Reset { quest: qk(Q1) },
             started(Q1),
-            stage_set(Q1, 10, &[]),
+            startup_stage_set(Q1, 10, &[]),
         ]
     );
 }
@@ -384,4 +385,22 @@ fn a_new_game_starts_the_start_game_quests_by_priority_then_key_and_returns_the_
     );
     assert_eq!(harness.events(), [started(Q3), started(Q1)]);
     assert!(!harness.state("000804:Test.esm").is_running());
+}
+
+#[test]
+fn only_the_stages_a_start_sets_as_startup_stages_are_marked_as_such() {
+    let record = with_stage(with_stage(quest(Q1, 0), 5, STARTUP, vec![]), 10, 0, vec![]);
+    let mut harness = Harness::plain(vec![record]);
+
+    harness.start(Q1).unwrap();
+    harness.set_stage(Q1, 10).unwrap();
+
+    assert_eq!(
+        harness.events(),
+        [
+            started(Q1),
+            startup_stage_set(Q1, 5, &[]),
+            stage_set(Q1, 10, &[]),
+        ]
+    );
 }

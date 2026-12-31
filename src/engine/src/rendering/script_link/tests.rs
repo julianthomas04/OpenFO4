@@ -4823,6 +4823,7 @@ mod quest_events {
             function: "Take".to_owned(),
             args: vec![EventArg::Int(7)],
             cause: super::super::Cause::Engine,
+            stage_of: None,
         });
 
         assert_eq!(texts(&mut link), [message("7")]);
@@ -8583,3 +8584,5 @@ mod sound_wait {
         );
     }
 }
+
+mod startup_hold;

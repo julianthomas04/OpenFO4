@@ -42,11 +42,13 @@ pub enum QuestEvent {
         target: AliasTarget,
     },
     /// A stage was set. `entries` are the indices (0-based, record order) of the stage's log
-    /// entries whose conditions passed.
+    /// entries whose conditions passed. `startup` is whether the quest's start set it as one of
+    /// its startup stages.
     StageSet {
         quest: QuestKey,
         stage: u16,
         entries: Vec<u32>,
+        startup: bool,
     },
 }
 

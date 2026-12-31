@@ -176,6 +176,7 @@ impl QuestSystem {
             quest: key.clone(),
             stage: index,
             entries: passed.iter().map(|entry| entry.index).collect(),
+            startup: source == StageSource::Startup,
         });
         let shown = rules::shown_log_entry(&passed);
         let state = self.states.entry(key.clone()).or_default();

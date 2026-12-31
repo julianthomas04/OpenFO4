@@ -45,6 +45,15 @@ pub(super) const FAILS: u32 = 0x2;
 pub(super) const RESERVES: u32 = 0x1;
 pub(super) const OPTIONAL: u32 = 0x2;
 
+pub(super) fn startup_stage_set(quest: &str, stage: u16, entries: &[u32]) -> QuestEvent {
+    QuestEvent::StageSet {
+        quest: qk(quest),
+        stage,
+        entries: entries.to_vec(),
+        startup: true,
+    }
+}
+
 pub(super) fn qk(quest: &str) -> QuestKey {
     QuestKey::new(quest)
 }

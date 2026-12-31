@@ -12,6 +12,7 @@ fn stage_set(quest: &str, stage: u16, entries: &[u32]) -> QuestEvent {
         quest: qk(quest),
         stage,
         entries: entries.to_vec(),
+        startup: false,
     }
 }
 

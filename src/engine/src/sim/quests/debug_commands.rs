@@ -47,6 +47,24 @@ pub enum DebugQuestCommand {
     Dump(PathBuf),
 }
 
+impl DebugQuestCommand {
+    /// The quest the command names, as typed.
+    pub fn quest(&self) -> Option<&str> {
+        match self {
+            Self::Start(quest)
+            | Self::Stop(quest)
+            | Self::CompleteQuest(quest)
+            | Self::FailQuest(quest)
+            | Self::SetActive(quest)
+            | Self::SetStage { quest, .. }
+            | Self::ShowObjective { quest, .. }
+            | Self::CompleteObjective { quest, .. }
+            | Self::FailObjective { quest, .. } => Some(quest),
+            Self::Wait(_) | Self::StoryEvent(_) | Self::Dump(_) => None,
+        }
+    }
+}
+
 /// A story event as typed: references and locations by form key, resolved when it runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DebugStoryEvent {
@@ -422,7 +440,7 @@ impl SimWorld {
         Ok(())
     }
 
-    fn debug_quest(&self, name: &str) -> Result<QuestKey, DebugCommandError> {
+    pub(crate) fn debug_quest(&self, name: &str) -> Result<QuestKey, DebugCommandError> {
         self.quest_key_by_editor_id(name)
             .or_else(|| {
                 let quest = self.quests.catalog().quest(name)?;
@@ -544,6 +562,34 @@ mod tests {
             .into_iter()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    #[test]
+    fn every_command_that_names_a_quest_reports_it_and_the_others_name_none() {
+        let named = ok(
+            "start A; stop B; setstage C 1; showobjective D 2; completeobjective E 3;
+             failobjective F 4; completequest G; failquest H; setactive I",
+        );
+        let unnamed = ok("wait 1; dump out/state.json; storyevent ABCD");
+
+        assert_eq!(
+            named
+                .iter()
+                .map(DebugQuestCommand::quest)
+                .collect::<Vec<_>>(),
+            [
+                Some("A"),
+                Some("B"),
+                Some("C"),
+                Some("D"),
+                Some("E"),
+                Some("F"),
+                Some("G"),
+                Some("H"),
+                Some("I"),
+            ]
+        );
+        assert!(unnamed.iter().all(|command| command.quest().is_none()));
     }
 
     #[test]

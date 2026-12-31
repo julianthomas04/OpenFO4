@@ -5,8 +5,19 @@
 //! re-acquires it on return. A latent native releases the lock for the wait. Waiting never holds a
 //! lock, so stacks cannot deadlock.
 //!
-//! ASSUMED: a call of a global script function counts as a call out of the object (the function
-//! runs without an instance) and releases the lock too.
+//! The public Creation Kit documentation of Papyrus threading ("Threading Notes (Papyrus)", wiki
+//! snapshots of 2022-08-05 and of 2024-12-29 on the Fallout 4 mirror; "Category:Latent Functions",
+//! snapshot of 2024-12-29) says that a thread making an external call potentially releases the lock
+//! on its own script instance while the call runs, that a latent call such as `Utility.Wait` does
+//! too, and that which calls are the exceptions is not predictable. This scheduler releases the lock
+//! when the top frame belongs to another instance or to none (a scripted function of another
+//! object, a global function) and when a stack suspends. A native that does not suspend runs inline
+//! in the caller's frame and keeps it.
+//!
+//! ASSUMED: non-suspending natives keep the lock; calls on the caller's own self keep it (the page
+//! shows this by example only); for members a script inherits from its native parent the page
+//! contradicts itself. Waiters are served first come, first served (the page says both
+//! "unpredictable" and "usually first in, first out").
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -25,7 +36,7 @@ use super::value::{self, Value};
 
 /// A script stack. Ids are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct StackId(pub u64);
+pub struct StackId(pub(crate) u64);
 
 /// Identifies a latent native call the host completes with [`super::ScriptVm::complete_latent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -394,6 +405,7 @@ impl Machine {
         if let Some(instance) = stack.init_of {
             self.complete_init(instance);
         }
+        self.finished.push(stack.id);
         drop(stack);
         self.release_unreferenced_layers();
     }
@@ -828,6 +840,98 @@ mod tests {
         assert_eq!(traces(&harness.run_for(1.0, 1000)), ["a2"]);
     }
 
+    /// Whether the instance of the object the native is called on has a stack holding its lock.
+    fn lock_held(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+        let instance = call.self_instance()?;
+        let held = call
+            .world
+            .instances
+            .get(instance)
+            .is_some_and(|found| found.lock_owner.is_some());
+        Ok(NativeOutcome::Return(Value::Bool(held)))
+    }
+
+    const GAUGE: &[NativeEntry] = &[NativeEntry {
+        script: "Sequencer",
+        function: "LockHeld",
+        call: lock_held,
+    }];
+
+    /// `f` followed by a trace of whether the lock of the instance `who` is held.
+    fn report_lock(f: FunctionBuilder, who: &str) -> FunctionBuilder {
+        f.ensure_local("held", "Bool")
+            .method("LockHeld", id(who), "held", vec![])
+            .trace(id("held"))
+    }
+
+    fn sequencer(run: FunctionBuilder) -> ObjectBuilder {
+        script("Sequencer")
+            .parent("ObjectReference")
+            .variable("::Other_var", "Helper", none())
+            .auto_property("Other", "Helper", "::Other_var")
+            .function(func("LockHeld").native().returns("Bool"))
+            .function(run)
+    }
+
+    /// The runs of `Run` on [`REF`], whose first report is its own function's: the lock is held
+    /// there, and a native that does not suspend does not release it.
+    fn reports_of_run(scripts: Scripts) -> Vec<String> {
+        let mut harness = Harness::with_natives(scripts, GAUGE);
+        harness.attach("helper", "Helper");
+        let other = parse_properties(
+            r#"[{"name": "Other", "type": "object", "value": {"form_key": "helper", "alias": -1}}]"#,
+        )
+        .unwrap();
+        harness.attach_with(REF, "Sequencer", &other);
+        harness.post("Run", REF, &[]);
+        traces(&harness.run())
+    }
+
+    fn helper_with(function: FunctionBuilder) -> ObjectBuilder {
+        script("Helper")
+            .parent("ObjectReference")
+            .function(function)
+    }
+
+    #[test]
+    fn a_stack_in_a_global_function_does_not_hold_the_lock_of_the_instance_it_came_from() {
+        let touch = report_lock(func("Touch").global().param("who", "Sequencer"), "who");
+        let run = report_lock(func("Run"), "self").global_call(
+            "Probe",
+            "Touch",
+            "::nonevar",
+            vec![id("self")],
+        );
+
+        let reports = reports_of_run(
+            Scripts::with_base_types()
+                .add(script("Probe").function(touch))
+                .add(helper_with(func("Unused")))
+                .add(sequencer(run)),
+        );
+
+        assert_eq!(reports, ["True", "False"]);
+    }
+
+    #[test]
+    fn a_stack_in_a_function_of_another_object_does_not_hold_the_lock_of_the_instance_it_came_from()
+    {
+        let report = report_lock(func("Report").param("who", "Sequencer"), "who");
+        let run = report_lock(func("Run"), "self").method(
+            "Report",
+            id("::Other_var"),
+            "::nonevar",
+            vec![id("self")],
+        );
+
+        let reports = reports_of_run(
+            Scripts::with_base_types()
+                .add(helper_with(report))
+                .add(sequencer(run)),
+        );
+
+        assert_eq!(reports, ["True", "False"]);
+    }
     #[test]
     fn a_call_cycle_between_two_objects_completes() {
         let a = script("A")

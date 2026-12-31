@@ -15,7 +15,7 @@ use super::machine::{ErrorKind, Machine};
 use super::name::Name;
 use super::natives::NativeTable;
 use super::properties::PropertyInput;
-use super::scheduler::{Budget, LatentToken, Origin, TimeBudget};
+use super::scheduler::{Budget, LatentToken, Origin, StackId, TimeBudget};
 use super::value::Value;
 use super::variables::WorldVariables;
 
@@ -275,7 +275,7 @@ impl ScriptVm {
         function: &str,
         args: &[Value],
         origin: Origin,
-    ) -> Result<(), CallError> {
+    ) -> Result<StackId, CallError> {
         let (script, name) = (Name::new(script), Name::new(function));
         let world = &self.machine.world;
         let instance = world.forms.find(form).and_then(|handle| {
@@ -327,9 +327,14 @@ impl ScriptVm {
             instance: Some(instance),
             self_value: self.machine.instance_object(instance),
         };
-        self.machine
-            .spawn_call(callee, values, origin.is_game_start());
-        Ok(())
+        Ok(self
+            .machine
+            .spawn_call(callee, values, origin.is_game_start()))
+    }
+
+    /// The stacks that ended since the last call, whether they finished, failed or were removed.
+    pub fn take_finished_stacks(&mut self) -> Vec<StackId> {
+        std::mem::take(&mut self.machine.finished)
     }
 
     /// The host latent calls whose waiting stack ended (its object's scripts were removed) since
@@ -686,7 +691,7 @@ mod tests {
             Origin::Engine,
         );
 
-        assert_eq!(started, Ok(()));
+        assert!(started.is_ok(), "{started:?}");
         assert_eq!(harness.vm.stats().stacks_alive, 1);
         assert_eq!(traces(&harness.run()), ["7"]);
     }
@@ -710,6 +715,64 @@ mod tests {
             assert!(format!("{refused:?}").starts_with(expected), "{refused:?}");
         }
         assert_eq!(harness.vm.stats().stacks_alive, 0);
+    }
+
+    /// `T` on [`REF`] with `Pause`, which waits for one second and then traces.
+    fn pausing_harness() -> Harness {
+        let builder = script("T")
+            .parent("ObjectReference")
+            .function(crate::papyrus::test_vm::wait(func("Pause"), 1.0).trace(string("done")));
+        let mut harness = Harness::new(Scripts::with_base_types().add(builder));
+        harness.attach(REF, "T");
+        harness.run();
+        harness.vm.take_finished_stacks();
+        harness
+    }
+
+    fn start_pause(harness: &mut Harness) -> crate::papyrus::StackId {
+        harness
+            .vm
+            .call_function(&identity(REF), "t", "pause", &[], Origin::Engine)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_stack_is_reported_once_when_it_finishes_and_not_while_it_waits() {
+        let mut harness = pausing_harness();
+        let stack = start_pause(&mut harness);
+
+        harness.run();
+        assert_eq!(harness.vm.take_finished_stacks(), []);
+
+        harness.run_for(2.0, 1000);
+        assert_eq!(harness.vm.take_finished_stacks(), [stack]);
+        assert_eq!(harness.vm.take_finished_stacks(), []);
+    }
+
+    #[test]
+    fn a_stack_ended_by_removing_its_forms_scripts_is_reported_as_finished() {
+        let mut harness = pausing_harness();
+        let stack = start_pause(&mut harness);
+        harness.run();
+
+        harness.vm.detach(&identity(REF));
+
+        assert_eq!(harness.vm.take_finished_stacks(), [stack]);
+    }
+
+    #[test]
+    fn call_function_names_distinct_stacks_and_each_one_is_reported() {
+        let mut harness = pausing_harness();
+        let first = start_pause(&mut harness);
+        let second = start_pause(&mut harness);
+
+        harness.run();
+        harness.run_for(2.0, 1000);
+
+        assert_ne!(first, second);
+        let mut finished = harness.vm.take_finished_stacks();
+        finished.sort();
+        assert_eq!(finished, [first, second]);
     }
 
     fn variable_harness() -> Harness {

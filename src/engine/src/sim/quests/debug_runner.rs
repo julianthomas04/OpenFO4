@@ -23,11 +23,20 @@ impl DebugFrame {
         self.world_shown && !self.paused
     }
 
-    /// The seconds the frame adds to the game time and to a `wait`: none for a frame that does
-    /// not count or a frame time that is not a positive number.
-    fn counted_seconds(self) -> f64 {
-        if self.counts() && self.dt.is_finite() && self.dt > 0.0 {
+    /// The seconds the frame took: none for a frame time that is not a positive number.
+    fn elapsed_seconds(self) -> f64 {
+        if self.dt.is_finite() && self.dt > 0.0 {
             f64::from(self.dt)
+        } else {
+            0.0
+        }
+    }
+
+    /// The seconds the frame adds to the game time and to a `wait`: none for a frame that does
+    /// not count.
+    fn counted_seconds(self) -> f64 {
+        if self.counts() {
+            self.elapsed_seconds()
         } else {
             0.0
         }
@@ -53,9 +62,22 @@ fn gate_open(after_wait: bool, leading: LeadingGate, frame: DebugFrame) -> bool 
     }
 }
 
+/// The seconds of frame time a held command waits for its target before it runs anyway. A bound of
+/// this debug tool, not a game value: in the logs of our own engine, the startup fragments of the
+/// slowest start ended 23.13 s after the new game began.
+pub const HOLD_GIVE_UP_SECONDS: f64 = 60.0;
+
+/// The seconds of frame time between two log lines about a held command.
+pub const HOLD_WARN_INTERVAL_SECONDS: f64 = 10.0;
+
 /// Where a command runs.
 pub trait DebugCommandTarget {
     fn run_command(&mut self, command: &DebugQuestCommand) -> Result<(), DebugCommandError>;
+
+    /// Why the target is not ready for command yet, or None when it is.
+    fn held_by(&self, _command: &DebugQuestCommand) -> Option<String> {
+        None
+    }
 }
 
 impl DebugCommandTarget for SimWorld {
@@ -78,6 +100,15 @@ pub struct DebugQuestRunner {
     wait_left: Option<f64>,
     frames: u64,
     game_seconds: f64,
+    hold: Option<Hold>,
+}
+
+/// A command the target holds back, and for how long.
+#[derive(Debug, Default)]
+struct Hold {
+    /// The seconds of frame time, whether or not the world is shown.
+    seconds: f64,
+    next_warning: f64,
 }
 
 impl DebugQuestRunner {
@@ -93,6 +124,7 @@ impl DebugQuestRunner {
             wait_left: None,
             frames: 0,
             game_seconds: 0.0,
+            hold: None,
         }
     }
 
@@ -103,7 +135,11 @@ impl DebugQuestRunner {
     pub fn tick(&mut self, target: &mut impl DebugCommandTarget, frame: DebugFrame) {
         self.game_seconds += frame.counted_seconds();
         self.advance_wait(frame);
+        let mut frame_time_unspent = true;
         while self.wait_left.is_none() && gate_open(self.after_wait, self.leading, frame) {
+            if self.is_held(target, frame, &mut frame_time_unspent) {
+                break;
+            }
             let Some(step) = self.steps.pop_front() else {
                 break;
             };
@@ -122,6 +158,45 @@ impl DebugQuestRunner {
             }
         }
         self.frames += 1;
+    }
+
+    /// Whether the next command waits for its target. A command that waited for `HOLD_GIVE_UP_SECONDS`
+    /// is let go with an error in the log. The frame's time counts for the first hold looked at in a
+    /// tick only: a hold that starts after a command ran in the same tick starts at zero.
+    fn is_held(
+        &mut self,
+        target: &impl DebugCommandTarget,
+        frame: DebugFrame,
+        frame_time_unspent: &mut bool,
+    ) -> bool {
+        let Some(Ok(command)) = self.steps.front() else {
+            self.hold = None;
+            return false;
+        };
+        let Some(reason) = target.held_by(command) else {
+            self.hold = None;
+            return false;
+        };
+        let hold = self.hold.get_or_insert_with(Hold::default);
+        if std::mem::take(frame_time_unspent) {
+            hold.seconds += frame.elapsed_seconds();
+        }
+        if hold.seconds >= HOLD_GIVE_UP_SECONDS {
+            tracing::error!(
+                "quests: debug command {command:?} still waited for {reason} after {:.1} s and runs now",
+                hold.seconds
+            );
+            self.hold = None;
+            return false;
+        }
+        if hold.seconds >= hold.next_warning {
+            tracing::warn!(
+                "quests: debug command {command:?} waits for {reason}, {:.1} s so far",
+                hold.seconds
+            );
+            hold.next_warning = hold.seconds + HOLD_WARN_INTERVAL_SECONDS;
+        }
+        true
     }
 
     fn advance_wait(&mut self, frame: DebugFrame) {
@@ -155,6 +230,7 @@ impl DebugQuestRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::test_support::SharedBuffer;
 
     #[derive(Default)]
     struct Recorder {
@@ -313,5 +389,215 @@ mod tests {
             assert_eq!(recorder.ran, [], "dt {dt}");
             assert!(!runner.is_finished(), "dt {dt}");
         }
+    }
+
+    const HOLD_REASON: &str = "2 startup fragment calls queued, 1 stacks running";
+
+    /// Holds the commands that name `Alpha` while `held` is set.
+    #[derive(Default)]
+    struct Gated {
+        held: bool,
+        ran: Vec<DebugQuestCommand>,
+    }
+
+    impl DebugCommandTarget for Gated {
+        fn run_command(&mut self, command: &DebugQuestCommand) -> Result<(), DebugCommandError> {
+            self.ran.push(command.clone());
+            Ok(())
+        }
+
+        fn held_by(&self, command: &DebugQuestCommand) -> Option<String> {
+            (self.held && command.quest() == Some("Alpha")).then(|| HOLD_REASON.to_owned())
+        }
+    }
+
+    fn set_stage(quest: &str, stage: i32) -> DebugQuestCommand {
+        DebugQuestCommand::SetStage {
+            quest: quest.into(),
+            stage,
+        }
+    }
+
+    fn held_for(seconds: f64) -> DebugFrame {
+        DebugFrame {
+            dt: seconds as f32,
+            ..HIDDEN
+        }
+    }
+
+    #[test]
+    fn a_command_waits_while_its_target_holds_it_and_runs_on_the_first_frame_it_does_not() {
+        let mut runner = DebugQuestRunner::new("setstage Alpha 5");
+        let mut target = Gated {
+            held: true,
+            ..Gated::default()
+        };
+
+        runner.tick(&mut target, SHOWN);
+        runner.tick(&mut target, SHOWN);
+        assert_eq!(target.ran, []);
+        assert!(!runner.is_finished());
+
+        target.held = false;
+        runner.tick(&mut target, SHOWN);
+
+        assert_eq!(target.ran, [set_stage("Alpha", 5)]);
+        assert!(runner.is_finished());
+    }
+
+    #[test]
+    fn a_held_command_holds_back_the_commands_after_it_in_written_order() {
+        let mut runner = DebugQuestRunner::new("setstage Alpha 5; start Beta; setstage Alpha 6");
+        let mut target = Gated {
+            held: true,
+            ..Gated::default()
+        };
+
+        runner.tick(&mut target, SHOWN);
+        assert_eq!(target.ran, []);
+
+        target.held = false;
+        runner.tick(&mut target, SHOWN);
+
+        assert_eq!(
+            target.ran,
+            [set_stage("Alpha", 5), start("Beta"), set_stage("Alpha", 6)]
+        );
+    }
+
+    #[test]
+    fn a_command_the_target_does_not_hold_runs_at_once() {
+        let mut runner = DebugQuestRunner::new("start Beta; wait 0");
+        let mut target = Gated {
+            held: true,
+            ..Gated::default()
+        };
+
+        runner.tick(&mut target, SHOWN);
+
+        assert_eq!(target.ran, [start("Beta")]);
+    }
+
+    #[test]
+    fn the_hold_ends_after_the_give_up_time_of_frame_time_whether_or_not_the_world_is_shown() {
+        let mut runner = DebugQuestRunner::new("setstage Alpha 5");
+        let mut target = Gated {
+            held: true,
+            ..Gated::default()
+        };
+
+        runner.tick(&mut target, held_for(HOLD_GIVE_UP_SECONDS - 1.0));
+        assert_eq!(target.ran, [], "one second short");
+
+        runner.tick(&mut target, DebugFrame { dt: 1.0, ..PAUSED });
+
+        assert_eq!(target.ran, [set_stage("Alpha", 5)]);
+    }
+
+    #[test]
+    fn the_next_held_command_gets_its_own_give_up_time() {
+        let mut runner = DebugQuestRunner::new("setstage Alpha 5; setstage Alpha 6");
+        let mut target = Gated {
+            held: true,
+            ..Gated::default()
+        };
+
+        runner.tick(&mut target, held_for(HOLD_GIVE_UP_SECONDS));
+        assert_eq!(target.ran, [set_stage("Alpha", 5)]);
+
+        runner.tick(&mut target, held_for(1.0));
+        assert_eq!(
+            target.ran,
+            [set_stage("Alpha", 5)],
+            "the clock started anew"
+        );
+
+        runner.tick(&mut target, held_for(HOLD_GIVE_UP_SECONDS));
+        assert_eq!(target.ran, [set_stage("Alpha", 5), set_stage("Alpha", 6)]);
+    }
+
+    #[test]
+    fn a_hold_the_target_ended_does_not_count_toward_the_next_command() {
+        let mut runner = DebugQuestRunner::new("setstage Alpha 5; wait 0; setstage Alpha 6");
+        let mut target = Gated {
+            held: true,
+            ..Gated::default()
+        };
+        runner.tick(&mut target, held_for(HOLD_GIVE_UP_SECONDS - 1.0));
+        target.held = false;
+        runner.tick(&mut target, SHOWN);
+
+        target.held = true;
+        runner.tick(&mut target, DebugFrame { dt: 1.0, ..SHOWN });
+        assert_eq!(target.ran, [set_stage("Alpha", 5)], "its own clock");
+
+        let rest = (HOLD_GIVE_UP_SECONDS - 1.0) as f32;
+        runner.tick(&mut target, DebugFrame { dt: rest, ..SHOWN });
+        assert_eq!(
+            target.ran,
+            [set_stage("Alpha", 5), set_stage("Alpha", 6)],
+            "the clock ran since the third tick"
+        );
+    }
+
+    #[test]
+    fn a_frame_time_that_is_not_a_positive_number_adds_nothing_to_the_hold() {
+        for dt in [f32::NAN, -1.0e9, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut runner = DebugQuestRunner::new("setstage Alpha 5");
+            let mut target = Gated {
+                held: true,
+                ..Gated::default()
+            };
+
+            runner.tick(&mut target, DebugFrame { dt, ..SHOWN });
+            runner.tick(&mut target, DebugFrame { dt, ..SHOWN });
+
+            assert_eq!(target.ran, [], "dt {dt}");
+        }
+    }
+
+    #[test]
+    fn giving_up_is_an_error_naming_the_command_and_what_was_left() {
+        let log = SharedBuffer::default();
+        let _capture = log.capture("error");
+        let mut runner = DebugQuestRunner::new("setstage Alpha 5");
+        let mut target = Gated {
+            held: true,
+            ..Gated::default()
+        };
+
+        runner.tick(&mut target, held_for(HOLD_GIVE_UP_SECONDS));
+
+        let logged = log.drain();
+        assert!(logged.contains("Alpha"), "{logged}");
+        assert!(logged.contains(HOLD_REASON), "{logged}");
+        assert!(logged.contains("ERROR"), "{logged}");
+    }
+
+    #[test]
+    fn a_hold_is_a_warning_on_its_first_frame_and_then_once_per_interval() {
+        let log = SharedBuffer::default();
+        let _capture = log.capture("warn");
+        let mut runner = DebugQuestRunner::new("setstage Alpha 5");
+        let mut target = Gated {
+            held: true,
+            ..Gated::default()
+        };
+
+        runner.tick(&mut target, held_for(1.0));
+        assert_eq!(log.drain().matches(HOLD_REASON).count(), 1, "first frame");
+
+        runner.tick(&mut target, held_for(1.0));
+        assert_eq!(
+            log.drain().matches(HOLD_REASON).count(),
+            0,
+            "inside the interval"
+        );
+
+        runner.tick(&mut target, held_for(HOLD_WARN_INTERVAL_SECONDS));
+        let logged = log.drain();
+        assert_eq!(logged.matches(HOLD_REASON).count(), 1, "{logged}");
+        assert!(logged.contains("WARN"), "{logged}");
+        assert!(!logged.contains("ERROR"), "{logged}");
     }
 }

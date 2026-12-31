@@ -148,6 +148,7 @@ impl ScriptLink {
                 function: fragment.function.clone(),
                 args: Vec::new(),
                 cause: Cause::Engine,
+                stage_of: None,
             }));
         self.scenes.attached.insert(scene.to_owned())
     }

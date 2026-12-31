@@ -67,10 +67,7 @@ impl ScriptLink {
         if !self.enabled {
             return;
         }
-        let work = self
-            .quest_events
-            .drain(sim, &mut InstructionBudget::new(0), usize::MAX);
-        self.queue.extend(work);
+        self.queue_quest_events(&mut InstructionBudget::new(0), sim, usize::MAX);
     }
 
     /// The start-game quests started: the scripts are released once the events of the begin are

@@ -25,6 +25,7 @@ fn stage_set(quest: &str, stage: u16, entries: &[u32]) -> QuestEvent {
         quest: qk(quest),
         stage,
         entries: entries.to_vec(),
+        startup: false,
     }
 }
 
@@ -88,8 +89,8 @@ fn a_start_fills_in_record_order_not_id_order_with_one_event_per_collection_elem
             filled(Q1, 4, R2),
             filled(Q1, 2, "000904:Test.esm"),
             started(Q1),
-            stage_set(Q1, 5, &[]),
-            stage_set(Q1, 20, &[]),
+            startup_stage_set(Q1, 5, &[]),
+            startup_stage_set(Q1, 20, &[]),
         ]
     );
 }
@@ -172,8 +173,8 @@ fn a_reset_of_a_running_quest_gives_the_full_stop_sequence_then_reset_then_the_f
             filled(Q1, 4, R2),
             filled(Q1, 2, "000904:Test.esm"),
             started(Q1),
-            stage_set(Q1, 5, &[]),
-            stage_set(Q1, 20, &[]),
+            startup_stage_set(Q1, 5, &[]),
+            startup_stage_set(Q1, 20, &[]),
         ]
     );
 }
@@ -192,7 +193,11 @@ fn a_stage_set_on_a_stopped_quest_gives_the_start_sequence_then_the_stage_sequen
 
     assert_eq!(
         harness.events(),
-        [started(Q1), stage_set(Q1, 5, &[]), stage_set(Q1, 10, &[0])]
+        [
+            started(Q1),
+            startup_stage_set(Q1, 5, &[]),
+            stage_set(Q1, 10, &[0])
+        ]
     );
     assert_eq!(
         harness.notices(),
@@ -213,7 +218,11 @@ fn a_startup_stage_set_on_a_stopped_quest_with_repeated_stages_runs_twice() {
 
     assert_eq!(
         harness.events(),
-        [started(Q1), stage_set(Q1, 5, &[]), stage_set(Q1, 5, &[])]
+        [
+            started(Q1),
+            startup_stage_set(Q1, 5, &[]),
+            stage_set(Q1, 5, &[])
+        ]
     );
 }
 

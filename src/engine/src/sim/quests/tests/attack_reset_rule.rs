@@ -14,6 +14,7 @@ fn stage_set(stage: u16) -> QuestEvent {
         quest: qk(Q1),
         stage,
         entries: Vec::new(),
+        startup: false,
     }
 }
 
