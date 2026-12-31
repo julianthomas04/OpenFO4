@@ -288,7 +288,9 @@ impl PlayerState {
             hp_max: PLACEHOLDER_MAX_HP,
             ap: PLACEHOLDER_MAX_AP,
             ap_max: PLACEHOLDER_MAX_AP,
-            motion: CharacterMotion::new(PLAYER_SHAPE, WALKING_LIMITS).seeing_npc_bodies(),
+            motion: CharacterMotion::new(PLAYER_SHAPE, WALKING_LIMITS)
+                .seeing_npc_bodies()
+                .omitting_ragdoll_props(),
             npc_body_contacts: Vec::new(),
         }
     }
@@ -506,6 +508,29 @@ fn move_toward(v: f32, target: f32, delta: f32) -> f32 {
     }
 }
 
+/// The further colliders the capsule of a player placed in furniture overlaps, which the step
+/// leaves out as well.
+fn log_furniture_placement(state: &PlayerState, physics: &PhysicsContext, marker: Vec3) {
+    let no_bodies = RigidBodySet::new();
+    let overlapped: Vec<String> = state
+        .motion
+        .colliders_overlapped_while_occupying(physics, None, &no_bodies, state.pos)
+        .into_iter()
+        .filter_map(|handle| physics.world.colliders.get(handle))
+        .map(|collider| {
+            physics
+                .ref_id_of(collider.user_data)
+                .unwrap_or_else(|| "unattributed".to_owned())
+        })
+        .collect();
+    tracing::debug!(
+        "sim: placed in furniture: marker {marker}, capsule centre {}, further colliders the \
+         capsule overlaps, which the step leaves out as well: {overlapped:?}; {:?}",
+        state.pos,
+        state.motion.occupied_furniture()
+    );
+}
+
 pub(crate) fn step_player(
     state: &mut PlayerState,
     input: &PlayerInput,
@@ -547,6 +572,9 @@ pub(crate) fn step_player(
         state.spawned = true;
         state.pending_spawn = None;
         physics.sync_player_mirror(state.pos, state.motion.capsule(), true);
+        if state.motion.occupies_furniture() {
+            log_furniture_placement(state, physics, p);
+        }
         return;
     }
     if !state.spawned {
@@ -667,11 +695,16 @@ pub(crate) fn step_player(
     let movement = {
         let _span = tracing::info_span!("sim_char_move").entered();
         let no_bodies = RigidBodySet::new();
-        let scene = state.motion.scene(
+        let support_body = state.support.map(|support| support.body);
+        let overlapped = state.motion.colliders_overlapped_while_occupying(
             physics,
-            state.support.map(|support| support.body),
+            support_body,
             &no_bodies,
+            walk_start,
         );
+        let scene = state
+            .motion
+            .scene_exempting(physics, support_body, &no_bodies, &overlapped);
         let scene = if desired.length() <= ZERO_DESIRED {
             scene.without_support()
         } else {

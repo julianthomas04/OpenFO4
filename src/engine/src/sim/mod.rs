@@ -21,6 +21,7 @@ pub mod dev_equip;
 mod drop_body_log;
 mod dynamic_body;
 mod dynamic_contact;
+mod furniture_exemption;
 pub mod furniture_state;
 pub mod globals;
 pub mod hud;
@@ -1534,7 +1535,11 @@ mod carry_tests;
 #[cfg(test)]
 mod furniture_collision_tests;
 #[cfg(test)]
+mod furniture_sweep_tests;
+#[cfg(test)]
 mod interior_spawn_real_install_tests;
+#[cfg(test)]
+mod mover_scene_ragdoll_legacy_tests;
 #[cfg(test)]
 mod npc_solid_tests;
 #[cfg(test)]

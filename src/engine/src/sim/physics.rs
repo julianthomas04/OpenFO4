@@ -592,7 +592,7 @@ impl PhysicsContext {
     }
 
     /// The REFR form key a collider's `user_data` names, `None` without attribution.
-    fn ref_id_of(&self, user_data: u128) -> Option<String> {
+    pub(super) fn ref_id_of(&self, user_data: u128) -> Option<String> {
         let mut ref_id = String::new();
         self.write_ref_id(user_data, &mut ref_id).then_some(ref_id)
     }

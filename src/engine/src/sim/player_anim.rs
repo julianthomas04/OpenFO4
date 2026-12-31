@@ -858,6 +858,10 @@ mod tests {
     };
     use crate::audio::test_support::SharedBuffer;
     use crate::sim::FurniturePhase as SeatPhase;
+    use crate::sim::furniture_collision_tests::{
+        ELSEWHERE, OVERLAP, SAME_PLACE, SEAT as SEAT_POINT, SETTLE_TICKS, far_away,
+        overlapping_the_seat,
+    };
     use crate::sim::inventory::{InventoryCategory, InventoryItem, ItemDetails, WeaponStats};
     use crate::sim::mouse_look::tests::{original_settings, pitch_of_counts, yaw_of_counts};
     use crate::sim::pipboy::PipBoyAction;
@@ -866,6 +870,7 @@ mod tests {
         SPAWN_AT, flat_world, hold, position, prop_box, running, spawned_at, tick, world_with,
     };
     use crate::sim::{FIXED_DT, MAX_SUBSTEPS_PER_TICK, PlayerInput, SimCommand};
+    use glam::Vec3;
 
     /// The test animator with the original's mouse look settings.
     fn test_animation(weapon_keywords: HashMap<String, Vec<String>>) -> PlayerAnimation {
@@ -1779,18 +1784,48 @@ mod tests {
 
     /// A player seated in `SEAT`, its furniture graph entered by the event the graph declares.
     fn seated_player(animator: ActorAnimator) -> SimWorld {
-        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        seated_player_in(spawned_at(flat_world(), SPAWN_AT), animator, None)
+    }
+
+    /// The player of `sim` seated in `SEAT` as `seated_player` does, after a teleport onto `at`
+    /// first when given: the seat the furniture activation makes, with the world's props around it.
+    fn seated_player_in(mut sim: SimWorld, animator: ActorAnimator, at: Option<Vec3>) -> SimWorld {
         sim.install_player_animation(Box::new(PlayerAnimation::new(
             Box::new(animator),
             HashMap::new(),
             original_settings(),
         )));
         tick(&mut sim, 2);
+        if let Some(pos) = at {
+            sim.apply(SimCommand::TeleportPlayer { pos });
+        }
         sim.apply(SimCommand::SitInFurniture {
             reference: SEAT.to_owned(),
         });
         sim.begin_furniture_animation(&[]);
         sim
+    }
+
+    /// A player seated in `SEAT`, which has no collision, at a point a foreign wall reaches into.
+    fn seated_in_a_foreign_wall(animator: ActorAnimator) -> SimWorld {
+        let world = spawned_at(world_with(&[overlapping_the_seat(), far_away()]), ELSEWHERE);
+        seated_player_in(world, animator, Some(SEAT_POINT))
+    }
+
+    fn assert_pushed_out_of_the_foreign_wall_and_at_rest(sim: &mut SimWorld) {
+        tick(sim, SETTLE_TICKS);
+        let first = position(sim);
+        tick(sim, SETTLE_TICKS);
+        assert!(
+            position(sim).distance(first) <= SAME_PLACE,
+            "{first} then {}",
+            position(sim)
+        );
+        assert!(
+            position(sim).x < SEAT_POINT.x - OVERLAP + SAME_PLACE,
+            "{}",
+            position(sim)
+        );
     }
 
     fn player_in_the_looping_seat() -> SimWorld {
@@ -1935,6 +1970,29 @@ mod tests {
 
     fn ask_for_the_exit_again(sim: &mut SimWorld) {
         sim.release_stalled_furniture_exit();
+    }
+
+    #[test]
+    fn a_foreign_wall_pushes_the_player_out_after_the_exit_clip_ends() {
+        let mut sim = seated_in_a_foreign_wall(seat_test_animator());
+        frames(&mut sim, 1.0);
+        request_the_exit(&mut sim);
+        let ticks = leave_ticks(&mut sim, 2.0 * FURNITURE_EXIT_SECONDS);
+        assert!(!ticks[ticks.len() - 1].occupied, "the player never left");
+
+        assert_pushed_out_of_the_foreign_wall_and_at_rest(&mut sim);
+    }
+
+    #[test]
+    fn a_foreign_wall_pushes_the_player_out_after_a_stalled_exit_is_released() {
+        let mut sim = seated_in_a_foreign_wall(looping_exit_test_animator());
+        frames(&mut sim, 1.0);
+        request_the_exit(&mut sim);
+        frames(&mut sim, 6.0 * TRANSITION_TIMEOUT_SECONDS);
+        ask_for_the_exit_again(&mut sim);
+        assert_eq!(sim.player_furniture(), None);
+
+        assert_pushed_out_of_the_foreign_wall_and_at_rest(&mut sim);
     }
 
     #[test]
