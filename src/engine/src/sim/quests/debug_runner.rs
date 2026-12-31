@@ -55,6 +55,15 @@ pub enum LeadingGate {
 /// The timing of the leading commands the switch uses; the one place that decides it.
 pub const LEADING_GATE: LeadingGate = LeadingGate::NewGame;
 
+/// The commands that parse and run before the first `wait`.
+fn count_leading_commands(steps: &VecDeque<Result<DebugQuestCommand, DebugCommandError>>) -> usize {
+    steps
+        .iter()
+        .take_while(|step| !matches!(step, Ok(DebugQuestCommand::Wait(_))))
+        .filter(|step| step.is_ok())
+        .count()
+}
+
 fn gate_open(after_wait: bool, leading: LeadingGate, frame: DebugFrame) -> bool {
     match (after_wait, leading) {
         (false, LeadingGate::NewGame) => true,
@@ -101,6 +110,8 @@ pub struct DebugQuestRunner {
     frames: u64,
     game_seconds: f64,
     hold: Option<Hold>,
+    /// The leading commands that did not run yet; none for a runner that waits for the world.
+    leading_unrun: usize,
 }
 
 /// A command the target holds back, and for how long.
@@ -117,19 +128,30 @@ impl DebugQuestRunner {
     }
 
     pub fn with_leading_gate(script: &str, leading: LeadingGate) -> Self {
+        let steps: VecDeque<_> = super::debug_commands::parse_debug_script(script).into();
+        let leading_unrun = match leading {
+            LeadingGate::NewGame => count_leading_commands(&steps),
+            LeadingGate::WorldShown => 0,
+        };
         Self {
             leading,
-            steps: super::debug_commands::parse_debug_script(script).into(),
+            steps,
             after_wait: false,
             wait_left: None,
             frames: 0,
             game_seconds: 0.0,
             hold: None,
+            leading_unrun,
         }
     }
 
     pub fn is_finished(&self) -> bool {
         self.steps.is_empty() && self.wait_left.is_none()
+    }
+
+    /// Whether commands before the first `wait` are still to run, without the world shown.
+    pub fn leading_unrun(&self) -> bool {
+        self.leading_unrun > 0
     }
 
     pub fn tick(&mut self, target: &mut impl DebugCommandTarget, frame: DebugFrame) {
@@ -149,7 +171,10 @@ impl DebugQuestRunner {
                     self.wait_left = Some(duration.as_secs_f64());
                     self.log("wait", &format!("{duration:?}"));
                 }
-                Ok(command) => self.run(target, &command),
+                Ok(command) => {
+                    self.run(target, &command);
+                    self.leading_unrun = self.leading_unrun.saturating_sub(1);
+                }
                 Err(error) => tracing::warn!(
                     "quests: debug command failed at frame {}, game time {:.3} s: {error}",
                     self.frames,
@@ -347,6 +372,71 @@ mod tests {
         let ran = ran_after("wait 0; start A", &[SHOWN, HIDDEN, PAUSED, SHOWN]);
 
         assert_eq!(ran, [vec![], vec![], vec![], vec![start("A")]]);
+    }
+
+    fn setstage(quest: &str, stage: i32) -> DebugQuestCommand {
+        DebugQuestCommand::SetStage {
+            quest: quest.into(),
+            stage,
+        }
+    }
+
+    #[test]
+    fn the_leading_commands_are_unrun_until_the_first_tick_runs_them() {
+        let mut runner = DebugQuestRunner::new("setstage Alpha 5; wait 1; setstage Beta 2");
+        let mut recorder = Recorder::default();
+
+        assert!(runner.leading_unrun());
+        runner.tick(&mut recorder, HIDDEN);
+
+        assert_eq!(recorder.ran, [setstage("Alpha", 5)]);
+        assert!(!runner.leading_unrun());
+    }
+
+    #[test]
+    fn the_leading_commands_stay_unrun_while_the_gate_waits_for_the_world() {
+        let mut runner =
+            DebugQuestRunner::with_leading_gate("setstage Alpha 5", LeadingGate::WorldShown);
+        let mut recorder = Recorder::default();
+
+        runner.tick(&mut recorder, HIDDEN);
+
+        assert!(!runner.leading_unrun());
+        assert_eq!(recorder.ran, []);
+    }
+
+    #[test]
+    fn a_script_without_a_runnable_leading_command_has_none_unrun() {
+        for script in [
+            "wait 1; setstage Alpha 5",
+            "frobnicate; wait 1; setstage Alpha 5",
+            "",
+        ] {
+            assert!(!DebugQuestRunner::new(script).leading_unrun(), "{script:?}");
+        }
+    }
+
+    #[test]
+    fn commands_after_the_first_wait_are_not_leading_commands() {
+        let mut runner = DebugQuestRunner::new("start A; wait 0.25; start B");
+        let mut recorder = Recorder::default();
+
+        runner.tick(&mut recorder, SHOWN);
+        let unrun_after_the_first_tick = runner.leading_unrun();
+        runner.tick(&mut recorder, SHOWN);
+
+        assert_eq!(recorder.ran, [start("A"), start("B")]);
+        assert!(!unrun_after_the_first_tick);
+    }
+
+    #[test]
+    fn a_leading_command_that_does_not_parse_does_not_count_and_the_next_one_does() {
+        let mut runner = DebugQuestRunner::new("frobnicate; start A");
+
+        assert!(runner.leading_unrun());
+        runner.tick(&mut Recorder::default(), SHOWN);
+
+        assert!(!runner.leading_unrun());
     }
 
     #[test]

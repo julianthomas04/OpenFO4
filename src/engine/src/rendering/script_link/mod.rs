@@ -1105,6 +1105,21 @@ impl ScriptLink {
         (!reasons.is_empty()).then(|| reasons.join("; "))
     }
 
+    /// Whether work a stage set caused is still on its way: a fragment call of any stage queued or
+    /// running, or events of the quest system not yet turned into work.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the reveal hold that calls it lives on the route lineage"
+        )
+    )]
+    pub(crate) fn stage_work_in_flight(&self, sim: &SimWorld) -> bool {
+        !self.stage_calls.is_idle()
+            || sim.has_queued_quest_script_events()
+            || self.quest_events.has_pending()
+    }
+
     /// Queues the quest system's events the budget lets the frame translate behind the work
     /// already waiting; whether there were any.
     fn queue_quest_events(
