@@ -7,8 +7,9 @@ use crate::random::RandomSource;
 use crate::random::test_support::ScriptedRandom;
 
 use super::effects::{
-    HostForm, HostIdentity, HostView, QuestHost, QuestHostError, QuestResult, ScriptEffect,
-    SitState, SoundHost, SoundRequest, StartedSound, VariableReader,
+    HostForm, HostIdentity, HostInventoryError, HostView, InventoryHost, InventoryResult,
+    QuestHost, QuestHostError, QuestResult, ScriptEffect, SitState, SoundHost, SoundRequest,
+    StartedSound, VariableReader,
 };
 use super::name::Name;
 use super::natives::{NativeEntry, NativeTable};
@@ -217,9 +218,39 @@ fn base_types() -> Vec<ObjectBuilder> {
                     .param("abIgnoreReserved", "Bool"),
             )
             .function(native("SetOpen").param("abOpen", "Bool"))
-            .function(native("GetCurrentLocation").returns("Location")),
+            .function(native("GetCurrentLocation").returns("Location"))
+            .function(
+                native("AddItem")
+                    .param("akItemToAdd", "Form")
+                    .param("aiCount", "Int")
+                    .param("abSilent", "Bool"),
+            )
+            .function(
+                native("RemoveItem")
+                    .param("akItemToRemove", "Form")
+                    .param("aiCount", "Int")
+                    .param("abSilent", "Bool")
+                    .param("akOtherContainer", "ObjectReference"),
+            )
+            .function(
+                native("RemoveAllItems")
+                    .param("akTransferTo", "ObjectReference")
+                    .param("abKeepOwnership", "Bool"),
+            ),
         script("Actor")
             .parent("ObjectReference")
+            .function(
+                native("EquipItem")
+                    .param("akItem", "Form")
+                    .param("abPreventRemoval", "Bool")
+                    .param("abSilent", "Bool"),
+            )
+            .function(
+                native("UnequipItem")
+                    .param("akItem", "Form")
+                    .param("abPreventEquip", "Bool")
+                    .param("abSilent", "Bool"),
+            )
             .function(native("IsInCombat").returns("Bool"))
             .function(native("GetSitState").returns("Int")),
         script("Debug")
@@ -662,6 +693,49 @@ pub struct FakeQuests {
     pub sight: HashSet<(String, String)>,
     /// The known scenes, with whether each plays.
     pub scenes: HashMap<String, bool>,
+    /// What the natives asked of the player's inventory, in order.
+    pub inventory_calls: Vec<InventoryCall>,
+    /// The refusal the inventory answers every call with, when set.
+    pub inventory_refusal: Option<HostInventoryError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InventoryCall {
+    Add { item: String, count: u32 },
+    Remove { item: String, count: u32 },
+    Equip(String),
+    Unequip(String),
+}
+
+impl FakeQuests {
+    fn record(&mut self, call: InventoryCall) -> InventoryResult<()> {
+        self.inventory_calls.push(call);
+        self.inventory_refusal.clone().map_or(Ok(()), Err)
+    }
+}
+
+impl InventoryHost for FakeQuests {
+    fn add_player_item(&mut self, item: &HostIdentity, count: u32) -> InventoryResult<()> {
+        self.record(InventoryCall::Add {
+            item: item.key.clone(),
+            count,
+        })
+    }
+
+    fn remove_player_item(&mut self, item: &HostIdentity, count: u32) -> InventoryResult<()> {
+        self.record(InventoryCall::Remove {
+            item: item.key.clone(),
+            count,
+        })
+    }
+
+    fn equip_player_item(&mut self, item: &HostIdentity) -> InventoryResult<()> {
+        self.record(InventoryCall::Equip(item.key.clone()))
+    }
+
+    fn unequip_player_item(&mut self, item: &HostIdentity) -> InventoryResult<()> {
+        self.record(InventoryCall::Unequip(item.key.clone()))
+    }
 }
 
 impl FakeQuests {

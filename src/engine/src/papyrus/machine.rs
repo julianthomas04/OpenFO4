@@ -158,6 +158,9 @@ pub(crate) struct Diagnostics {
     /// the first of each), for the tests that break the game's script errors down.
     #[cfg(test)]
     pub occurrences: HashMap<(Name, Name, ErrorKind), u64>,
+    /// Every native failure by its message, for the tests that pin which refusals a run may raise.
+    #[cfg(test)]
+    pub native_failures: HashMap<String, u64>,
     /// Calls of implemented natives that did not fail, by script and function.
     #[cfg(test)]
     pub bound_natives: HashMap<(Name, Name), u64>,
@@ -191,6 +194,9 @@ impl Diagnostics {
                 .occurrences
                 .entry((script.clone(), function.clone(), kind))
                 .or_insert(0) += 1;
+            if kind == ErrorKind::NativeFailed {
+                *self.native_failures.entry(message.to_owned()).or_insert(0) += 1;
+            }
         }
         let key = (script.clone(), function.clone(), message.to_owned());
         if self.logged_errors.contains(&key) {

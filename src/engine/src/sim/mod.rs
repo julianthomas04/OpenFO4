@@ -51,6 +51,7 @@ mod ragdoll_tuning;
 pub(crate) mod ready_weapon;
 mod rounded_hull;
 pub mod scenes;
+pub mod script_inventory;
 mod sidecar_hash;
 mod solid_mass;
 mod sound_pose;

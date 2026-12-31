@@ -127,4 +127,41 @@ mod tests {
         let error = body_paths("root", &db, "Nobody", Sex::Male, &[]).unwrap_err();
         assert!(matches!(error, BodyError::Outfit(_)), "{error}");
     }
+
+    #[test]
+    fn what_a_script_equips_unequips_and_removes_is_what_the_body_is_dressed_in() {
+        use crate::sim::inventory::{ItemDefinition, ItemKind};
+        use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyCatalog};
+        use crate::sim::test_world::flat_world;
+
+        let suit = ItemDefinition {
+            form_key: "Suit".to_owned(),
+            kind: ItemKind::Armor,
+            editor_id: None,
+            name: "Suit".to_owned(),
+            category: InventoryCategory::Apparel,
+            weight: 1.0,
+            value: 1,
+            details: apparel(),
+        };
+        let mut sim = flat_world();
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                items: vec![suit],
+                ..PipBoyCatalog::default()
+            }),
+            MarkerDiscoveryStart::All,
+        );
+        let dressed = |sim: &crate::sim::SimWorld| worn_armors(sim.pipboy_snapshot().model);
+        sim.script_add_item("Suit", 1).unwrap();
+
+        sim.script_equip_item("Suit").unwrap();
+        assert_eq!(dressed(&sim), ["Suit"]);
+        sim.script_unequip_item("Suit").unwrap();
+        assert_eq!(dressed(&sim), Vec::<String>::new());
+        sim.script_equip_item("Suit").unwrap();
+        sim.script_remove_item("Suit", 1).unwrap();
+
+        assert_eq!(dressed(&sim), Vec::<String>::new());
+    }
 }
