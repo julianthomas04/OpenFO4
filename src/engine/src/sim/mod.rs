@@ -1480,6 +1480,8 @@ mod carry_tests;
 #[cfg(test)]
 mod interior_spawn_real_install_tests;
 #[cfg(test)]
+mod mover_scene_ragdoll_legacy_tests;
+#[cfg(test)]
 mod npc_solid_tests;
 #[cfg(test)]
 mod platform_carry_tests;

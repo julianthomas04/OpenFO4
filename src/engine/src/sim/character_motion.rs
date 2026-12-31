@@ -10,7 +10,7 @@ use rapier3d::control::{
 use rapier3d::parry::query::details::ShapeCastOptions;
 use rapier3d::prelude::*;
 
-use super::mirror::static_scene_query_filter;
+use super::mirror::mover_scene_query_filter;
 use super::mover_scene::MoverScene;
 use super::physics::PhysicsContext;
 
@@ -233,6 +233,10 @@ pub(super) struct CharacterMotion {
     /// Whether the collide-and-slide counts the colliders of NPC bodies as walls. Every other
     /// query of the character, the ground under it included, never sees them.
     sees_npc_bodies: bool,
+    /// Whether the scene of the character leaves out the colliders of ragdolls (the static ones a
+    /// ragdoll-capable placement keeps until its bodies spawn, and its bodies). Off, the character
+    /// meets them like any other static collider.
+    omits_ragdoll_props: bool,
 }
 
 /// What one collide-and-slide made of a desired translation.
@@ -258,6 +262,7 @@ impl CharacterMotion {
     pub(super) fn new(shape: CharacterShape, limits: MotionLimits) -> Self {
         Self {
             sees_npc_bodies: false,
+            omits_ragdoll_props: false,
             shape,
             limits,
             capsule: Capsule::new(shape.segment[0], shape.segment[1], shape.radius),
@@ -283,6 +288,23 @@ impl CharacterMotion {
     pub(super) fn seeing_npc_bodies(mut self) -> Self {
         self.sees_npc_bodies = true;
         self
+    }
+
+    /// The same character, whose scene no longer includes the colliders of ragdolls.
+    pub(super) fn omitting_ragdoll_props(mut self) -> Self {
+        self.omits_ragdoll_props = true;
+        self
+    }
+
+    /// The scene of this character that the library carries, with `sees_npc_bodies` for the
+    /// colliders of NPC bodies.
+    fn library_scene<'a>(
+        &self,
+        physics: &'a PhysicsContext,
+        sees_npc_bodies: bool,
+    ) -> MoverScene<'a> {
+        MoverScene::library(physics, sees_npc_bodies)
+            .omitting_ragdoll_props(self.omits_ragdoll_props)
     }
 
     pub(super) fn capsule(&self) -> &Capsule {
@@ -352,7 +374,7 @@ impl CharacterMotion {
         grounded: bool,
         footing_height: f32,
     ) -> Movement {
-        let scene = MoverScene::library(physics, self.sees_npc_bodies);
+        let scene = self.library_scene(physics, self.sees_npc_bodies);
         self.move_within_step_limit_on(&scene, start, desired, dt, grounded, footing_height)
     }
 
@@ -366,8 +388,9 @@ impl CharacterMotion {
         no_bodies: &'a RigidBodySet,
     ) -> MoverScene<'a> {
         match support {
-            Some(support) => MoverScene::carried(physics, self.sees_npc_bodies, no_bodies, support),
-            None => MoverScene::library(physics, self.sees_npc_bodies),
+            Some(support) => MoverScene::carried(physics, self.sees_npc_bodies, no_bodies, support)
+                .omitting_ragdoll_props(self.omits_ragdoll_props),
+            None => self.library_scene(physics, self.sees_npc_bodies),
         }
     }
 
@@ -461,7 +484,7 @@ impl CharacterMotion {
     /// check keeps cliff faces from grabbing the capsule at ledge lips. Taller drops — real
     /// ledges — still fall naturally.
     pub(super) fn ground_stick_drop(&self, physics: &PhysicsContext, center: Vec3) -> Option<f32> {
-        let (_, hit) = MoverScene::library(physics, false).queries(|queries| {
+        let (_, hit) = self.library_scene(physics, false).queries(|queries| {
             queries.cast_shape(
                 &self.pose(center),
                 -Vec3::Y,
@@ -514,7 +537,7 @@ impl CharacterMotion {
         center: Vec3,
         soles: f32,
     ) -> Option<StaticFooting> {
-        MoverScene::library(physics, false)
+        self.library_scene(physics, false)
             .queries(|queries| self.footing_in(queries, center, soles, 2.0 * self.limits.offset))
     }
 
@@ -529,7 +552,7 @@ impl CharacterMotion {
         body: RigidBodyHandle,
     ) -> Option<StaticFooting> {
         let is_on_body = |_: ColliderHandle, collider: &Collider| collider.parent() == Some(body);
-        let mut filter = static_scene_query_filter(false);
+        let mut filter = mover_scene_query_filter(false, self.omits_ragdoll_props);
         filter.predicate = Some(&is_on_body);
         let queries = physics.world.query_pipeline_with_filter(filter);
         self.footing_in(&queries, center, soles, self.limits.snap_len)

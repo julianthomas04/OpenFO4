@@ -1,5 +1,5 @@
 //! The scene a character's collide-and-slide runs in: everything it walks on and slides along,
-//! seen through the filter of the movers (`mirror::static_scene_query_filter`). A character that
+//! seen through the filter of the movers (`mirror::mover_scene_query_filter`). A character that
 //! stands on a kinematic body runs it on a scene in which the library's own carry is off, so that
 //! the lift of `kinematic_carry` is the only mechanism that moves it with that body.
 //!
@@ -14,7 +14,7 @@
 
 use rapier3d::prelude::*;
 
-use super::mirror::static_scene_query_filter;
+use super::mirror::mover_scene_query_filter;
 use super::physics::PhysicsContext;
 
 /// The longest desired translation the library treats as no translation: it casts nothing and
@@ -35,6 +35,7 @@ enum Friction<'a> {
 pub(super) struct MoverScene<'a> {
     physics: &'a PhysicsContext,
     sees_npc_bodies: bool,
+    omits_ragdoll_props: bool,
     friction: Friction<'a>,
     support: Option<RigidBodyHandle>,
     hidden: Option<RigidBodyHandle>,
@@ -47,6 +48,7 @@ impl<'a> MoverScene<'a> {
         Self {
             physics,
             sees_npc_bodies,
+            omits_ragdoll_props: false,
             friction: Friction::Library,
             support: None,
             hidden: None,
@@ -68,6 +70,16 @@ impl<'a> MoverScene<'a> {
         }
     }
 
+    /// This scene with or without the colliders of ragdolls (the static ones a ragdoll-capable
+    /// placement keeps until its bodies spawn, and its bodies): a scene that omits them is one the
+    /// character neither stands on nor is pushed out of them in.
+    pub(super) fn omitting_ragdoll_props(self, omits: bool) -> Self {
+        Self {
+            omits_ragdoll_props: omits,
+            ..self
+        }
+    }
+
     /// This scene without the colliders of the support: what a character standing on it is lifted
     /// through, and what its push-out leaves alone.
     pub(super) fn without_support(self) -> Self {
@@ -84,7 +96,7 @@ impl<'a> MoverScene<'a> {
     /// Runs `run` over the queries of the scene.
     pub(super) fn queries<R>(&self, run: impl FnOnce(&QueryPipeline<'_>) -> R) -> R {
         let world = &self.physics.world;
-        let mut filter = static_scene_query_filter(self.sees_npc_bodies);
+        let mut filter = mover_scene_query_filter(self.sees_npc_bodies, self.omits_ragdoll_props);
         filter.exclude_rigid_body = self.hidden;
         match self.friction {
             Friction::Library => run(&world.query_pipeline_with_filter(filter)),
@@ -366,7 +378,7 @@ mod tests {
 
         let mut flagged = physics
             .world
-            .query_pipeline_with_filter(static_scene_query_filter(false));
+            .query_pipeline_with_filter(mover_scene_query_filter(false, false));
         assert_eq!(
             flagged
                 .intersect_shape(Pose::IDENTITY, &Ball::new(0.1))
