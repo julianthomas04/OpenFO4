@@ -11,7 +11,7 @@ use crate::rendering::quest_debug::tick_quest_debug_runner;
 use crate::rendering::script_link::stage_calls::StageCall;
 use crate::rendering::script_link::{Cause, MIN_TRANSLATED_PER_FRAME, QuestScripts, Work};
 use crate::sim::pipboy::PipBoyAction;
-use crate::sim::{DebugQuestRunner, QuestKey, SimCommand};
+use crate::sim::{DebugQuestCommand, DebugQuestRunner, QuestKey, SimCommand};
 
 const ALPHA: &str = "0A0001:Test.esm";
 const STARTUP_STAGE: u32 = 0x2;
@@ -99,13 +99,18 @@ fn linked(early: f32, late: f32, fillers: usize) -> Linked {
     linked
 }
 
-/// Starts the fillers and Alpha, then sets Alpha's stage 20, all in the runner's first tick.
-fn debug_script(fillers: usize) -> String {
-    let starts: Vec<String> = (0..fillers)
-        .map(|number| format!("start {}", filler(number)))
-        .chain([format!("start {ALPHA}"), format!("setstage {ALPHA} 20")])
-        .collect();
-    starts.join("; ")
+/// Starts Alpha, then sets its stage 20.
+fn debug_script() -> String {
+    format!("start {ALPHA}; setstage {ALPHA} 20")
+}
+
+/// Starts `fillers` filler quests and then Alpha in the simulation, past the runner's hold.
+fn start_fillers_then_alpha(link: &mut Linked, fillers: usize) {
+    for quest in (0..fillers).map(filler).chain([ALPHA.to_owned()]) {
+        link.sim
+            .run_quest_debug(&DebugQuestCommand::Start(quest))
+            .unwrap();
+    }
 }
 
 fn said(actions: Vec<EngineAction>) -> Vec<String> {
@@ -142,7 +147,7 @@ const EARLY_THEN_LATE: [&str; 4] = ["early 1", "early 2", "late 1", "late 2"];
 fn the_stage_a_command_sets_runs_after_the_startup_fragment_ended_whatever_their_waits() {
     for (early, late) in [(0.6, 0.2), (0.2, 0.6), (0.4, 0.4)] {
         let mut link = linked(early, late, 0);
-        let mut slot = Some(DebugQuestRunner::new(&debug_script(0)));
+        let mut slot = Some(DebugQuestRunner::new(&debug_script()));
 
         let heard = play(&mut link, &mut slot, 60);
 
@@ -156,11 +161,11 @@ fn the_stage_a_command_sets_runs_after_the_startup_fragment_ended_whatever_their
 fn events_not_yet_turned_into_work_hold_the_command_too() {
     let fillers = MIN_TRANSLATED_PER_FRAME + 4;
     let mut link = linked(0.6, 0.2, fillers);
-    let mut slot = Some(DebugQuestRunner::new(&debug_script(fillers)));
-
-    tick_runner(&mut slot, &mut link, true);
+    start_fillers_then_alpha(&mut link, fillers);
     let mut heard = frame_with_budget(&mut link, 0);
     assert!(!link.sim.has_queued_quest_script_events(), "all drained");
+    let mut slot = Some(DebugQuestRunner::new(&format!("setstage {ALPHA} 20")));
+
     tick_runner(&mut slot, &mut link, true);
 
     assert!(
@@ -168,6 +173,7 @@ fn events_not_yet_turned_into_work_hold_the_command_too() {
         "Alpha's startup stage waits behind the fillers in the link; the command must wait too"
     );
     heard.extend(play(&mut link, &mut slot, 60));
+    assert!(slot.is_none(), "it ran once they were translated");
     assert_eq!(heard, EARLY_THEN_LATE);
 }
 
@@ -450,4 +456,72 @@ mod readiness {
 
         assert_eq!(off.startup_hold(&alpha_key(), &flat_world()), None);
     }
+}
+
+#[test]
+fn nothing_is_in_flight_while_no_stage_was_set() {
+    let link = linked(0.1, 0.1, 0);
+
+    assert!(!link.link.stage_work_in_flight(&link.sim));
+}
+
+#[test]
+fn a_fragment_call_of_any_stage_is_work_in_flight_until_its_stack_ended() {
+    for startup in [true, false] {
+        let mut link = linked(0.1, 0.1, 0);
+        let call = StageCall {
+            quest: QuestKey::new(ALPHA),
+            startup,
+        };
+        link.link.stage_calls.queued_from(&[Work::Call {
+            form: ALPHA.to_owned(),
+            script: "FragmentScript".to_owned(),
+            function: "RunLate".to_owned(),
+            args: Vec::new(),
+            cause: Cause::Script,
+            stage_of: Some(call.clone()),
+        }]);
+        assert!(
+            link.link.stage_work_in_flight(&link.sim),
+            "queued, startup {startup}"
+        );
+
+        link.link.stage_calls.spawned(&call, StackId(1));
+        assert!(
+            link.link.stage_work_in_flight(&link.sim),
+            "running, startup {startup}"
+        );
+
+        link.link.stage_calls.finished(&[StackId(1)]);
+        assert!(
+            !link.link.stage_work_in_flight(&link.sim),
+            "ended, startup {startup}"
+        );
+    }
+}
+
+#[test]
+fn events_not_yet_turned_into_work_are_work_in_flight_in_the_simulation_and_in_the_link() {
+    let fillers = MIN_TRANSLATED_PER_FRAME + 4;
+    let mut link = linked(0.6, 0.2, fillers);
+    start_fillers_then_alpha(&mut link, fillers);
+
+    assert!(
+        link.sim.has_queued_quest_script_events(),
+        "queued in the simulation"
+    );
+    assert!(
+        link.link.stage_work_in_flight(&link.sim),
+        "in the simulation"
+    );
+
+    frame_with_budget(&mut link, 0);
+    assert!(!link.sim.has_queued_quest_script_events(), "all drained");
+    assert!(
+        link.link.stage_work_in_flight(&link.sim),
+        "waiting in the link"
+    );
+
+    play(&mut link, &mut None, 60);
+    assert!(!link.link.stage_work_in_flight(&link.sim), "everything ran");
 }

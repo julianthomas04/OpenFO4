@@ -60,6 +60,11 @@ impl StageCalls {
         self.startup_queued(quest) == 0 && self.startup_running(quest) == 0
     }
 
+    /// Whether no stage fragment call of any quest is queued or running.
+    pub(super) fn is_idle(&self) -> bool {
+        self.queued.is_empty() && self.running.is_empty()
+    }
+
     /// What still holds `quest` back, for a log line.
     pub(super) fn describe(&self, quest: &QuestKey) -> String {
         format!(
@@ -127,6 +132,36 @@ mod tests {
     #[test]
     fn a_quest_nothing_was_tracked_for_is_settled() {
         assert!(StageCalls::default().is_settled(&alpha()));
+    }
+
+    #[test]
+    fn nothing_tracked_is_idle() {
+        assert!(StageCalls::default().is_idle());
+    }
+
+    #[test]
+    fn a_call_of_any_stage_of_any_quest_keeps_the_tracker_busy_until_its_stack_ended() {
+        for tracked_call in [stage(ALPHA, true), stage(ALPHA, false), stage(BETA, false)] {
+            let mut tracked = StageCalls::default();
+            tracked.queued_from(&[call(Some(tracked_call.clone()))]);
+            assert!(!tracked.is_idle(), "queued: {tracked_call:?}");
+
+            tracked.spawned(&tracked_call, StackId(7));
+            assert!(!tracked.is_idle(), "running: {tracked_call:?}");
+
+            tracked.finished(&[StackId(7)]);
+            assert!(tracked.is_idle(), "ended: {tracked_call:?}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_started_no_stack_leaves_the_tracker_idle() {
+        let mut tracked = StageCalls::default();
+        tracked.queued_from(&[call(Some(stage(ALPHA, false)))]);
+
+        tracked.dropped(&stage(ALPHA, false));
+
+        assert!(tracked.is_idle());
     }
 
     #[test]
