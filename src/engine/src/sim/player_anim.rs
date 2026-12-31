@@ -9,11 +9,13 @@ use std::f32::consts::{PI, TAU};
 
 use glam::Vec2;
 
+use super::furniture_state::FurniturePhase as SeatPhase;
 use super::inventory::ItemId;
 use super::pipboy::{PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::ready_weapon::{ReadyEdge, ReadyKey};
-use super::{FIXED_DT, MAX_FRAME_SECONDS, MouseLookSettings, SimWorld};
+use super::{FIXED_DT, MouseLookSettings, SimWorld, capped_frame_seconds};
+use crate::anim::actor::furniture_entry::{EntryRefusal, FurnitureEntry};
 use crate::anim::actor::{
     ActorAnimator, ActorCommand, ActorEvent, AnimatorError, FootMark, FurniturePhase,
     LocomotionSignals,
@@ -299,10 +301,16 @@ impl PlayerAnimation {
         });
     }
 
-    /// Plays the animation of a furniture (its record's keyword form keys) at the next step.
+    /// Plays the animation of a furniture (its record's keyword form keys) at the next step,
+    /// entered by the event its graph names.
     pub(super) fn enter_furniture(&mut self, keywords: Vec<String>) {
         self.commands
             .push(ActorCommand::EnterFurniture { keywords });
+    }
+
+    /// Sends `event` to the furniture graph in the slot at the next step.
+    pub(super) fn send_furniture_event(&mut self, event: &'static str) {
+        self.commands.push(ActorCommand::FurnitureEvent(event));
     }
 
     /// Gives the animation slot back at the next step.
@@ -457,7 +465,7 @@ fn wrap_angle(angle: f32) -> f32 {
 /// The seconds a drawn frame of `frame_dt` steps the animation by; `None` for a frame without time.
 /// The cap is the one the fixed steps run under, so that the feet keep pace with the movement.
 fn frame_step(frame_dt: f32) -> Option<f32> {
-    (frame_dt.is_finite() && frame_dt > 0.0).then_some(frame_dt.min(MAX_FRAME_SECONDS))
+    (frame_dt.is_finite() && frame_dt > 0.0).then_some(capped_frame_seconds(frame_dt))
 }
 
 /// What the animation sees of the player at the end of a frame; `launched` tells whether any
@@ -646,13 +654,77 @@ impl SimWorld {
     }
 
     /// Starts the player's animation of a furniture with these keywords (form keys) at the next
-    /// animation step; [`player_furniture_phase`](Self::player_furniture_phase) follows it.
+    /// animation step, entered by the event the furniture graph names;
+    /// [`player_furniture_phase`](Self::player_furniture_phase) follows it.
     pub fn begin_furniture_animation(&mut self, keywords: &[String]) {
         if let Some(animation) = &mut self.player_animation {
             animation.enter_furniture(keywords.to_vec());
         } else {
             tracing::warn!("sim: furniture animation ignored: the player is not animated");
         }
+    }
+
+    /// What the furniture with these keywords says about entering it, asked before the player
+    /// moves; a refusal when the player is not animated.
+    pub fn furniture_entry(&mut self, keywords: &[String]) -> Result<FurnitureEntry, EntryRefusal> {
+        let animation = self
+            .player_animation
+            .as_mut()
+            .ok_or(EntryRefusal::PlayerNotAnimated)?;
+        animation.animator.furniture_entry(keywords)
+    }
+
+    /// Sends `event` to the player's furniture graph at the next animation step.
+    pub fn send_furniture_event(&mut self, event: &'static str) {
+        if let Some(animation) = &mut self.player_animation {
+            animation.send_furniture_event(event);
+        } else {
+            tracing::warn!("sim: furniture event '{event}' ignored: the player is not animated");
+        }
+    }
+
+    /// Frees the player of the furniture they occupy once its animation ended, or failed, which
+    /// is warned about; the furniture graph leaves the slot at the next animation step.
+    fn leave_furniture_at_its_animation_end(&mut self) {
+        let Some(occupied) = self.furniture.current() else {
+            return;
+        };
+        match self.player_furniture_phase() {
+            FurniturePhase::Ended => {}
+            FurniturePhase::Failed => tracing::warn!(
+                "sim: the furniture animation of {} failed; the player leaves it",
+                occupied.reference
+            ),
+            FurniturePhase::Inactive | FurniturePhase::Starting | FurniturePhase::Playing => {
+                return;
+            }
+        }
+        tracing::info!(
+            "sim: the furniture animation of {} ended; the player leaves it",
+            occupied.reference
+        );
+        self.end_furniture_animation();
+        self.furniture.leave();
+    }
+
+    /// The exit of the furniture the player occupies was asked for again while the first request
+    /// has not ended: the furniture's graph plays no single-play clip that would free the player.
+    /// Our own safety release, not game behaviour: the player leaves, with a warning each time.
+    pub fn release_stalled_furniture_exit(&mut self) {
+        let Some(occupied) = self.furniture.current() else {
+            return;
+        };
+        if occupied.phase != SeatPhase::Leaving
+            || self.player_furniture_phase() != FurniturePhase::Starting
+        {
+            return;
+        }
+        tracing::warn!(
+            "sim: the furniture exit of {} was asked for again while its animation never ended; the player leaves it",
+            occupied.reference
+        );
+        self.end_furniture_animation();
+        self.furniture.leave();
     }
 
     /// Ends the player's furniture animation at the next animation step, restoring the graph the
@@ -698,6 +770,7 @@ impl SimWorld {
             animation.step(observation, dt);
         });
         self.route_player_animation_events(sprinting);
+        self.leave_furniture_at_its_animation_end();
     }
 
     /// Keeps the player's animation running while the world is paused (the Pip-Boy is open, the raise included), so the
@@ -775,8 +848,16 @@ impl SimWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::actor::TRANSITION_TIMEOUT_SECONDS;
     use crate::anim::actor::WeaponStance;
-    use crate::anim::actor::tests::test_animator;
+    use crate::anim::actor::furniture_entry::EntryRefusal;
+    use crate::anim::actor::tests::{
+        FURNITURE_DEACTIVATION_EVENT, FURNITURE_EXIT_REQUEST, FURNITURE_EXIT_SECONDS,
+        looping_exit_test_animator, refused_furniture_test_animator, seat_test_animator,
+        test_animator,
+    };
+    use crate::audio::test_support::SharedBuffer;
+    use crate::sim::FurniturePhase as SeatPhase;
     use crate::sim::inventory::{InventoryCategory, InventoryItem, ItemDetails, WeaponStats};
     use crate::sim::mouse_look::tests::{original_settings, pitch_of_counts, yaw_of_counts};
     use crate::sim::pipboy::PipBoyAction;
@@ -805,6 +886,17 @@ mod tests {
         sim
     }
 
+    #[test]
+    fn without_an_animation_the_pre_move_check_refuses_by_name() {
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+
+        let refusal = sim.furniture_entry(&["furniture-keyword".to_owned()]);
+
+        assert!(
+            matches!(refusal, Err(EntryRefusal::PlayerNotAnimated)),
+            "{refusal:?}"
+        );
+    }
     #[test]
     fn ignored_pipboy_commands_keep_presence_down_through_furniture_exit() {
         let mut sim = animated_player();
@@ -1683,6 +1775,224 @@ mod tests {
         assert_eq!(sim.player_furniture_phase(), FurniturePhase::Inactive);
     }
 
+    const SEAT: &str = "04A011:Fallout4.esm";
+
+    /// A player seated in `SEAT`, its furniture graph entered by the event the graph declares.
+    fn seated_player(animator: ActorAnimator) -> SimWorld {
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        sim.install_player_animation(Box::new(PlayerAnimation::new(
+            Box::new(animator),
+            HashMap::new(),
+            original_settings(),
+        )));
+        tick(&mut sim, 2);
+        sim.apply(SimCommand::SitInFurniture {
+            reference: SEAT.to_owned(),
+        });
+        sim.begin_furniture_animation(&[]);
+        sim
+    }
+
+    fn player_in_the_looping_seat() -> SimWorld {
+        let mut sim = seated_player(seat_test_animator());
+        frames(&mut sim, 1.0);
+        sim
+    }
+
+    fn request_the_exit(sim: &mut SimWorld) {
+        sim.send_furniture_event(FURNITURE_EXIT_REQUEST);
+        sim.apply(SimCommand::BeginFurnitureExit);
+    }
+
+    /// What one tick of the leave showed: the phase, the occupancy and the names raised.
+    struct LeaveTick {
+        phase: FurniturePhase,
+        occupied: bool,
+        raised: Vec<String>,
+    }
+
+    /// Ticks for `seconds`, recording each tick.
+    fn leave_ticks(sim: &mut SimWorld, seconds: f32) -> Vec<LeaveTick> {
+        (0..(seconds / FIXED_DT).round() as usize)
+            .map(|_| {
+                sim.tick(FIXED_DT);
+                LeaveTick {
+                    phase: sim.player_furniture_phase(),
+                    occupied: sim.player_furniture().is_some(),
+                    raised: sim.drain_player_raised_names(),
+                }
+            })
+            .collect()
+    }
+
+    fn first_free_tick(ticks: &[LeaveTick]) -> usize {
+        ticks
+            .iter()
+            .position(|tick| !tick.occupied)
+            .expect("the player never left")
+    }
+
+    #[test]
+    fn the_step_that_sees_the_exit_clip_end_frees_the_leaving_player_and_the_slot_follows_next_step()
+     {
+        let mut sim = player_in_the_looping_seat();
+        let seated_phase = sim.player_furniture_phase();
+        request_the_exit(&mut sim);
+
+        let ticks = leave_ticks(&mut sim, 2.0 * FURNITURE_EXIT_SECONDS);
+
+        let leave = first_free_tick(&ticks);
+        assert_eq!(seated_phase, FurniturePhase::Starting);
+        assert!(
+            ticks[..leave]
+                .iter()
+                .all(|tick| tick.phase != FurniturePhase::Ended),
+            "a step saw the end and kept the player"
+        );
+        assert_eq!(ticks[leave].phase, FurniturePhase::Ended);
+        assert_eq!(ticks[leave + 1].phase, FurniturePhase::Inactive);
+        let left_after = (leave + 1) as f32 * FIXED_DT;
+        assert!(
+            (left_after - FURNITURE_EXIT_SECONDS).abs() <= 2.0 * FIXED_DT,
+            "left {left_after} s after the request"
+        );
+    }
+
+    #[test]
+    fn the_furniture_graphs_deactivation_event_reaches_the_drain_in_the_step_after_the_leave_once()
+    {
+        let mut sim = player_in_the_looping_seat();
+        sim.drain_player_raised_names();
+        request_the_exit(&mut sim);
+
+        let ticks = leave_ticks(&mut sim, 2.0 * FURNITURE_EXIT_SECONDS);
+
+        let leave = first_free_tick(&ticks);
+        let raised_at: Vec<usize> = ticks
+            .iter()
+            .enumerate()
+            .flat_map(|(at, tick)| {
+                tick.raised
+                    .iter()
+                    .filter(|name| *name == FURNITURE_DEACTIVATION_EVENT)
+                    .map(move |_| at)
+            })
+            .collect();
+        assert_eq!(raised_at, [leave + 1]);
+    }
+
+    #[test]
+    fn a_looping_seat_without_an_exit_request_keeps_the_player_seated() {
+        let mut sim = player_in_the_looping_seat();
+
+        frames(&mut sim, 6.0 * TRANSITION_TIMEOUT_SECONDS);
+
+        assert_eq!(
+            sim.player_furniture().map(|occupied| occupied.phase),
+            Some(SeatPhase::Seated)
+        );
+        assert_eq!(sim.player_furniture_phase(), FurniturePhase::Starting);
+    }
+
+    #[test]
+    fn a_single_play_furniture_frees_the_seated_player_at_its_end_without_an_exit_request() {
+        let mut sim = seated_player(test_animator());
+
+        let ticks = leave_ticks(&mut sim, 3.0);
+
+        let leave = first_free_tick(&ticks);
+        assert_eq!(ticks[leave].phase, FurniturePhase::Ended);
+        assert_eq!(sim.player_furniture_phase(), FurniturePhase::Inactive);
+    }
+
+    #[test]
+    fn a_refused_furniture_at_the_swap_frees_the_player_with_a_warning() {
+        let mut sim = seated_player(refused_furniture_test_animator());
+        let log = SharedBuffer::default();
+        let guard = log.capture("warn");
+
+        frames(&mut sim, 0.1);
+        drop(guard);
+
+        assert_eq!(sim.player_furniture(), None);
+        let warnings = log.drain();
+        assert_eq!(
+            warnings
+                .matches(&format!(
+                    "sim: the furniture animation of {SEAT} failed; the player leaves it"
+                ))
+                .count(),
+            1,
+            "{warnings}"
+        );
+    }
+
+    fn release_warning() -> String {
+        format!(
+            "sim: the furniture exit of {SEAT} was asked for again while its animation never ended; the player leaves it"
+        )
+    }
+
+    fn ask_for_the_exit_again(sim: &mut SimWorld) {
+        sim.release_stalled_furniture_exit();
+    }
+
+    #[test]
+    fn the_first_request_of_a_never_ending_exit_leaves_the_player_leaving_unfreed_and_unwarned() {
+        let mut sim = seated_player(looping_exit_test_animator());
+        frames(&mut sim, 1.0);
+        let log = SharedBuffer::default();
+        let guard = log.capture("warn");
+
+        request_the_exit(&mut sim);
+        frames(&mut sim, 6.0 * TRANSITION_TIMEOUT_SECONDS);
+        drop(guard);
+
+        let occupied = sim.player_furniture().expect("the player was freed");
+        assert_eq!(occupied.phase, SeatPhase::Leaving);
+        assert_eq!(sim.player_furniture_phase(), FurniturePhase::Starting);
+        let warnings = log.drain();
+        assert!(!warnings.contains(&release_warning()), "{warnings}");
+    }
+
+    #[test]
+    fn a_repeated_request_of_a_never_ending_exit_frees_the_player_with_one_warning() {
+        let mut sim = seated_player(looping_exit_test_animator());
+        frames(&mut sim, 1.0);
+        request_the_exit(&mut sim);
+        frames(&mut sim, TRANSITION_TIMEOUT_SECONDS);
+        let log = SharedBuffer::default();
+        let guard = log.capture("warn");
+
+        ask_for_the_exit_again(&mut sim);
+        frames(&mut sim, 1.0);
+        drop(guard);
+
+        assert_eq!(sim.player_furniture(), None);
+        let warnings = log.drain();
+        assert_eq!(
+            warnings.matches(&release_warning()).count(),
+            1,
+            "{warnings}"
+        );
+    }
+
+    #[test]
+    fn a_repeated_request_while_the_exit_clip_plays_frees_nobody_and_writes_no_warning() {
+        let mut sim = player_in_the_looping_seat();
+        request_the_exit(&mut sim);
+        frames(&mut sim, 0.1);
+        let log = SharedBuffer::default();
+        let guard = log.capture("warn");
+
+        ask_for_the_exit_again(&mut sim);
+        drop(guard);
+
+        assert!(sim.player_furniture().is_some());
+        let warnings = log.drain();
+        assert!(!warnings.contains(&release_warning()), "{warnings}");
+    }
+
     #[test]
     fn without_an_animation_there_is_no_furniture_phase() {
         let mut sim = spawned_at(flat_world(), SPAWN_AT);
@@ -2338,5 +2648,12 @@ mod tests {
             },
         );
         assert!(!sim.player_sprints_forward());
+    }
+
+    #[test]
+    fn a_long_frame_steps_the_players_animation_by_four_fixed_steps() {
+        let step = frame_step(0.3).expect("a frame with time steps the animation");
+
+        assert!((step - 4.0 / 60.0).abs() < 1e-6, "stepped by {step} s");
     }
 }

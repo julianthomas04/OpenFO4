@@ -1,6 +1,6 @@
 //! Which placed objects run a behavior graph, and the compiled graphs they share.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -138,6 +138,9 @@ pub struct ObjectGraphs {
     asset_root: String,
     /// By project and model key; a graph that failed to load is remembered with the reason.
     shared: HashMap<(String, String), Result<Shared, Arc<GraphLoadError>>>,
+    /// The projects whose dropped payloads were logged: a project is compiled once per model, and
+    /// its payloads are the same for every model.
+    payloads_logged: HashSet<String>,
 }
 
 impl ObjectGraphs {
@@ -146,6 +149,7 @@ impl ObjectGraphs {
         Self {
             asset_root: asset_root.to_owned(),
             shared: HashMap::new(),
+            payloads_logged: HashSet::new(),
         }
     }
 
@@ -160,19 +164,30 @@ impl ObjectGraphs {
         seed_key: &str,
     ) -> Result<ObjectGraph, GraphUnavailable> {
         let key = (project.to_owned(), model_key(model_path));
+        let first_of_model = !self.shared.contains_key(&key);
         let shared = self
             .shared
             .entry(key)
             .or_insert_with_key(|key| load(&self.asset_root, key, rig).map_err(Arc::new))
             .clone()
             .map_err(GraphUnavailable)?;
+        if self.payloads_logged.insert(project.to_owned()) {
+            shared.compiled.log_dropped_payloads(project);
+        }
         let seed = xxhash_rust::xxh3::xxh3_64(seed_key.as_bytes());
-        Ok(ObjectGraph::new(
+        let graph = ObjectGraph::new(
             shared.compiled,
             shared.events,
             &mut shared.clips.clone(),
             seed,
-        ))
+        );
+        if first_of_model {
+            graph
+                .instance()
+                .clip_report()
+                .log(&format!("{project} on {}", model_key(model_path)));
+        }
+        Ok(graph)
     }
 }
 
@@ -180,9 +195,11 @@ impl ObjectGraphs {
 mod tests {
     use super::*;
     use crate::anim::behavior::ClipSource;
+    use crate::anim::behavior::tests::pod::pod_sequences;
     use crate::anim::object_graph::test_support::{
-        POD_MODEL_KEY, POD_PROJECT, pod_rig, write_pod_unit,
+        POD_MODEL_KEY, POD_PROJECT, pod_rig, rig_of, write_pod_unit,
     };
+    use crate::audio::test_support::SharedBuffer;
 
     fn graphs_over_pod_unit() -> (tempfile::TempDir, ObjectGraphs) {
         let root = tempfile::tempdir().unwrap();
@@ -246,6 +263,97 @@ mod tests {
                     && reason.to_string().contains("'Stage2' and 'stage2' differ only in case")),
             "{:?}",
             refused.err()
+        );
+    }
+
+    /// Engages two objects of each of two models with the warnings captured; what was logged.
+    fn warnings_engaging_two_objects_of(
+        graphs: &mut ObjectGraphs,
+        rig: &AnimationRig,
+        models: [&str; 2],
+    ) -> String {
+        let log = SharedBuffer::default();
+        let guard = log.capture("warn");
+        for model in models {
+            for object in ["one", "two"] {
+                graphs.engage(POD_PROJECT, model, rig, object).unwrap();
+            }
+        }
+        drop(guard);
+        log.drain()
+    }
+
+    #[test]
+    fn a_sequence_a_model_lacks_is_logged_once_for_all_objects_of_that_model() {
+        let (_root, mut graphs) = graphs_over_pod_unit();
+        let rig = rig_of(
+            pod_sequences()
+                .into_iter()
+                .filter(|clip| clip.name() != "Stage2")
+                .collect(),
+        );
+
+        let log = warnings_engaging_two_objects_of(
+            &mut graphs,
+            &rig,
+            [POD_MODEL_KEY, r"meshes\Furniture\CryoPod\CryoPod00.glb"],
+        );
+
+        let lacking: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("animation \"Stage2\" could not be resolved"))
+            .collect();
+        assert_eq!(lacking.len(), 2, "once per model: {log}");
+        assert!(
+            lacking[0].contains(&format!("{POD_PROJECT} on furniture/cryopod/cryopod02.nif")),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_model_with_every_sequence_logs_no_clip_report() {
+        let (_root, mut graphs) = graphs_over_pod_unit();
+
+        let log = warnings_engaging_two_objects_of(
+            &mut graphs,
+            &pod_rig(),
+            [POD_MODEL_KEY, POD_MODEL_KEY],
+        );
+
+        assert_eq!(log, "");
+    }
+
+    #[test]
+    fn each_event_payload_kind_is_logged_once_per_project_with_its_count_and_an_example() {
+        let (root, mut graphs) = graphs_over_pod_unit();
+        let behavior = root
+            .path()
+            .join("meshes/GenericBehaviors/StagesCycle/Behaviors/Behavior.behavior.json");
+        let mut document: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&behavior).unwrap()).unwrap();
+        let mut loud = 0;
+        for node in document["nodes"].as_array_mut().unwrap() {
+            if let Some(events) = node["fields"]["enterNotifyEvents"].as_array_mut() {
+                for event in events {
+                    event["payload"] = "OBJLoopLP".into();
+                    loud += 1;
+                }
+            }
+        }
+        assert_eq!(loud, 1, "the pod raises Entered on entering its open state");
+        std::fs::write(&behavior, document.to_string()).unwrap();
+
+        let log = warnings_engaging_two_objects_of(
+            &mut graphs,
+            &pod_rig(),
+            [POD_MODEL_KEY, r"meshes\Furniture\CryoPod\CryoPod03.glb"],
+        );
+
+        assert_eq!(
+            log.trim(),
+            format!(
+                "WARN behavior: {POD_PROJECT}: 1 payloads of the event 'Entered' are not delivered, e.g. 'OBJLoopLP'"
+            )
         );
     }
 

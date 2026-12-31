@@ -1,6 +1,7 @@
 //! Animation events: `RegisterForAnimationEvent` and the `OnAnimationEvent` the engine posts when a
 //! clip passes a marker.
 
+use crate::audio::test_support::SharedBuffer;
 use crate::papyrus::properties::{PropertyInput, parse_properties};
 use crate::papyrus::test_pex::{FunctionBuilder, ObjectBuilder, func, id, none, script, string};
 use crate::papyrus::test_vm::{FunctionExt, Harness, harness, host_form, identity, traces};
@@ -343,4 +344,107 @@ fn play_animation_and_wait_resumes_with_what_the_host_completes_it_with() {
         );
         assert_eq!(harness.vm.stats().errors, 0);
     }
+}
+
+const MADE_UP_EVENT: &str = "madeUpEventOne";
+const MADE_UP_OTHER_EVENT: &str = "madeUpEventTwo";
+
+fn lines_logged_at(level: &str, run: impl FnOnce()) -> Vec<String> {
+    let log = SharedBuffer::default();
+    let guard = log.capture(level);
+    run();
+    drop(guard);
+    log.drain().lines().map(str::to_owned).collect()
+}
+
+fn lines_about_animation_events(lines: &[String]) -> Vec<&String> {
+    lines
+        .iter()
+        .filter(|line| line.contains("animation event"))
+        .collect()
+}
+
+#[test]
+fn a_player_animation_event_with_listeners_logs_one_line_naming_event_sender_and_count() {
+    let mut harness = scene([watcher(MADE_UP_EVENT, [])], MADE_UP_EVENT);
+    harness.attach_with("w2", "Watcher", &target());
+    harness.run();
+
+    let lines = lines_logged_at("info", || {
+        marker(&mut harness, DOOR, MADE_UP_EVENT);
+    });
+
+    let own = lines_about_animation_events(&lines);
+    assert_eq!(own.len(), 1, "{lines:?}");
+    assert!(own[0].contains("INFO"), "{}", own[0]);
+    assert!(own[0].contains(&format!("'{MADE_UP_EVENT}'")), "{}", own[0]);
+    assert!(own[0].contains(DOOR), "{}", own[0]);
+    assert!(
+        own[0].contains("2 registered instance(s) notified"),
+        "{}",
+        own[0]
+    );
+}
+
+#[test]
+fn a_player_animation_event_without_listeners_logs_nothing() {
+    let mut harness = scene([watcher(MADE_UP_EVENT, [])], MADE_UP_EVENT);
+
+    let lines = lines_logged_at("info", || {
+        marker(&mut harness, DOOR, MADE_UP_OTHER_EVENT);
+        marker(&mut harness, OTHER, MADE_UP_EVENT);
+    });
+
+    assert_eq!(lines_about_animation_events(&lines), Vec::<&String>::new());
+}
+
+#[test]
+fn the_delivery_line_counts_the_listeners_of_that_event_and_sender_only() {
+    let mut harness = scene([watcher(MADE_UP_EVENT, [])], MADE_UP_EVENT);
+
+    let lines = lines_logged_at("info", || {
+        marker(&mut harness, DOOR, MADE_UP_EVENT);
+    });
+
+    let own = lines_about_animation_events(&lines);
+    assert_eq!(own.len(), 1, "{lines:?}");
+    assert!(
+        own[0].contains("1 registered instance(s) notified"),
+        "{}",
+        own[0]
+    );
+}
+
+#[test]
+fn a_registration_logs_one_debug_line_naming_script_event_and_sender() {
+    let lines = lines_logged_at("debug", || {
+        scene([watcher(MADE_UP_EVENT, [])], MADE_UP_EVENT);
+    });
+
+    let own: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("for animation event"))
+        .collect();
+    assert_eq!(own.len(), 1, "{lines:?}");
+    assert!(own[0].contains("DEBUG"), "{}", own[0]);
+    assert!(own[0].contains("registered"), "{}", own[0]);
+    assert!(own[0].contains("Watcher"), "{}", own[0]);
+    assert!(own[0].contains(&format!("'{MADE_UP_EVENT}'")), "{}", own[0]);
+    assert!(own[0].contains(DOOR), "{}", own[0]);
+}
+
+#[test]
+fn a_registration_is_not_logged_at_info() {
+    let lines = lines_logged_at("info", || {
+        scene([watcher(MADE_UP_EVENT, [])], MADE_UP_EVENT);
+    });
+
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains("for animation event"))
+            .count(),
+        0,
+        "{lines:?}"
+    );
 }

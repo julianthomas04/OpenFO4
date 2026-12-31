@@ -10,6 +10,7 @@ use rapier3d::control::{
 use rapier3d::parry::query::details::ShapeCastOptions;
 use rapier3d::prelude::*;
 
+use super::collider_user_data::REF_BITS;
 use super::mirror::static_scene_query_filter;
 use super::mover_scene::MoverScene;
 use super::physics::PhysicsContext;
@@ -167,6 +168,14 @@ impl Footing {
         at_start
     }
 
+    /// Holds the character weightless for a step: no gravity integrates and no vertical speed is
+    /// kept, so none is carried into a later step. Returns the vertical velocity the step starts
+    /// with: none.
+    pub(super) fn float(&mut self) -> f32 {
+        self.vertical_vel = 0.0;
+        self.vertical_vel
+    }
+
     /// Closes a step after the capsule moved from where it was to `pos`: glues a character that
     /// walked off the ground back onto it, records what it rests on, and brings the vertical
     /// velocity in line with what the collision allowed. `was_grounded` is the state the step
@@ -233,6 +242,16 @@ pub(super) struct CharacterMotion {
     /// Whether the collide-and-slide counts the colliders of NPC bodies as walls. Every other
     /// query of the character, the ground under it included, never sees them.
     sees_npc_bodies: bool,
+    /// The furniture the character occupies, if any.
+    occupied_furniture: Option<OccupiedFurniture>,
+}
+
+/// Furniture a character occupies: it carries the character weightless, and no query of the
+/// character meets its colliders.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) struct OccupiedFurniture {
+    /// The packed reference bits of its colliders; `None` while none of them is loaded.
+    pub(super) colliders: Option<u128>,
 }
 
 /// What one collide-and-slide made of a desired translation.
@@ -258,6 +277,7 @@ impl CharacterMotion {
     pub(super) fn new(shape: CharacterShape, limits: MotionLimits) -> Self {
         Self {
             sees_npc_bodies: false,
+            occupied_furniture: None,
             shape,
             limits,
             capsule: Capsule::new(shape.segment[0], shape.segment[1], shape.radius),
@@ -283,6 +303,31 @@ impl CharacterMotion {
     pub(super) fn seeing_npc_bodies(mut self) -> Self {
         self.sees_npc_bodies = true;
         self
+    }
+
+    /// The furniture the character occupies, or `None`.
+    pub(super) fn occupy_furniture(&mut self, furniture: Option<OccupiedFurniture>) {
+        self.occupied_furniture = furniture;
+    }
+
+    /// Whether the character occupies furniture.
+    pub(super) fn occupies_furniture(&self) -> bool {
+        self.occupied_furniture.is_some()
+    }
+
+    fn exempt_colliders(&self) -> Option<u128> {
+        self.occupied_furniture
+            .and_then(|furniture| furniture.colliders)
+    }
+
+    /// The scene of a character the library carries, as [`MoverScene::library`] without the
+    /// occupied furniture.
+    fn library_scene<'a>(
+        &self,
+        physics: &'a PhysicsContext,
+        sees_npc_bodies: bool,
+    ) -> MoverScene<'a> {
+        MoverScene::library(physics, sees_npc_bodies).exempting(self.exempt_colliders())
     }
 
     pub(super) fn capsule(&self) -> &Capsule {
@@ -352,7 +397,7 @@ impl CharacterMotion {
         grounded: bool,
         footing_height: f32,
     ) -> Movement {
-        let scene = MoverScene::library(physics, self.sees_npc_bodies);
+        let scene = self.library_scene(physics, self.sees_npc_bodies);
         self.move_within_step_limit_on(&scene, start, desired, dt, grounded, footing_height)
     }
 
@@ -366,8 +411,9 @@ impl CharacterMotion {
         no_bodies: &'a RigidBodySet,
     ) -> MoverScene<'a> {
         match support {
-            Some(support) => MoverScene::carried(physics, self.sees_npc_bodies, no_bodies, support),
-            None => MoverScene::library(physics, self.sees_npc_bodies),
+            Some(support) => MoverScene::carried(physics, self.sees_npc_bodies, no_bodies, support)
+                .exempting(self.exempt_colliders()),
+            None => self.library_scene(physics, self.sees_npc_bodies),
         }
     }
 
@@ -461,7 +507,7 @@ impl CharacterMotion {
     /// check keeps cliff faces from grabbing the capsule at ledge lips. Taller drops — real
     /// ledges — still fall naturally.
     pub(super) fn ground_stick_drop(&self, physics: &PhysicsContext, center: Vec3) -> Option<f32> {
-        let (_, hit) = MoverScene::library(physics, false).queries(|queries| {
+        let (_, hit) = self.library_scene(physics, false).queries(|queries| {
             queries.cast_shape(
                 &self.pose(center),
                 -Vec3::Y,
@@ -514,7 +560,7 @@ impl CharacterMotion {
         center: Vec3,
         soles: f32,
     ) -> Option<StaticFooting> {
-        MoverScene::library(physics, false)
+        self.library_scene(physics, false)
             .queries(|queries| self.footing_in(queries, center, soles, 2.0 * self.limits.offset))
     }
 
@@ -528,7 +574,12 @@ impl CharacterMotion {
         soles: f32,
         body: RigidBodyHandle,
     ) -> Option<StaticFooting> {
-        let is_on_body = |_: ColliderHandle, collider: &Collider| collider.parent() == Some(body);
+        let is_on_body = |_: ColliderHandle, collider: &Collider| {
+            collider.parent() == Some(body)
+                && self
+                    .exempt_colliders()
+                    .is_none_or(|bits| collider.user_data & REF_BITS != bits)
+        };
         let mut filter = static_scene_query_filter(false);
         filter.predicate = Some(&is_on_body);
         let queries = physics.world.query_pipeline_with_filter(filter);

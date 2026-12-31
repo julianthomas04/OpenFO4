@@ -8,7 +8,7 @@ use super::sounds::SoundRecords;
 use crate::rendering::animated_objects::AnimatedObjects;
 use crate::sim::container_menu::ContainerMenuError;
 use crate::sim::quick_loot::{AimedContainer, LidMotion};
-use crate::sim::{EntityId, SimWorld, refr_entity_id};
+use crate::sim::{EntityId, FrameTimes, SimWorld, refr_entity_id};
 
 /// What the frame loop carries out after the screen acted: sound records to play once and lines
 /// for the HUD's message list, which shows over the screen as it shows over the Pip-Boy, and the
@@ -136,16 +136,16 @@ pub struct LidClock<'a> {
 }
 
 impl LidClock<'_> {
-    /// The seconds the clip of `entity` advances in a frame of `frame_dt` that carries `world_dt`
-    /// of world time: a lid that started this frame, the part of the frame after its deadline; a
-    /// lid on frame time, the frame's own time; every other clip, the world's.
-    pub fn seconds(&self, entity: EntityId, world_dt: f32, frame_dt: f32) -> f32 {
+    /// The seconds the clip of `entity` advances in a frame of `times`: a lid that started this
+    /// frame, the part of the frame after its deadline; a lid on frame time, the frame's own
+    /// time; every other clip, the world's.
+    pub fn seconds(&self, entity: EntityId, times: FrameTimes) -> f32 {
         if let Some((_, after_deadline)) = self.started.iter().find(|(lid, _)| *lid == entity) {
-            after_deadline.min(frame_dt)
+            after_deadline.min(times.frame)
         } else if self.moving.contains(&entity) {
-            frame_dt
+            times.frame
         } else {
-            world_dt
+            times.world
         }
     }
 }
@@ -273,6 +273,14 @@ impl LidsOnFrameTime {
             moving: &self.lids,
             started: &self.started,
         }
+    }
+
+    /// One frame of the clips: the lids due start, then every playing clip advances by the
+    /// seconds its [`LidClock`] gives it, `times.world` being the step the world gives a clip.
+    pub fn advance_clips(&mut self, objects: &mut AnimatedObjects, times: FrameTimes) {
+        self.release_due(times.frame, objects);
+        let clock = self.clock(|entity| objects.is_playing(entity));
+        objects.tick_each(|entity| clock.seconds(entity, times));
     }
 }
 /// Closes the transfer screen with the container's close sound.
@@ -424,9 +432,36 @@ mod tests {
 
         let clock = lids.clock(|_| true);
 
-        assert_eq!(clock.seconds(LID, 0.0, 0.016), 0.016);
-        assert_eq!(clock.seconds(DOOR, 0.0, 0.016), 0.0);
-        assert_eq!(clock.seconds(DOOR, 0.5, 0.016), 0.5);
+        assert_eq!(
+            clock.seconds(
+                LID,
+                FrameTimes {
+                    world: 0.0,
+                    frame: 0.016
+                }
+            ),
+            0.016
+        );
+        assert_eq!(
+            clock.seconds(
+                DOOR,
+                FrameTimes {
+                    world: 0.0,
+                    frame: 0.016
+                }
+            ),
+            0.0
+        );
+        assert_eq!(
+            clock.seconds(
+                DOOR,
+                FrameTimes {
+                    world: 0.5,
+                    frame: 0.016
+                }
+            ),
+            0.5
+        );
     }
 
     /// Takes all from the test bin, whose record has its own take-all sound, and returns the
@@ -495,14 +530,56 @@ mod tests {
         lids.set_moving([OTHER_LID, LID]);
 
         let clock = lids.clock(|_| true);
-        assert_eq!(clock.seconds(LID, 0.0, 0.016), 0.016);
-        assert_eq!(clock.seconds(OTHER_LID, 0.0, 0.016), 0.016);
+        assert_eq!(
+            clock.seconds(
+                LID,
+                FrameTimes {
+                    world: 0.0,
+                    frame: 0.016
+                }
+            ),
+            0.016
+        );
+        assert_eq!(
+            clock.seconds(
+                OTHER_LID,
+                FrameTimes {
+                    world: 0.0,
+                    frame: 0.016
+                }
+            ),
+            0.016
+        );
 
         let clock = lids.clock(|lid| lid == OTHER_LID);
-        assert_eq!(clock.seconds(LID, 0.0, 0.016), 0.0);
-        assert_eq!(clock.seconds(OTHER_LID, 0.0, 0.016), 0.016);
         assert_eq!(
-            lids.clock(|_| true).seconds(LID, 0.0, 0.016),
+            clock.seconds(
+                LID,
+                FrameTimes {
+                    world: 0.0,
+                    frame: 0.016
+                }
+            ),
+            0.0
+        );
+        assert_eq!(
+            clock.seconds(
+                OTHER_LID,
+                FrameTimes {
+                    world: 0.0,
+                    frame: 0.016
+                }
+            ),
+            0.016
+        );
+        assert_eq!(
+            lids.clock(|_| true).seconds(
+                LID,
+                FrameTimes {
+                    world: 0.0,
+                    frame: 0.016
+                }
+            ),
             0.0,
             "a finished lid is forgotten"
         );
@@ -547,7 +624,13 @@ mod tests {
         }
 
         fn runs_on_frame_time(on_frame_time: &mut LidsOnFrameTime) -> bool {
-            on_frame_time.clock(|_| true).seconds(lid(), -1.0, 1.0) >= 0.0
+            on_frame_time.clock(|_| true).seconds(
+                lid(),
+                FrameTimes {
+                    world: -1.0,
+                    frame: 1.0,
+                },
+            ) >= 0.0
         }
 
         fn take_from_list(sim: &mut SimWorld, lids: &mut AnimatedObjects) -> Vec<EntityId> {
@@ -597,10 +680,43 @@ mod tests {
 
             assert!(lids.is_playing(lid()), "motion once the lag has passed");
             let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
-            assert!((clock.seconds(lid(), 0.0, 1.0) - 0.001).abs() < 1e-6);
+            assert!(
+                (clock.seconds(
+                    lid(),
+                    FrameTimes {
+                        world: 0.0,
+                        frame: 1.0
+                    }
+                ) - 0.001)
+                    .abs()
+                    < 1e-6
+            );
             on_frame_time.release_due(0.016, &mut lids);
             let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
-            assert_eq!(clock.seconds(lid(), 0.0, 0.016), 0.016);
+            assert_eq!(
+                clock.seconds(
+                    lid(),
+                    FrameTimes {
+                        world: 0.0,
+                        frame: 0.016
+                    }
+                ),
+                0.016
+            );
+        }
+
+        #[test]
+        fn a_take_counts_the_frames_own_time_while_the_world_stands_still() {
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Open);
+            let paused = |frame| FrameTimes { world: 0.0, frame };
+
+            on_frame_time.advance_clips(&mut lids, paused(0.0));
+            assert!(!lids.is_playing(lid()), "no motion in the take's own frame");
+            on_frame_time.advance_clips(&mut lids, paused(MEASURED_LAG + 0.01));
+
+            assert!(lids.is_playing(lid()), "motion once the lag has passed");
         }
 
         #[test]
@@ -617,7 +733,13 @@ mod tests {
             on_frame_time.release_due(0.1, &mut lids);
 
             assert!(lids.is_playing(lid()));
-            let advance = on_frame_time.clock(|_| true).seconds(lid(), 0.0, 0.1);
+            let advance = on_frame_time.clock(|_| true).seconds(
+                lid(),
+                FrameTimes {
+                    world: 0.0,
+                    frame: 0.1,
+                },
+            );
             assert!((advance - (0.1 - MEASURED_LAG)).abs() < 1e-6, "{advance}");
         }
 
@@ -672,7 +794,17 @@ mod tests {
 
             on_frame_time.release_due(0.06, &mut lids);
             let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
-            assert!((clock.seconds(lid(), 0.0, 0.06) - 0.03).abs() < 1e-6);
+            assert!(
+                (clock.seconds(
+                    lid(),
+                    FrameTimes {
+                        world: 0.0,
+                        frame: 0.06
+                    }
+                ) - 0.03)
+                    .abs()
+                    < 1e-6
+            );
             assert!(
                 heads_for(&mut lids, true),
                 "the close waits for the next frame"
@@ -681,7 +813,13 @@ mod tests {
             on_frame_time.release_due(0.016, &mut lids);
             let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
             assert_eq!(
-                clock.seconds(lid(), 0.0, 0.016),
+                clock.seconds(
+                    lid(),
+                    FrameTimes {
+                        world: 0.0,
+                        frame: 0.016
+                    }
+                ),
                 0.016,
                 "charged the time past its deadline, capped at the frame"
             );
@@ -699,11 +837,30 @@ mod tests {
 
             on_frame_time.release_due(0.06, &mut lids);
             let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
-            assert!((clock.seconds(lid(), 0.0, 0.06) - 0.03).abs() < 1e-6);
+            assert!(
+                (clock.seconds(
+                    lid(),
+                    FrameTimes {
+                        world: 0.0,
+                        frame: 0.06
+                    }
+                ) - 0.03)
+                    .abs()
+                    < 1e-6
+            );
 
             on_frame_time.release_due(0.016, &mut lids);
             let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
-            assert_eq!(clock.seconds(lid(), 0.0, 0.016), 0.016);
+            assert_eq!(
+                clock.seconds(
+                    lid(),
+                    FrameTimes {
+                        world: 0.0,
+                        frame: 0.016
+                    }
+                ),
+                0.016
+            );
         }
 
         /// The player advances a clip by at most 0.1 s a frame, so a one second clip takes about ten
@@ -720,7 +877,15 @@ mod tests {
                 on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Open);
                 on_frame_time.release_due(0.1, &mut lids);
                 let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
-                lids.tick_each(|entity| clock.seconds(entity, 0.0, 0.1));
+                lids.tick_each(|entity| {
+                    clock.seconds(
+                        entity,
+                        FrameTimes {
+                            world: 0.0,
+                            frame: 0.1,
+                        },
+                    )
+                });
                 if !lids.is_playing(lid()) {
                     finished_with_a_pose = lids.has_updates();
                     break;
@@ -971,10 +1136,13 @@ mod tests {
 
             on_frame_time.release_due(MEASURED_CLOSE_AFTER_TAKE - MEASURED_LAG, &mut lids);
 
-            let advance =
-                on_frame_time
-                    .clock(|_| true)
-                    .seconds(lid(), 0.0, MEASURED_CLOSE_AFTER_TAKE);
+            let advance = on_frame_time.clock(|_| true).seconds(
+                lid(),
+                FrameTimes {
+                    world: 0.0,
+                    frame: MEASURED_CLOSE_AFTER_TAKE,
+                },
+            );
             assert!((advance - 0.01).abs() < 1e-5, "{advance}");
             assert!(heads_for(&mut lids, false));
         }
@@ -1011,7 +1179,17 @@ mod tests {
             assert!(!lids.contains(lid()));
             assert!(on_frame_time.pending.is_empty(), "the close was spent");
             let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
-            assert_eq!(clock.seconds(lid(), 0.0, 0.016), 0.0, "nothing set moving");
+            assert_eq!(
+                clock.seconds(
+                    lid(),
+                    FrameTimes {
+                        world: 0.0,
+                        frame: 0.016
+                    }
+                ),
+                0.0,
+                "nothing set moving"
+            );
         }
 
         #[test]

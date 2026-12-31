@@ -76,7 +76,8 @@ pub fn prop_entity(index: usize) -> super::EntityId {
     super::refr_entity_id(&prop_ref_key(index))
 }
 
-fn prop_ref_key(index: usize) -> String {
+/// The form key of the `index`-th prop handed to [`world_with`] or [`world_in`].
+pub fn prop_ref_key(index: usize) -> String {
     format!("{:06X}:Fallout4.esm", 0x0A_0000 + index)
 }
 

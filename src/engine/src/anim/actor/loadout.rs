@@ -4,7 +4,7 @@
 //! graph takes the slot when asked and gives it back when the actor leaves.
 
 use super::bindings::GraphBindings;
-use super::furniture::{FurnitureEnd, FurniturePhase, FurnitureProgress, START_EVENT};
+use super::furniture::{FurnitureEnd, FurniturePhase, FurnitureProgress};
 use super::inputs::ActorCommand;
 use super::outputs::{ActorEvent, WeaponStance};
 use super::swap::StartOrder;
@@ -29,7 +29,8 @@ pub(super) struct SwapRequest {
     /// What the draw state handover variable holds when the swap takes effect.
     pub draw_sync: DrawSync,
     /// Sent in the tick the swap takes effect, once the swapped-in graph runs and before the
-    /// tick's pose is built.
+    /// tick's pose is built. A furniture swap carries none: the animator derives the event that
+    /// enters the furniture from the furniture graph it selects.
     pub then_send: Option<&'static str>,
     /// Where in that tick `then_send` reaches the new graph.
     pub start_order: StartOrder,
@@ -62,14 +63,16 @@ pub(super) enum DrawSync {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum SwapTarget {
     Unarmed,
-    Weapon {
-        keywords: Vec<String>,
-    },
+    Weapon { keywords: Vec<String> },
     Pipboy,
-    /// A furniture with the keywords of its record (form keys).
-    Furniture {
-        keywords: Vec<String>,
-    },
+    Furniture(FurnitureRequest),
+}
+
+/// A furniture with the keywords of its record (form keys). Its graph names the event that enters
+/// it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FurnitureRequest {
+    pub keywords: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,8 +137,10 @@ pub(super) struct Loadout {
     lowering_left: Option<f32>,
     /// False once the Pip-Boy graph failed to swap in; the Pip-Boy then raises and lowers at once.
     pipboy_available: bool,
-    /// The keywords of the furniture the actor was asked to use, until it is asked to leave.
-    furniture_wanted: Option<Vec<String>>,
+    /// The furniture the actor was asked to use, until it is asked to leave.
+    furniture_wanted: Option<FurnitureRequest>,
+    /// A graph event for the furniture graph in the slot, sent at the next plan.
+    furniture_event: Option<&'static str>,
     furniture: FurnitureProgress,
     leaving_furniture: bool,
     furniture_exit_failed: bool,
@@ -157,6 +162,7 @@ impl Loadout {
             lowering_left: None,
             pipboy_available: true,
             furniture_wanted: None,
+            furniture_event: None,
             furniture: FurnitureProgress::Inactive,
             leaving_furniture: false,
             furniture_exit_failed: false,
@@ -183,8 +189,11 @@ impl Loadout {
                 self.drawn = true;
             }
             ActorCommand::Unequip => self.weapon = None,
-            ActorCommand::EnterFurniture { keywords } => self.want_furniture(keywords),
+            ActorCommand::EnterFurniture { keywords } => self.want_furniture(FurnitureRequest {
+                keywords: keywords.clone(),
+            }),
             ActorCommand::LeaveFurniture => self.release_furniture(),
+            ActorCommand::FurnitureEvent(event) => self.want_furniture_event(event),
             ActorCommand::PipboyOpen | ActorCommand::PipboyClose
                 if self.slot == Slot::Furniture =>
             {
@@ -232,8 +241,10 @@ impl Loadout {
         out: &mut Vec<ActorEvent>,
     ) -> Option<SlotAction> {
         if self.slot == Slot::Furniture {
-            return (self.furniture_wanted.is_none() && !self.furniture_exit_failed)
-                .then(|| self.leave_furniture());
+            if self.furniture_wanted.is_none() {
+                return (!self.furniture_exit_failed).then(|| self.leave_furniture());
+            }
+            return self.furniture_event.take().map(SlotAction::Send);
         }
         if self.furniture_wanted.is_some() && self.can_enter_furniture() {
             return self.enter_furniture(out);
@@ -399,8 +410,9 @@ impl Loadout {
                 self.restore_before_overlay(out);
                 out.push(ActorEvent::PipboyRaised);
             }
-            SwapTarget::Furniture { .. } => {
+            SwapTarget::Furniture(_) => {
                 self.furniture_wanted = None;
+                self.furniture_event = None;
                 self.furniture = FurnitureProgress::Failed;
                 self.restore_before_overlay(out);
             }
@@ -443,19 +455,36 @@ impl Loadout {
         }
     }
 
-    fn want_furniture(&mut self, keywords: &[String]) {
+    fn want_furniture(&mut self, request: FurnitureRequest) {
         if self.slot == Slot::Furniture || self.furniture_wanted.is_some() {
             tracing::warn!(
                 "animation: asked to use furniture while another entry is pending or active; ignored"
             );
             return;
         }
-        self.furniture_wanted = Some(keywords.to_vec());
+        self.furniture_wanted = Some(request);
         self.furniture_exit_failed = false;
         self.furniture = FurnitureProgress::Inactive;
     }
 
+    /// An event for the furniture graph is kept while the entry it follows is still waiting for
+    /// the slot, and sent once the furniture graph runs in it.
+    fn want_furniture_event(&mut self, event: &'static str) {
+        if self.slot != Slot::Furniture && self.furniture_wanted.is_none() {
+            tracing::warn!(
+                "animation: the furniture event '{event}' came outside the furniture slot; dropped"
+            );
+            return;
+        }
+        if let Some(pending) = self.furniture_event.replace(event) {
+            tracing::warn!(
+                "animation: the furniture event '{event}' replaces '{pending}', which was not sent yet"
+            );
+        }
+    }
+
     fn release_furniture(&mut self) {
+        self.furniture_event = None;
         self.furniture_wanted = None;
         self.furniture_exit_failed = false;
         if self.slot != Slot::Furniture {
@@ -472,7 +501,7 @@ impl Loadout {
     }
 
     fn enter_furniture(&mut self, out: &mut Vec<ActorEvent>) -> Option<SlotAction> {
-        let Some(keywords) = self.furniture_wanted.clone() else {
+        let Some(request) = self.furniture_wanted.clone() else {
             tracing::warn!(
                 "animation: cannot enter furniture: the pending furniture request is missing"
             );
@@ -480,11 +509,7 @@ impl Loadout {
         };
         self.begin_overlay(Slot::Furniture, out);
         self.furniture = FurnitureProgress::Starting { elapsed: 0.0 };
-        let mut action = swap(
-            SwapTarget::Furniture { keywords },
-            DrawSync::Keep,
-            Some(START_EVENT),
-        );
+        let mut action = swap(SwapTarget::Furniture(request), DrawSync::Keep, None);
         if let SlotAction::Swap(request) = &mut action {
             request.start_order = StartOrder::BeforeFirstAdvance;
         }
@@ -693,10 +718,13 @@ mod tests {
 
     #[test]
     fn a_second_pending_entry_does_not_replace_the_first() {
+        let request = |keyword: &str| FurnitureRequest {
+            keywords: vec![keyword.to_owned()],
+        };
         let mut loadout = Loadout::unarmed();
-        loadout.want_furniture(&["first".to_owned()]);
-        loadout.want_furniture(&["second".to_owned()]);
-        assert_eq!(loadout.furniture_wanted, Some(vec!["first".to_owned()]));
+        loadout.want_furniture(request("first"));
+        loadout.want_furniture(request("second"));
+        assert_eq!(loadout.furniture_wanted, Some(request("first")));
         assert_eq!(loadout.furniture_phase(), FurniturePhase::Starting);
     }
 

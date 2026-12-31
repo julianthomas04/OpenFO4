@@ -3,6 +3,7 @@
 use super::pod::pod;
 use super::*;
 use crate::anim::behavior::Issue;
+use crate::audio::test_support::SharedBuffer;
 
 #[test]
 fn a_sequence_plays_the_clip_its_sequence_name_selects() {
@@ -145,7 +146,7 @@ fn an_annotation_names_the_event_its_text_key_raised_and_other_keys_name_none() 
     let finished = tick(&mut instance, 2.0);
 
     let sound = &started.annotations[0];
-    assert_eq!(sound.text, "SoundPlay.Open");
+    assert_eq!(sound.text, "SoundPlay.FixtureOpen");
     assert_eq!(sound.event, None);
     assert!(
         !event_names(&instance, &started)
@@ -175,8 +176,8 @@ fn a_text_key_event_comes_before_the_events_of_the_state_it_causes() {
     );
 }
 
-#[test]
-fn a_text_key_matches_an_event_name_exactly_including_case() {
+/// The pod with `Stage2Transition`'s last text key spelled `key`, played past that key.
+fn pod_opened_with_last_key(key: &str) -> (BehaviorInstance, AnimOutput) {
     let (file, clips) = pod();
     let mut clips = clips.with(
         "Stage2Transition",
@@ -185,17 +186,34 @@ fn a_text_key_matches_an_event_name_exactly_including_case() {
             2.0,
             2.0,
             Cycle::Clamp,
-            vec![
-                marker(2.0, "transitioncomplete"),
-                marker(2.0, "TransitionComplete "),
-            ],
+            vec![marker(2.0, key)],
         ),
     );
     let mut instance = instance(&file, &mut clips);
     tick(&mut instance, 0.1);
     tick_event(&mut instance, 0.0, "Stage2");
-
     let finished = tick(&mut instance, 2.5);
+    (instance, finished)
+}
+
+#[test]
+fn a_text_key_in_another_case_raises_the_event_it_names_as_the_graph_spells_it() {
+    let (instance, finished) = pod_opened_with_last_key("transitioncomplete");
+
+    assert_eq!(finished.path(), ["stage2State"]);
+    assert_eq!(
+        event_names(&instance, &finished),
+        ["TransitionComplete", "Entered"]
+    );
+    assert_eq!(
+        finished.annotations[0].event,
+        instance.names().event_id("TransitionComplete")
+    );
+}
+
+#[test]
+fn a_text_key_with_a_trailing_blank_names_no_event() {
+    let (instance, finished) = pod_opened_with_last_key("TransitionComplete ");
 
     assert_eq!(finished.path(), ["stage2Transition"]);
     assert!(finished.annotations.iter().all(|note| note.event.is_none()));
@@ -203,7 +221,44 @@ fn a_text_key_matches_an_event_name_exactly_including_case() {
 }
 
 #[test]
-fn a_clip_generator_marker_named_like_an_event_raises_nothing() {
+fn marker_matching_folds_only_ascii_and_matches_the_whole_payload() {
+    let mut graph = Graph::new("GenericBehaviors/Markers.hkx");
+    graph.event("Évent");
+    graph.event("SoundPlay.Door");
+    let node = graph.sequence("Playing", "Clip");
+    let mut clips = TestClips::default().with(
+        "Clip",
+        held_clip(
+            "Clip",
+            1.0,
+            1.0,
+            Cycle::Clamp,
+            vec![
+                marker(0.1, "éVENT"),
+                marker(0.2, "ÉVENT"),
+                marker(0.3, " soundplay.door"),
+                marker(0.4, "soundplay.door"),
+                marker(0.5, "SoundPlay.Other"),
+                marker(0.6, ""),
+            ],
+        ),
+    );
+    let mut instance = instance(&graph.file(node), &mut clips);
+    let output = tick(&mut instance, 1.0);
+
+    assert_eq!(event_names(&instance, &output), ["Évent", "SoundPlay.Door"]);
+    assert_eq!(
+        output
+            .annotations
+            .iter()
+            .map(|note| note.event.is_some())
+            .collect::<Vec<_>>(),
+        [false, true, false, true, false, false]
+    );
+}
+
+#[test]
+fn a_clip_generator_marker_named_like_an_event_in_any_case_raises_nothing() {
     let mut graph = Graph::new("Behaviors/Player.hkx");
     let ping = graph.event("Ping");
     let clip = graph.clip("Loop", "Loop.hkx", "looping");
@@ -214,14 +269,43 @@ fn a_clip_generator_marker_named_like_an_event_raises_nothing() {
     let file = graph.file(machine);
     let mut clips = TestClips::default().with(
         "Loop.hkx",
-        clip_on("Loop", 1.0, &[("Root", 1.0)], vec![marker(0.5, "Ping")]),
+        clip_on(
+            "Loop",
+            1.0,
+            &[("Root", 1.0)],
+            vec![marker(0.5, "Ping"), marker(0.6, "ping")],
+        ),
     );
     let mut instance = instance(&file, &mut clips);
 
     let output = tick(&mut instance, 0.75);
 
-    assert_eq!(output.annotations.len(), 1);
-    assert_eq!(output.annotations[0].event, None);
+    assert_eq!(output.annotations.len(), 2);
+    assert!(output.annotations.iter().all(|note| note.event.is_none()));
     assert_eq!(output.graph_events, []);
     assert_eq!(output.path(), ["Idle"]);
+}
+
+#[test]
+fn a_sequence_marker_that_raises_an_event_is_logged_with_its_name_its_clip_time_and_its_kind() {
+    let mut graph = Graph::new("GenericBehaviors/Pod.hkx");
+    graph.event("Reached");
+    let node = graph.sequence("Playing", "Ramp");
+    let file = graph.file(node);
+    let mut clips = TestClips::default().with(
+        "Ramp",
+        ramp_clip_with("Ramp", 2.0, Cycle::Clamp, vec![marker(1.5, "reached")]),
+    );
+    let mut instance = instance(&file, &mut clips);
+    let log = SharedBuffer::default();
+    let _capture = log.capture("debug");
+
+    let output = tick(&mut instance, 2.0);
+
+    assert_eq!(event_names(&instance, &output), ["Reached"]);
+    let lines = log.drain();
+    assert!(
+        lines.contains("raised 'Reached' at clip time 1.500 s (annotation)"),
+        "{lines}"
+    );
 }

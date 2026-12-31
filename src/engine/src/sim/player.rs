@@ -15,7 +15,8 @@ use glam::{Vec2, Vec3};
 use rapier3d::prelude::{ColliderHandle, RigidBodySet};
 
 use super::character_motion::{
-    CharacterMotion, CharacterShape, Footing, GRAVITY, MotionLimits, center_above_feet,
+    CharacterMotion, CharacterShape, Footing, GRAVITY, MotionLimits, OccupiedFurniture,
+    center_above_feet,
 };
 #[cfg(test)]
 use super::character_motion::{GRAVITY_FALL, MAX_FALL_SPEED};
@@ -215,7 +216,7 @@ pub(crate) enum SpawnSnap {
     /// there. Worldspace spawn/switch and the freecam fly->walk handoff.
     Down,
     /// No ray: place at the authored start and let gravity settle the capsule
-    /// onto the object-mesh floor. Interior entry.
+    /// onto the object-mesh floor. Interior entry, and a furniture seat on its marker.
     Settle,
 }
 
@@ -303,6 +304,20 @@ impl PlayerState {
                 self.npc_body_contacts.push(hit);
             }
         }
+    }
+
+    /// A placement still waiting stands the feet on its own point instead of snapping them down
+    /// onto the surface below it: what a furniture seat asks of the teleport onto its marker.
+    pub(super) fn place_pending_spawn_on_its_point(&mut self) {
+        if let Some(pending) = &mut self.pending_spawn {
+            pending.snap = SpawnSnap::Settle;
+        }
+    }
+
+    /// The furniture the player occupies: while it does, the player's movement passes through its
+    /// colliders and the player is weightless.
+    pub(super) fn occupy_furniture(&mut self, furniture: Option<OccupiedFurniture>) {
+        self.motion.occupy_furniture(furniture);
     }
 
     pub fn request_spawn(&mut self, pos: Vec3, snap: SpawnSnap) {
@@ -555,12 +570,18 @@ pub(crate) fn step_player(
     state.crouching = input.crouch;
 
     // 4. Velocities, vanilla FO4 model (see `Footing::fall` and the jump notes above).
-    let mut vertical_vel_at_start = state.footing.fall(dt);
+    let weightless = state.motion.occupies_furniture();
+    let mut vertical_vel_at_start = if weightless {
+        state.footing.float()
+    } else {
+        state.footing.fall(dt)
+    };
     // Jump permission: grounded, or just barely not (coyote window) and not
-    // already rising — covers grounded-flicker on rough terrain and fair
+    // already rising - covers grounded-flicker on rough terrain and fair
     // ledge-edge jumps without enabling double jumps.
-    let can_jump = state.footing.grounded
-        || (state.footing.ticks_airborne <= COYOTE_TICKS && state.footing.vertical_vel <= 0.0);
+    let can_jump = !weightless
+        && (state.footing.grounded
+            || (state.footing.ticks_airborne <= COYOTE_TICKS && state.footing.vertical_vel <= 0.0));
     // Jump wind-up: FO4 plays an anticipation animation and only launches the
     // capsule when the behavior graph fires the jump event mid-animation.
     if input.jump && can_jump && state.jump_windup.is_none() {
@@ -679,37 +700,46 @@ pub(crate) fn step_player(
     state.footing.grounded = movement.grounded;
     let static_grounded = movement.grounded;
 
-    // Landing on a dynamic body: static geometry never saw it, so cast down
-    // from where the tick began and stop on its walkable surface.
-    let mut dynamic_support = None;
-    if state.footing.vertical_vel <= 0.0 {
-        let reach = (walk_start.y - state.pos.y).max(0.0) + SNAP_REACH;
-        let origin = Vec3::new(state.pos.x, walk_start.y, state.pos.z);
-        dynamic_support =
-            dynamic_contact::support_below(physics, &character, origin, reach, MAX_SLOPE_CLIMB);
-        if let Some(support) = &dynamic_support {
-            state.pos.y = state.pos.y.max(walk_start.y - support.drop);
-            state.footing.grounded = true;
-            dynamic_contact::load_support(physics, &character, support, dt);
-        }
-    }
-    if state.footing.vertical_vel <= 0.0 && dynamic_support.is_none() {
-        state.track_support(physics, step_reference, lift.blocked, dt);
-    } else {
+    let dynamic_support = if weightless {
+        // Occupied furniture carries the body: no landing, no glue onto a support and no ground
+        // stick pulls it down, and it keeps no vertical speed for the step after the leave.
         state.clear_support(physics);
-    }
+        state.footing.float();
+        None
+    } else {
+        // Landing on a dynamic body: static geometry never saw it, so cast down
+        // from where the tick began and stop on its walkable surface.
+        let mut dynamic_support = None;
+        if state.footing.vertical_vel <= 0.0 {
+            let reach = (walk_start.y - state.pos.y).max(0.0) + SNAP_REACH;
+            let origin = Vec3::new(state.pos.x, walk_start.y, state.pos.z);
+            dynamic_support =
+                dynamic_contact::support_below(physics, &character, origin, reach, MAX_SLOPE_CLIMB);
+            if let Some(support) = &dynamic_support {
+                state.pos.y = state.pos.y.max(walk_start.y - support.drop);
+                state.footing.grounded = true;
+                dynamic_contact::load_support(physics, &character, support, dt);
+            }
+        }
+        if state.footing.vertical_vel <= 0.0 && dynamic_support.is_none() {
+            state.track_support(physics, step_reference, lift.blocked, dt);
+        } else {
+            state.clear_support(physics);
+        }
 
-    state.footing.settle(
-        &state.motion,
-        physics,
-        &mut state.pos,
-        was_grounded,
-        movement.translation.y,
+        state.footing.settle(
+            &state.motion,
+            physics,
+            &mut state.pos,
+            was_grounded,
+            movement.translation.y,
+            dynamic_support
+                .as_ref()
+                .map(dynamic_contact::Support::contact_height),
+            dt,
+        );
         dynamic_support
-            .as_ref()
-            .map(dynamic_contact::Support::contact_height),
-        dt,
-    );
+    };
 
     dynamic_contact::trace_step(&dynamic_contact::StepTrace {
         start,

@@ -19,8 +19,8 @@ use super::super::format::{
 };
 use super::super::graph::{
     BlenderChildNode, BlenderNode, BlendingEffectNode, ClipNode, EventRangeNode, ExpressionNode,
-    Node, NodeKind, SelectorNode, SequenceNode, StartPolicy, StateMachineNode, StateNode, StateTag,
-    Transition, Trigger, clip_params,
+    IgnoredStart, Node, NodeKind, SelectorNode, SequenceNode, StartPolicy, StateMachineNode,
+    StateNode, StateTag, Transition, Trigger, clip_params,
 };
 use super::super::names::{MaskId, ValueSlot, VariableId};
 use super::super::report::{Issue, NodeLabel};
@@ -122,6 +122,9 @@ fn transition(
         effect: scope.node(raw.transition, issues),
         ignore_condition: has("disableCondition"),
         allow_self_from_wildcard: has("allowSelfTransitionByTransitionFromAnyState"),
+        raw_event_id: raw.event_id,
+        global_wildcard: has("isGlobalWildcard"),
+        local_wildcard: has("isLocalWildcard"),
     })
 }
 
@@ -546,18 +549,26 @@ fn state_machine(
     f: &StateMachineFields,
     issues: &mut Vec<Issue>,
 ) -> Decoded {
+    let mut start_ignored = None;
     let start = match f.start_state_mode {
         StartStateMode::Default => StartPolicy::StateId,
         StartStateMode::Random => StartPolicy::Random,
-        StartStateMode::Sync => sync_start_state_variable(scope, f.sync_variable_index, issues)
-            .map_or(StartPolicy::StateId, StartPolicy::Variable),
+        StartStateMode::Sync => {
+            let variable = sync_start_state_variable(scope, f.sync_variable_index, issues);
+            if variable.is_none() {
+                start_ignored = Some(IgnoredStart::SyncVariable);
+            }
+            variable.map_or(StartPolicy::StateId, StartPolicy::Variable)
+        }
         StartStateMode::Chooser => {
             ignored("startStateMode Chooser", issues);
+            start_ignored = Some(IgnoredStart::Chooser);
             StartPolicy::StateId
         }
     };
     if f.start_state_id_selector.is_some() {
         ignored("startStateIdSelector", issues);
+        start_ignored.get_or_insert(IgnoredStart::Selector);
     }
     for (member, event) in [
         (
@@ -599,6 +610,7 @@ fn state_machine(
         ),
         max_fades: max_transitions + 1,
         start,
+        start_ignored,
     });
     (kind, vec![f.start_state_id as f32])
 }

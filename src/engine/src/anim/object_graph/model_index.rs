@@ -176,7 +176,22 @@ impl ModelGraphIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::object_graph::test_support::UNLISTED_PROJECT;
     use crate::assets::types::glb_key::glb_key;
+
+    impl ModelGraphIndex {
+        /// Every model, by its index key, that engages `project`, in key order.
+        pub(crate) fn models_engaging(&self, project: &str) -> Vec<&str> {
+            let mut models: Vec<&str> = self
+                .models
+                .iter()
+                .filter(|(_, projects)| allowed_project(projects) == Some(project))
+                .map(|(model, _)| model.as_str())
+                .collect();
+            models.sort_unstable();
+            models
+        }
+    }
 
     #[test]
     fn a_record_path_and_the_key_of_its_converted_model_give_the_index_key() {
@@ -250,8 +265,8 @@ mod tests {
                 vec!["genericbehaviors/stagescycle/stagescycle.hkx".to_owned()],
             ),
             (
-                "furniture/cryopod/cryopod01.nif".to_owned(),
-                vec!["furniture/cryopod/cryopod01.hkx".to_owned()],
+                "magic/idleonload.nif".to_owned(),
+                vec![UNLISTED_PROJECT.to_owned()],
             ),
         ])
         .unwrap();
@@ -260,10 +275,7 @@ mod tests {
             index.engaged_project(&glb_key(r"Furniture\CryoPod\CryoPod02.nif")),
             Some("genericbehaviors/stagescycle/stagescycle.hkx")
         );
-        assert_eq!(
-            index.engaged_project("furniture/cryopod/cryopod01.nif"),
-            None
-        );
+        assert_eq!(index.engaged_project("magic/idleonload.nif"), None);
         assert_eq!(index.engaged_project("props/crate.nif"), None);
     }
 
@@ -281,6 +293,23 @@ mod tests {
             Some("genericbehaviors/stagescycle/stagescycle.hkx")
         );
         assert_eq!(GraphModels::NoObjectGraphs.engaged_project(model), None);
+    }
+
+    #[test]
+    fn the_models_engaging_a_project_are_those_whose_first_allowed_project_it_is() {
+        let stages = "genericbehaviors/stagescycle/stagescycle.hkx";
+        let index = ModelGraphIndex::from_models([
+            ("b/pod.nif".to_owned(), vec![stages.to_owned()]),
+            (
+                "a/pod.nif".to_owned(),
+                vec![UNLISTED_PROJECT.to_owned(), stages.to_owned()],
+            ),
+            ("c/crate.nif".to_owned(), vec![UNLISTED_PROJECT.to_owned()]),
+        ])
+        .unwrap();
+
+        assert_eq!(index.models_engaging(stages), ["a/pod.nif", "b/pod.nif"]);
+        assert_eq!(index.models_engaging(UNLISTED_PROJECT), Vec::<&str>::new());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::clips::{BehaviorResolver, ClipSource};
+use super::clips::{BehaviorResolver, BoundClip, ClipSource};
 use super::compile::{CompileError, compile_swapped};
 use super::graph::{CompiledBehavior, NodeId, NodeKind};
 use super::names::{EventId, NameTable, Value, VariableError, VariableId, VariableStore};
@@ -16,7 +16,7 @@ use super::runtime::{
 };
 use crate::anim::skeleton::Trs;
 use crate::random::{RandomSource, SplitMix64};
-use crate::utils::warn_once;
+use crate::utils::{first_time, warn_once};
 
 /// The longest step one tick takes. An engine guard, not game data: a longer frame is a stall or a
 /// caller bug, and stepping integrators (damping, timers) across it would overflow or jump.
@@ -271,7 +271,7 @@ impl BehaviorInstance {
         raw_behavior_name: &str,
         behaviors: &mut dyn BehaviorResolver,
     ) -> Result<Arc<CompiledBehavior>, SwapError> {
-        let key = raw_behavior_name.replace('\\', "/").to_lowercase();
+        let key = behaviors.identity(raw_behavior_name);
         if let Some(compiled) = self.swap_cache.get(&key) {
             return Ok(Arc::clone(compiled));
         }
@@ -288,6 +288,9 @@ impl BehaviorInstance {
             )
             .map_err(SwapError::Unusable)?,
         );
+        if first_time(&format!("behavior-swap-payloads:{key}")) {
+            compiled.log_dropped_payloads(raw_behavior_name);
+        }
         self.names = compiled.names.clone();
         self.variables = compiled.initial_values.clone();
         // Variables new to the instance hold their declared initial values in the fresh store.
@@ -541,6 +544,49 @@ fn new_states(behavior: &CompiledBehavior) -> Vec<NodeState> {
         .collect()
 }
 
+/// Why a clip generator's animation cannot be bound to the skeleton of its graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ClipBindFault {
+    #[error("the clip source has no such animation")]
+    NotFound,
+    #[error("the animation has {found} joints and the skeleton {expected}")]
+    JointCountMismatch { found: usize, expected: usize },
+}
+
+impl ClipBindFault {
+    fn issue_of(self, animation: String) -> Issue {
+        match self {
+            Self::NotFound => Issue::UnresolvedClip { animation },
+            Self::JointCountMismatch { found, expected } => Issue::ClipSkeletonMismatch {
+                animation,
+                joints: found,
+                expected,
+            },
+        }
+    }
+}
+
+impl CompiledBehavior {
+    /// The clip `animation` names, bound the way a clip generator of this graph binds it: it must
+    /// come from `clips` and have the graph's joint count.
+    pub fn bind_clip(
+        &self,
+        animation: Option<&str>,
+        clips: &mut dyn ClipSource,
+    ) -> Result<BoundClip, ClipBindFault> {
+        let bound = animation
+            .and_then(|name| clips.clip(name))
+            .ok_or(ClipBindFault::NotFound)?;
+        let found = bound.binding.joint_count();
+        let expected = self.joint_count();
+        if found == expected {
+            Ok(bound)
+        } else {
+            Err(ClipBindFault::JointCountMismatch { found, expected })
+        }
+    }
+}
+
 /// Binds the clip generators of `behavior` in `states` and reports what could not be bound.
 fn bind_clip_states(
     behavior: &CompiledBehavior,
@@ -548,7 +594,6 @@ fn bind_clip_states(
     clips: &mut dyn ClipSource,
 ) -> GraphReport {
     let mut report = GraphReport::default();
-    let joint_count = behavior.joint_count();
     for (index, node) in behavior.nodes.iter().enumerate() {
         let requested = match &node.kind {
             NodeKind::Clip(clip) => clip.animation.as_deref(),
@@ -559,26 +604,13 @@ fn bind_clip_states(
             continue;
         };
         let file = behavior.file_of(NodeId(index as u32));
-        let animation = requested.unwrap_or_default();
-        let resolved = requested.and_then(|name| clips.clip(name));
-        let issue = match &resolved {
-            None => Some(Issue::UnresolvedClip {
-                animation: animation.to_owned(),
-            }),
-            Some(bound) if bound.binding.joint_count() != joint_count => {
-                Some(Issue::ClipSkeletonMismatch {
-                    animation: animation.to_owned(),
-                    joints: bound.binding.joint_count(),
-                    expected: joint_count,
-                })
+        let bound = match behavior.bind_clip(requested, clips) {
+            Ok(bound) => Some(bound),
+            Err(fault) => {
+                let animation = requested.unwrap_or_default().to_owned();
+                report.push(file, Some(node.label.clone()), fault.issue_of(animation));
+                None
             }
-            Some(_) => None,
-        };
-        let bound = if let Some(issue) = issue {
-            report.push(file, Some(node.label.clone()), issue);
-            None
-        } else {
-            resolved
         };
         let raises_events = matches!(node.kind, NodeKind::Sequence(_));
         let marker_events = match &bound {

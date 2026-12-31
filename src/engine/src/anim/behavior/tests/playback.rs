@@ -1,5 +1,6 @@
 use super::*;
 use crate::anim::behavior::{AnnotationFilter, Value};
+use crate::audio::test_support::SharedBuffer;
 
 fn looping_ramp_with_markers(
     markers: Vec<crate::anim::clip::Marker>,
@@ -238,4 +239,34 @@ fn a_clip_that_cannot_be_sampled_holds_the_shown_pose_when_unanimated_channels_h
         Some("Broken")
     );
     assert_close(root_x(&output), 1.0);
+}
+
+#[test]
+fn a_clip_trigger_relative_to_the_end_is_logged_with_its_name_its_clip_time_and_its_kind() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let done = graph.event("Done");
+    let clip = graph.clip_with_triggers(
+        "Clip",
+        "Clip.hkx",
+        "singlePlay",
+        vec![trigger(-0.25, done, true)],
+    );
+    let file = graph.file(clip);
+    let mut clips = TestClips::default().with("Clip.hkx", constant_clip("Clip", 2.0, 0.0));
+    let mut instance = instance(&file, &mut clips);
+    let log = SharedBuffer::default();
+    let _capture = log.capture("debug");
+
+    let before = tick(&mut instance, 1.5);
+    let before_lines = log.drain();
+    let at = tick(&mut instance, 0.5);
+
+    assert_eq!(event_names(&instance, &before), Vec::<String>::new());
+    assert!(!before_lines.contains("raised 'Done'"), "{before_lines}");
+    assert_eq!(event_names(&instance, &at), ["Done"]);
+    let lines = log.drain();
+    assert!(
+        lines.contains("raised 'Done' at clip time 1.750 s (trigger)"),
+        "{lines}"
+    );
 }

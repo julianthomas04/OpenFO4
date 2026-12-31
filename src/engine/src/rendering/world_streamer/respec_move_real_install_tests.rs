@@ -1,5 +1,5 @@
 //! Where a player ends up that a script's `MoveTo` puts on the respec marker `01B29E` of
-//! `Vault111Cryo`, once the elevator car (reference `0244EB`) has played its `stage2` descent: the
+//! `Vault111Cryo`, once the elevator car (reference `0244EB`) has run its graph's `Stage2` descent: the
 //! quest's own order, where the car is down when the marker is used. The converted collision of the
 //! cell sits on kinematic bodies in a real `SimWorld`; `SimCommand::TeleportPlayer` is the command
 //! the script effect sends. Ignored by default (needs an installation).
@@ -15,7 +15,9 @@ use crate::sim::{SimCommand, refr_entity_id};
 const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";
 const ELEVATOR: &str = "0244EB:Fallout4.esm";
 const RESPEC_MARKER: &str = "01B29E:Fallout4.esm";
-const DESCENT_CLIP: &str = "stage2";
+const DESCENT_EVENT: &str = "Stage2";
+/// The state `Stage2` leads the car's graph to.
+const DESCENDED_STATE: &str = "Stage2Idle";
 /// Bethesda units above the marker the second deck probe starts, clear of the deck's own shapes.
 const PROBE_ABOVE_MARKER: f32 = 10.0;
 
@@ -35,7 +37,7 @@ fn placed_position(cell: &str, key: &str) -> Vec3 {
     )
 }
 
-/// The cell with the elevator car lowered by its `stage2` clip, and the respec marker.
+/// The cell with the elevator car lowered by its graph's `Stage2` event, and the respec marker.
 struct LoweredCar {
     respec: MovingCell,
     marker: Vec3,
@@ -54,11 +56,12 @@ impl LoweredCar {
             respec.waits_for_surface_below(marker),
             "no collision below the marker {marker} after {MAX_COLLIDER_TICKS} ticks"
         );
-        let (clip, frames) = respec.plays_to_end(elevator, DESCENT_CLIP, |_, _| {});
+        let (clip_length, frames) =
+            respec.runs_event_clip_to_end(elevator, DESCENT_EVENT, DESCENDED_STATE, |_, _| {});
         Self {
             respec,
             marker,
-            clip_length: clip.length,
+            clip_length,
             frames,
         }
     }
@@ -76,7 +79,7 @@ fn after_stage2_a_move_to_the_respec_marker_comes_to_rest_on_the_deck_surface_be
 
     let deck_below_marker = respec
         .surface_below(marker)
-        .unwrap_or_else(|| panic!("no surface below the marker {marker} after {DESCENT_CLIP}"));
+        .unwrap_or_else(|| panic!("no surface below the marker {marker} after {DESCENT_EVENT}"));
     let deck_below_probe = respec
         .surface_below(marker + Vec3::Z * PROBE_ABOVE_MARKER)
         .unwrap_or_else(|| panic!("no surface below the probe above the marker {marker}"));
@@ -89,7 +92,7 @@ fn after_stage2_a_move_to_the_respec_marker_comes_to_rest_on_the_deck_surface_be
     let grounded = respec.sim.player_debug().grounded;
 
     println!(
-        "{DESCENT_CLIP} of {clip_length:.2} s took {frames} frames; marker {RESPEC_MARKER} at {marker}; deck surface below the marker {deck_below_marker:.3} ({:.3} below it), \
+        "{DESCENT_EVENT} of {clip_length:.2} s took {frames} frames; marker {RESPEC_MARKER} at {marker}; deck surface below the marker {deck_below_marker:.3} ({:.3} below it), \
          from {PROBE_ABOVE_MARKER} above {deck_below_probe:.3}; the player at rest: {at_rest}, grounded: {grounded}, feet {feet}, \
          {:.3} from the deck surface, {:.3} from the marker; controller gap {:.3}",
         marker.z - deck_below_marker,
