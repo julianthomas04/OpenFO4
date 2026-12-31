@@ -4,6 +4,7 @@
 
 mod bindings;
 mod nodes;
+mod payloads;
 mod scope;
 mod variables;
 
@@ -17,6 +18,7 @@ use super::names::{MaskId, NameTable, NameTableBuilder, VariableId, VariableStor
 use super::report::{GraphReport, Issue, NodeLabel};
 use crate::anim::pose_ops::BoneWeights;
 use crate::anim::skeleton::Skeleton;
+use payloads::PayloadTally;
 use scope::GraphScope;
 
 /// Referenced graphs nested deeper than this are treated as a reference cycle.
@@ -55,6 +57,7 @@ pub fn compile(
         graph_files: Vec::new(),
         masks: Vec::new(),
         report: GraphReport::default(),
+        payloads: PayloadTally::default(),
         stack: Vec::new(),
         character_arrays: HashMap::new(),
         declared_variables: Vec::new(),
@@ -92,6 +95,7 @@ pub(super) fn compile_swapped(
         graph_files: Vec::new(),
         masks: base.masks.clone(),
         report: GraphReport::default(),
+        payloads: PayloadTally::default(),
         stack: Vec::new(),
         character_arrays: HashMap::new(),
         declared_variables: Vec::new(),
@@ -116,6 +120,7 @@ struct Compiler<'a> {
     graph_files: Vec<String>,
     masks: Vec<BoneWeights>,
     report: GraphReport,
+    payloads: PayloadTally,
     /// Normalized source paths of the graphs being compiled, outermost first.
     stack: Vec<String>,
     character_arrays: HashMap<i32, CharacterArray>,
@@ -163,6 +168,7 @@ impl Compiler<'_> {
             skeleton,
             default_event_mode: self.default_event_mode,
             report: self.report,
+            dropped_payloads: self.payloads.finish(),
         })
     }
 
@@ -260,6 +266,7 @@ impl Compiler<'_> {
             outputs: Vec::new(),
         }));
 
+        self.payloads.add_file(file);
         let mut scope = GraphScope::new(file, graph, base);
         self.compile_bone_weight_arrays(&mut scope);
         self.declare_graph_names(&mut scope);

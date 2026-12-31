@@ -49,7 +49,8 @@ fn scoped_key(key: &str) -> String {
     }
 }
 
-fn first_time(key: &str) -> bool {
+/// True the first time key is seen, false after; for messages that need more than one line.
+pub fn first_time(key: &str) -> bool {
     let set = LOGGED_ONCE.get_or_init(|| Mutex::new(HashSet::new()));
     set.lock().unwrap().insert(scoped_key(key))
 }

@@ -26,7 +26,8 @@ pub(super) use clip::{ClipState, marker_events};
 pub(super) use pose_buf::{PoseBuf, PosePool};
 pub use query::ActiveClip;
 pub(super) use query::{
-    View, active_clips, active_state_path, active_state_tag, in_state_left_on, is_blending,
+    View, active_clips, active_state_path, active_state_tag, entered_path, in_state_left_on,
+    is_blending, plays_forwards, takes_event_without_condition,
 };
 pub(super) use swap::{Handover, PendingSwap, SubGraph, SwapState};
 
@@ -37,7 +38,7 @@ pub struct Annotation {
     /// Name of the clip the marker belongs to.
     pub clip: String,
     /// The graph event the marker raised: only the markers of a sequence generator's clip raise
-    /// one, when the text equals an event name exactly.
+    /// one, when the text names an event ignoring ASCII case (see [`marker_events`]).
     pub event: Option<EventId>,
 }
 
@@ -305,12 +306,7 @@ impl<'a> Ctx<'a> {
         }
         let behavior = self.behavior;
         for binding in &behavior.node(id).inputs {
-            if let Some(value) = self
-                .vars
-                .get(binding.source)
-                .as_scalar()
-                .filter(|value| value.is_finite())
-            {
+            if let Some(value) = binding.value_in(self.vars) {
                 self.states[id.index()].params[binding.param] = value;
             }
         }
@@ -436,6 +432,35 @@ pub(super) fn deactivate_unreached(ctx: &mut Ctx<'_>) {
     }
 }
 
+/// What a clip raised a graph event from.
+#[derive(Clone, Copy)]
+enum EventSource {
+    /// A trigger of the clip generator.
+    Trigger,
+    /// A text key of a sequence generator's clip that names a graph event.
+    Annotation,
+}
+
+impl EventSource {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Trigger => "trigger",
+            Self::Annotation => "annotation",
+        }
+    }
+}
+
+/// Logs a graph event a clip raised, with the clip time it sits at. The behavior cannot name the
+/// object or actor it runs for, so the line names the graph file whose clip raised it.
+fn log_raised(behavior: &CompiledBehavior, event: EventId, clip_time: f32, source: EventSource) {
+    tracing::debug!(
+        "anim: behavior {}: raised '{}' at clip time {clip_time:.3} s ({})",
+        behavior.graph_files[0],
+        behavior.names.event_name(event),
+        source.label()
+    );
+}
+
 fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
     let behavior = ctx.behavior;
     match &behavior.node(id).kind {
@@ -450,7 +475,8 @@ fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
             let scratch = &mut *ctx.scratch;
             scratch.crossed_markers.clear();
             clip.advance(playback, &state.params, dt, &mut |crossed| match crossed {
-                Crossed::Event(event) => {
+                Crossed::Trigger { event, time } => {
+                    log_raised(behavior, event, time, EventSource::Trigger);
                     scratch.raised.push(event);
                     scratch.all_raised.push(event);
                 }
@@ -460,6 +486,8 @@ fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
                 for &marker in &scratch.crossed_markers {
                     let event = clip.marker_event(marker);
                     if let Some(event) = event {
+                        let time = bound.clip.markers()[marker].time;
+                        log_raised(behavior, event, time, EventSource::Annotation);
                         scratch.raised.push(event);
                         scratch.all_raised.push(event);
                     }

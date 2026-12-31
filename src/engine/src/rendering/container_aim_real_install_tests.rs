@@ -75,12 +75,15 @@ impl AimWorld {
         self.containers.contains(&entity)
     }
 
-    /// As the frame classifies a ref; the cryo wing's load doors and animated objects play no part.
+    /// As the frame classifies a ref; the cryo wing's load doors, furniture and animated objects
+    /// play no part.
     fn pick_class_of(&self, ref_id: &str) -> PickClass {
         let activation = activation::resolve(
             ref_id,
+            activation::FurnitureUse::Seats,
             |_| false,
             |entity| self.is_container(entity),
+            |_| false,
             |_| false,
         );
         pick_class(activation.is_some(), || {

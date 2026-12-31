@@ -503,7 +503,7 @@ impl PhysicsContext {
 
     /// The packing `pack_ref_key` gave `ref_key`, without interning its plugin: `None` when no
     /// collider can carry it (a plugin no placement registered, a key outside the scheme).
-    fn packed_ref_key(&self, ref_key: &str) -> Option<u128> {
+    pub(super) fn packed_ref_key(&self, ref_key: &str) -> Option<u128> {
         let (form_id, plugin) = split_ref_key(ref_key)?;
         let slot = self.plugin_index.get(plugin)?;
         Some(pack_ref(form_id, *slot))
@@ -592,7 +592,7 @@ impl PhysicsContext {
     }
 
     /// The REFR form key a collider's `user_data` names, `None` without attribution.
-    fn ref_id_of(&self, user_data: u128) -> Option<String> {
+    pub(super) fn ref_id_of(&self, user_data: u128) -> Option<String> {
         let mut ref_id = String::new();
         self.write_ref_id(user_data, &mut ref_id).then_some(ref_id)
     }

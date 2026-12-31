@@ -91,6 +91,10 @@ impl Install {
         }
     }
 
+    pub(super) fn assets(&self) -> &str {
+        &self.assets
+    }
+
     pub(super) fn db(&self) -> &DbClient {
         &self.db
     }

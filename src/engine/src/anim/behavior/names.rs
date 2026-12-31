@@ -171,6 +171,15 @@ impl NameTable {
         self.events.name(id.0)
     }
 
+    /// The event whose name equals `name` without regard to ASCII case.
+    pub fn event_ignoring_case(&self, name: &str) -> Option<EventId> {
+        self.events
+            .names
+            .iter()
+            .position(|event| event.eq_ignore_ascii_case(name))
+            .map(|index| EventId(index as u32))
+    }
+
     pub fn event_count(&self) -> usize {
         self.events.len()
     }

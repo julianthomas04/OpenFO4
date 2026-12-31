@@ -2,15 +2,15 @@
 //! plays or has ended. The slot itself (which graph is swapped in, how the actor gets in and out)
 //! is in [`super::loadout`].
 
-use super::loadout::timed_out;
+use super::loadout::TRANSITION_TIMEOUT_SECONDS;
 
 /// The keyword (form key) that makes a furniture put the player in first person. The player's
 /// animator has first-person graphs only, so it is not a gate: a furniture without it is still
 /// animated in first person, and the miss is logged.
 pub const FORCE_FIRST_PERSON: &str = "0A56D7:Fallout4.esm";
 
-/// The graph event that starts the furniture's clip, taken by the graph's own entry transition.
-pub(super) const START_EVENT: &str = "activateStartFromStand";
+/// The event the player's and the furniture's graphs both take as the exit request.
+pub const EXIT_REQUEST_EVENT: &str = "standStart";
 
 /// Whether the furniture's keywords (form keys) force the first-person view.
 pub fn forces_first_person(keywords: &[String]) -> bool {
@@ -63,20 +63,25 @@ impl FurnitureProgress {
         }
     }
 
-    /// The progress after a tick of `dt` seconds. A graph that shows no single-play clip within
-    /// the transition timeout ends the animation, so it cannot hold the actor forever.
+    /// The progress after a tick of `dt` seconds. A graph that plays no single-play clip (a looping
+    /// seat) stays starting until one plays, as long as the actor stays; past the transition
+    /// timeout that is warned about once, since no graph data bounds a seat.
     pub fn observe(self, end: FurnitureEnd, single_play_left: Option<f32>, dt: f32) -> Self {
         match (self, end) {
             (Self::Starting { elapsed }, FurnitureEnd::ClipEnd) => match single_play_left {
                 Some(left) if left > 0.0 => Self::Playing,
                 Some(_) => Self::Ended,
                 None => {
-                    let elapsed = elapsed + dt;
-                    if timed_out("furniture start", elapsed) {
-                        Self::Ended
-                    } else {
-                        Self::Starting { elapsed }
+                    let before = elapsed;
+                    let elapsed = before + dt;
+                    if before <= TRANSITION_TIMEOUT_SECONDS && elapsed > TRANSITION_TIMEOUT_SECONDS
+                    {
+                        tracing::warn!(
+                            "animation: the furniture graph played no single-play clip within \
+                             {TRANSITION_TIMEOUT_SECONDS} s; the actor stays in its loop"
+                        );
                     }
+                    Self::Starting { elapsed }
                 }
             },
             (Self::Playing, FurnitureEnd::ClipEnd) => match single_play_left {
@@ -96,8 +101,8 @@ impl FurnitureProgress {
 
 #[cfg(test)]
 mod tests {
-    use super::super::loadout::TRANSITION_TIMEOUT_SECONDS;
     use super::*;
+    use crate::audio::test_support::SharedBuffer;
 
     fn starting() -> FurnitureProgress {
         FurnitureProgress::Starting { elapsed: 0.0 }
@@ -153,12 +158,43 @@ mod tests {
     }
 
     #[test]
-    fn a_graph_without_a_single_play_clip_ends_after_the_timeout() {
+    fn a_graph_without_a_single_play_clip_stays_starting_past_the_timeout_and_warns_once() {
         let end = FurnitureEnd::ClipEnd;
+        let log = SharedBuffer::default();
+        let guard = log.capture("warn");
         let waiting = starting().observe(end, None, 1.0);
+        let past = waiting.observe(end, None, TRANSITION_TIMEOUT_SECONDS);
+        let later = past.observe(end, None, TRANSITION_TIMEOUT_SECONDS);
+        drop(guard);
+
         assert_eq!(waiting, FurnitureProgress::Starting { elapsed: 1.0 });
-        let timed_out = waiting.observe(end, None, TRANSITION_TIMEOUT_SECONDS);
-        assert_eq!(timed_out, FurnitureProgress::Ended);
+        assert_eq!(
+            past,
+            FurnitureProgress::Starting {
+                elapsed: 1.0 + TRANSITION_TIMEOUT_SECONDS
+            }
+        );
+        assert!(matches!(later, FurnitureProgress::Starting { .. }));
+        let warnings = log.drain();
+        assert_eq!(warnings.matches("WARN").count(), 1, "{warnings}");
+        assert!(
+            warnings.contains("played no single-play clip within"),
+            "{warnings}"
+        );
+    }
+
+    #[test]
+    fn a_single_play_clip_after_a_long_seat_is_still_followed_to_its_end() {
+        let end = FurnitureEnd::ClipEnd;
+        let seated = starting().observe(end, None, 3.0 * TRANSITION_TIMEOUT_SECONDS);
+
+        let exiting = seated.observe(end, Some(22.0), 0.1);
+
+        assert_eq!(exiting, FurnitureProgress::Playing);
+        assert_eq!(
+            exiting.observe(end, Some(0.0), 0.1),
+            FurnitureProgress::Ended
+        );
     }
 
     #[test]

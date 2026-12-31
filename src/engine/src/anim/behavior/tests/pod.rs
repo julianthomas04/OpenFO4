@@ -56,7 +56,7 @@ pub(crate) fn pod_sequences_lasting(opening: f32, closing: f32) -> Vec<Clip> {
             2.0,
             Cycle::Clamp,
             vec![
-                marker(0.0, "SoundPlay.Open"),
+                marker(0.0, "SoundPlay.FixtureOpen"),
                 marker(opening, "TransitionComplete"),
             ],
         ),

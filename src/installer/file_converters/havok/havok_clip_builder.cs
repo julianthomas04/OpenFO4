@@ -49,6 +49,8 @@ namespace AssetConverter.Havok
                 OriginalSkeletonName = binding.OriginalSkeletonName,
                 Tracks = tracks,
                 Annotations = FlattenAnnotations(animation.AnnotationTracks),
+                ReferenceFrame = animation.ReferenceFrame,
+                ReferenceFrameProblem = animation.ReferenceFrameProblem,
             };
         }
 

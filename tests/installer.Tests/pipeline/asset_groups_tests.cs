@@ -45,9 +45,9 @@ namespace InstallerTests.Pipeline
         }
 
         [Fact]
-        public void TheAnimationsRevisionCoversTheGraphUnitsAndTheModelIndexTheGroupNowWrites()
+        public void TheAnimationsRevisionCoversTheGraphUnitsTheModelIndexAndTheReferenceFramesTheGroupNowWrites()
         {
-            Assert.Equal(3, AssetGroups.CurrentRevisions[AssetGroup.Animations]);
+            Assert.Equal(4, AssetGroups.CurrentRevisions[AssetGroup.Animations]);
         }
 
         [Fact]

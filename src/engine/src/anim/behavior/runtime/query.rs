@@ -2,10 +2,15 @@
 
 use std::sync::Arc;
 
-use super::state_machine::candidates;
+use super::clip::{ClipState, Playback};
+use super::state_machine::{candidates, static_start};
 use super::{NodeData, NodeState, blender, state_machine};
+use crate::anim::behavior::clips::BoundClip;
 use crate::anim::behavior::format::PlaybackMode;
-use crate::anim::behavior::graph::{CompiledBehavior, NodeId, NodeKind, StateTag};
+use crate::anim::behavior::graph::{
+    CompiledBehavior, EnteredMachine, EnteredPath, MachineStart, NodeId, NodeKind, PathEnd,
+    StateTag,
+};
 use crate::anim::behavior::names::EventId;
 use crate::anim::pose_ops::AdditiveMode;
 
@@ -41,17 +46,10 @@ impl<'v> View<'v> {
 
     /// The generator a single-child generator passes through.
     pub(super) fn inner(&self, id: NodeId) -> Option<(View<'v>, NodeId)> {
-        let inner =
-            match self.kind(id) {
-                NodeKind::GraphSwap => return self.swapped(id),
-                NodeKind::ModifierGenerator { generator, .. }
-                | NodeKind::Wrapper { generator, .. } => *generator,
-                NodeKind::OffsetAnimation { default, .. }
-                | NodeKind::BoneSwitch { default, .. } => *default,
-                NodeKind::CyclicBlendTransition { blender, .. } => *blender,
-                _ => None,
-            };
-        inner.map(|inner| (*self, inner))
+        if matches!(self.kind(id), NodeKind::GraphSwap) {
+            return self.swapped(id);
+        }
+        self.kind(id).single_child().map(|inner| (*self, inner))
     }
 
     /// The child a state machine or selector is showing or fading to.
@@ -282,4 +280,92 @@ pub(in crate::anim::behavior) fn active_state_tag(view: View<'_>) -> Option<Stat
         }
     }
     best
+}
+
+/// The path `from` takes through single-child generators and each state machine's start state.
+pub(in crate::anim::behavior) fn entered_path(
+    behavior: &CompiledBehavior,
+    from: NodeId,
+) -> EnteredPath {
+    let mut machines = Vec::new();
+    let mut at = from;
+    for _ in 0..=behavior.nodes.len() {
+        let node = behavior.node(at);
+        let next = match &node.kind {
+            NodeKind::Clip(_) => return EnteredPath::ending(machines, PathEnd::Clip(at)),
+            NodeKind::StateMachine(machine) => {
+                let start = static_start(behavior, at, machine);
+                machines.push(EnteredMachine {
+                    node: at,
+                    graph: node.graph,
+                    start,
+                });
+                let MachineStart::At(start) = start else {
+                    return EnteredPath::ending(machines, PathEnd::StartNotFollowed(at));
+                };
+                match state_machine::state_generator(behavior, machine, start) {
+                    Some(generator) => generator,
+                    None => {
+                        return EnteredPath::ending(
+                            machines,
+                            PathEnd::NoGenerator(machine.states[start]),
+                        );
+                    }
+                }
+            }
+            kind => match kind.single_child() {
+                Some(child) => child,
+                None if kind.is_single_child_generator() => {
+                    return EnteredPath::ending(machines, PathEnd::NoGenerator(at));
+                }
+                None => return EnteredPath::ending(machines, PathEnd::NotFollowed(at)),
+            },
+        };
+        at = next;
+    }
+    EnteredPath::ending(machines, PathEnd::Loop)
+}
+
+/// See [`CompiledBehavior::takes_event_without_condition`].
+pub(in crate::anim::behavior) fn takes_event_without_condition(
+    behavior: &CompiledBehavior,
+    machine: NodeId,
+    event: &str,
+) -> bool {
+    let (NodeKind::StateMachine(node), Some(event)) = (
+        &behavior.node(machine).kind,
+        behavior.names().event_id(event),
+    ) else {
+        return false;
+    };
+    let MachineStart::At(start) = static_start(behavior, machine, node) else {
+        return false;
+    };
+    candidates(behavior, node, start).any(|candidate| {
+        let transition = candidate.transition;
+        transition.event == Some(event)
+            && (transition.ignore_condition || transition.condition.is_none())
+    })
+}
+
+/// See [`CompiledBehavior::plays_forwards`].
+pub(in crate::anim::behavior) fn plays_forwards(
+    behavior: &CompiledBehavior,
+    clip: NodeId,
+    bound: &BoundClip,
+) -> bool {
+    let node = behavior.node(clip);
+    let NodeKind::Clip(clip_node) = &node.kind else {
+        return false;
+    };
+    let params: Vec<f32> = (0..node.params.len())
+        .map(|param| behavior.initial_param(clip, param))
+        .collect();
+    let mut state = ClipState::default();
+    state.bind(Some(bound.clone()), Vec::new());
+    let playback = Playback {
+        mode: PlaybackMode::SinglePlay,
+        triggers: &clip_node.triggers,
+    };
+    state.single_play_left(playback, &params).is_some()
 }

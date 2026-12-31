@@ -19,9 +19,11 @@
 //! `OnTriggerLeave` with the player as the action reference; only the player can set off a
 //! trigger today (see [`crate::rendering::trigger_volumes`]).
 
+mod activation_order;
 mod animation_play;
 mod animation_waits;
 mod budget;
+mod furniture_exit;
 mod host;
 mod new_game_gate;
 mod panel;
@@ -58,6 +60,7 @@ use crate::rendering::world_streamer::{
 };
 use crate::sim::{AliasKind, PlayerFurniture, QuestKey, ScriptObject, SimWorld};
 
+pub(super) use animation_play::advance_animated_objects;
 use budget::RunAllowance;
 pub(crate) use budget::update_budget;
 
@@ -734,6 +737,13 @@ impl ScriptLink {
         self.world.key_of(entity)
     }
 
+    /// The form key of the base of a reference of a cell the scripts follow, when the data names
+    /// one.
+    pub(crate) fn base_of(&self, key: &str) -> Option<&str> {
+        let base = self.world.state(key)?.base.as_ref()?;
+        Some(&base.key)
+    }
+
     /// `taker` took the item `key` into its inventory: its 3D leaves the world, and its scripts
     /// get `OnContainerChanged` with the taker as the new container and no old one.
     ///
@@ -836,6 +846,12 @@ impl ScriptLink {
         for name in sim.drain_player_raised_names() {
             self.animation_event(PLAYER_REF, name);
         }
+    }
+
+    /// The seconds the animated objects were handed in this frame's tick, which the waits on
+    /// their clips count.
+    pub(crate) fn follow_steps(&mut self, steps: &[(crate::sim::EntityId, f32)]) {
+        self.animation_waits.follow_steps(steps);
     }
 
     /// Queues `event` for the scripts of an attached reference, behind its attach, and for the

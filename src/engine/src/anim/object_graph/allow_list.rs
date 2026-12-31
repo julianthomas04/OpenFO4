@@ -1,9 +1,17 @@
 //! The behavior graphs that placed objects run. A model engages a graph only when the install's
 //! index names one of these projects for it; every other object keeps playing its clips by name.
 
-/// Graph project paths in the index's form (lower case, `/` separated, `.hkx`). Stage 1 of the
-/// world-object behavior graphs: the spouse cryo pod's `StagesCycle`.
-pub const ALLOWED_PROJECTS: &[&str] = &["genericbehaviors/stagescycle/stagescycle.hkx"];
+/// Graph project paths in the index's form (lower case, `/` separated, `.hkx`): the spouse cryo
+/// pod's `StagesCycle`, the Pip-Boy pickup furniture of Vault 111, the player's cryo pod, the vault
+/// gear door, the `StagesWithLoops` of the vault door panel, and the vault elevator.
+pub const ALLOWED_PROJECTS: &[&str] = &[
+    "genericbehaviors/stagescycle/stagescycle.hkx",
+    "animobjects/npcpipboygroundtake01/npcpipboygroundtake01.hkx",
+    "furniture/cryopod/cryopod01.hkx",
+    "interiors/vault/doors/vltgeardoor/vltgeardoor01.hkx",
+    "genericbehaviors/stageswithloops/stageswithloops.hkx",
+    "interiors/vault/rooms/vltelevator/vltelevator.hkx",
+];
 
 /// The first of `projects` that is on the allow-list.
 pub fn allowed_project(projects: &[String]) -> Option<&str> {
@@ -16,21 +24,26 @@ pub fn allowed_project(projects: &[String]) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::object_graph::test_support::UNLISTED_PROJECT;
 
     #[test]
-    fn the_allow_list_holds_exactly_the_stage_one_graph() {
+    fn the_allow_list_holds_exactly_the_graphs_that_run() {
         assert_eq!(
             ALLOWED_PROJECTS,
-            ["genericbehaviors/stagescycle/stagescycle.hkx"]
+            [
+                "genericbehaviors/stagescycle/stagescycle.hkx",
+                "animobjects/npcpipboygroundtake01/npcpipboygroundtake01.hkx",
+                "furniture/cryopod/cryopod01.hkx",
+                "interiors/vault/doors/vltgeardoor/vltgeardoor01.hkx",
+                "genericbehaviors/stageswithloops/stageswithloops.hkx",
+                "interiors/vault/rooms/vltelevator/vltelevator.hkx",
+            ]
         );
     }
 
     #[test]
-    fn the_player_pod_graph_is_not_allowed_yet() {
-        assert_eq!(
-            allowed_project(&["furniture/cryopod/cryopod01.hkx".to_owned()]),
-            None
-        );
+    fn a_project_off_the_list_engages_nothing() {
+        assert_eq!(allowed_project(&[UNLISTED_PROJECT.to_owned()]), None);
     }
 
     #[test]

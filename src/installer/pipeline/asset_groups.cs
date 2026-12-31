@@ -31,7 +31,7 @@ namespace AssetConverter.Pipeline
             new(AssetGroup.Video, "video", 1, []),
             new(AssetGroup.Meshes, "meshes", 1, [AssetGroup.Animations, AssetGroup.TexturesDatabase]),
             new(AssetGroup.Collision, "collision", 3, []),
-            new(AssetGroup.Animations, "animations", 3, []),
+            new(AssetGroup.Animations, "animations", 4, []),
             new(AssetGroup.TexturesDatabase, "textures-database", 13, [AssetGroup.Scripts]),
             new(AssetGroup.Scripts, "scripts", 1, []),
         ];

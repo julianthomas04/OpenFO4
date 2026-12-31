@@ -26,4 +26,9 @@ pub trait ClipSource {
 /// Resolves the raw behavior file name of a behavior reference to its converted file.
 pub trait BehaviorResolver {
     fn behavior(&mut self, raw_behavior_name: &str) -> Option<Arc<BehaviorFile>>;
+
+    /// What the request names, whatever its spelling: two requests that resolve to one file have
+    /// one identity, and the same name in two units, which hold different files, has two. Keys
+    /// anything kept per graph, such as a compiled graph or a warning about it.
+    fn identity(&self, raw_behavior_name: &str) -> String;
 }

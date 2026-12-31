@@ -3,15 +3,19 @@
 
 use std::sync::Arc;
 
+use super::activation_order::{ActivationHost, activate_then_default, run_deferred_default};
 use super::animation_play::{self, AwaitedEvent};
+use super::furniture_exit;
 use super::{Activation, EngineAction, LOG_TARGET, SoundSeam, player_form};
 use crate::papyrus::{HostIdentity, ScriptVm};
 use crate::rendering::State;
-use crate::rendering::activation::Activation as DefaultAction;
+use crate::rendering::activation::{self, Activation as DefaultAction, FurnitureUse};
+use crate::rendering::camera::CameraController;
+use crate::rendering::furniture_seat::{self, FurnitureSeat, FurnitureWorld, SeatRefusal};
 use crate::rendering::trigger_volumes::PlayerCapsule;
 use crate::rendering::weather::force::apply_force;
 use crate::rendering::world_streamer::VisibilityError;
-use crate::sim::{EntityId, SimCommand};
+use crate::sim::{EntityId, PlayerFurniture, SimCommand};
 
 /// Whether a pick-up goes ahead as far as scripts are concerned.
 pub(in crate::rendering) enum PickupGate {
@@ -105,31 +109,58 @@ impl State {
     /// The scripts of `key` hear of the activation and, unless they blocked it or the reference
     /// is destroyed or disabled, the engine runs its default activation.
     fn activate_reference(&mut self, key: &str, activator: Option<&HostIdentity>) {
-        if self.scripts.activate(key, activator) == Activation::Default {
-            self.default_activation(key, activator.map(|activator| activator.key.as_str()));
-        }
+        activate_then_default(self, key, activator);
     }
 
-    /// The engine's own activation: a load door teleports, an animated object toggles its clip,
-    /// a container is taken from through its own action; anything else has none.
+    /// The engine's own activation: a load door teleports, the player sits in or asks to leave
+    /// furniture whose seating is built, an animated object toggles its clip, a container is taken from through
+    /// its own action; anything else has none.
     pub(in crate::rendering) fn default_activation(&mut self, key: &str, activator: Option<&str>) {
-        match self.activation_of(key) {
+        let action = self.activation_of(key, FurnitureUse::of_activator(activator));
+        self.run_default_activation(action, key, activator);
+    }
+
+    fn run_default_activation(
+        &mut self,
+        action: Option<DefaultAction>,
+        key: &str,
+        activator: Option<&str>,
+    ) {
+        match action {
             Some(DefaultAction::Teleport) => {
                 if let Err(refusal) = self.queue_teleport(key) {
                     tracing::debug!("activation of {key} refused: {refusal}");
                 }
             }
             Some(DefaultAction::Animate(entity)) => {
-                match self
-                    .animated_objects
-                    .toggle(entity, activator.map(str::to_owned))
-                {
-                    Ok(()) => self.scripts.animation_replaced(key),
-                    Err(error) => tracing::warn!("activation: {error}"),
-                }
+                let cause = activator.map(str::to_owned);
+                activation::toggle(
+                    &mut self.animated_objects,
+                    &mut self.scripts,
+                    key,
+                    entity,
+                    cause,
+                );
             }
-            Some(DefaultAction::Container(_)) | None => {}
+            Some(DefaultAction::Furniture) => furniture_seat::player_activates_furniture(
+                &mut ActivatedFurniture {
+                    state: self,
+                    activator,
+                },
+                key,
+            ),
+            Some(DefaultAction::Container(_)) => {}
+            None => self.log_press_without_default_action(key, activator),
         }
+    }
+
+    fn log_press_without_default_action(&self, key: &str, activator: Option<&str>) {
+        furniture_seat::log_press_without_default_action(
+            key,
+            self.furniture_catalog.as_ref(),
+            self.scripts.base_of(key),
+            activator,
+        );
     }
 
     fn apply_engine_action(&mut self, action: EngineAction) {
@@ -164,7 +195,7 @@ impl State {
             EngineAction::Hide(key) => self.hide_reference(&key),
             EngineAction::Show(key) => self.show_reference(&key),
             EngineAction::DefaultActivation { key, activator } => {
-                self.default_activation(&key, activator.as_deref());
+                run_deferred_default(self, &key, activator.as_deref());
             }
             EngineAction::SetDisabledControls(disabled) => self.disabled_controls = disabled,
             EngineAction::FadeScreen(request) => self.screen_fade.request(request),
@@ -211,5 +242,75 @@ impl State {
                 self.scripts.engine_cannot_draw(key);
             }
         }
+    }
+}
+
+impl ActivationHost for State {
+    fn script_verdict(&mut self, key: &str, activator: Option<&HostIdentity>) -> Activation {
+        self.scripts.activate(key, activator)
+    }
+
+    fn default_action(&mut self, key: &str, activator: Option<&str>) {
+        self.default_activation(key, activator);
+    }
+}
+
+/// The frame state as a player activation of built furniture by `activator` reaches it.
+struct ActivatedFurniture<'a> {
+    state: &'a mut State,
+    activator: Option<&'a str>,
+}
+
+impl FurnitureWorld for ActivatedFurniture<'_> {
+    fn occupant(&self) -> Option<PlayerFurniture> {
+        self.state.sim.player_furniture()
+    }
+
+    fn camera(&mut self) -> &mut CameraController {
+        &mut self.state.camera_controller
+    }
+
+    fn seat_of(&mut self, reference: &str) -> Result<FurnitureSeat, SeatRefusal> {
+        let seat = furniture_seat::seat_from(
+            reference,
+            self.state.furniture_catalog.as_ref(),
+            self.state.scripts.base_of(reference),
+            || self.state.streamer.script_placement_pose(reference),
+        )?;
+        self.state.sim.furniture_entry(&seat.keywords)?;
+        Ok(seat)
+    }
+
+    fn sit(&mut self, seat: &FurnitureSeat) {
+        self.state.teleport_player(seat.engine_position());
+        self.state.sim.apply(SimCommand::SitInFurniture {
+            reference: seat.reference.clone(),
+        });
+        self.state.sim.begin_furniture_animation(&seat.keywords);
+    }
+
+    fn start_player_exit(&mut self, event: &'static str) {
+        self.state.sim.send_furniture_event(event);
+        self.state.sim.apply(SimCommand::BeginFurnitureExit);
+    }
+
+    fn release_stalled_exit(&mut self) {
+        self.state.sim.release_stalled_furniture_exit();
+    }
+
+    fn request_furniture_exit(&mut self, reference: &str, event: &'static str) {
+        furniture_exit::exit_occupied_furniture(
+            &mut self.state.animated_objects,
+            &mut self.state.scripts,
+            reference,
+            event,
+            self.activator,
+        );
+    }
+
+    fn activate_as_before(&mut self, reference: &str) {
+        let action = self.state.activation_of(reference, FurnitureUse::AsBefore);
+        self.state
+            .run_default_activation(action, reference, self.activator);
     }
 }

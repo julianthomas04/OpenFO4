@@ -1,6 +1,7 @@
 //! The compiled, immutable form of a behavior and every graph it references: one node arena with
 //! global ids. Runtime state lives in [`super::instance::BehaviorInstance`].
 
+use super::clips::BoundClip;
 use super::expr::{Expr, Statement};
 use super::format::{
     BlendCurve, EffectEventMode, EffectSelfTransitionMode, EventRangeMode, ExpressionEventMode,
@@ -27,6 +28,15 @@ impl NodeId {
 pub(super) struct InputBinding {
     pub param: usize,
     pub source: ValueSlot,
+}
+
+impl InputBinding {
+    /// What the binding copies into its parameter: the source's scalar value, when it is finite.
+    pub(super) fn value_in(&self, vars: &VariableStore) -> Option<f32> {
+        vars.get(self.source)
+            .as_scalar()
+            .filter(|value| value.is_finite())
+    }
 }
 
 /// Copies a node output (index into the class's output members) into a variable.
@@ -78,6 +88,10 @@ pub(super) struct Transition {
     pub effect: Option<NodeId>,
     pub ignore_condition: bool,
     pub allow_self_from_wildcard: bool,
+    /// The event id the file wrote, `-1` for none; `event` is `None` for an id outside the events.
+    pub raw_event_id: i32,
+    pub global_wildcard: bool,
+    pub local_wildcard: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +119,17 @@ pub(super) enum StartPolicy {
     Random,
 }
 
+/// Data that decides where a state machine starts and that the interpreter does not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IgnoredStart {
+    /// `startStateMode` chooser.
+    Chooser,
+    /// A `startStateIdSelector`.
+    Selector,
+    /// `startStateMode` sync, with no scalar variable to sync to.
+    SyncVariable,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct StateMachineNode {
     pub states: Vec<NodeId>,
@@ -112,6 +137,8 @@ pub(super) struct StateMachineNode {
     pub change_event: Option<EventId>,
     pub max_fades: usize,
     pub start: StartPolicy,
+    /// Set when the graph names a start the interpreter ignores, so `start` is a fallback.
+    pub start_ignored: Option<IgnoredStart>,
 }
 
 #[derive(Clone, Debug)]
@@ -275,6 +302,12 @@ impl Role {
     }
 }
 
+impl EnteredPath {
+    pub(super) fn ending(machines: Vec<EnteredMachine>, end: PathEnd) -> Self {
+        Self { machines, end }
+    }
+}
+
 impl NodeKind {
     pub fn role(&self) -> Role {
         match self {
@@ -311,6 +344,32 @@ impl NodeKind {
             | Self::PoseRefinement => Role::Modifier,
             Self::Unsupported => Role::Any,
         }
+    }
+
+    /// The generator a single-child generator passes through: the child of a modifier generator or
+    /// of a wrapper (animation or state tagging, a resolved behavior reference), the default of an
+    /// offset animation or bone switch, the blender of a cyclic blend transition.
+    pub fn single_child(&self) -> Option<NodeId> {
+        match self {
+            Self::ModifierGenerator { generator, .. } | Self::Wrapper { generator, .. } => {
+                *generator
+            }
+            Self::OffsetAnimation { default, .. } | Self::BoneSwitch { default, .. } => *default,
+            Self::CyclicBlendTransition { blender, .. } => *blender,
+            _ => None,
+        }
+    }
+
+    /// Whether this node passes one child through, whether or not it has one.
+    pub fn is_single_child_generator(&self) -> bool {
+        matches!(
+            self,
+            Self::ModifierGenerator { .. }
+                | Self::Wrapper { .. }
+                | Self::OffsetAnimation { .. }
+                | Self::BoneSwitch { .. }
+                | Self::CyclicBlendTransition { .. }
+        )
     }
 
     /// Every node this node refers to, with the role the reference requires.
@@ -614,6 +673,71 @@ pub(super) mod range_params {
     pub const LOWER_BOUND: usize = 2;
 }
 
+/// The payloads of one event name that the graph's files carry and the runtime never delivers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DroppedPayload {
+    pub event: String,
+    pub count: usize,
+    /// The first payload met, in file and node order.
+    pub example: String,
+}
+
+/// A state machine on an entered path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnteredMachine {
+    pub node: NodeId,
+    /// Index into [`CompiledBehavior::graph_files`] of the graph the machine belongs to.
+    pub graph: usize,
+    pub start: MachineStart,
+}
+
+/// Where a state machine starts before anything has run, as the interpreter decides it from the
+/// graph's initial values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineStart {
+    /// The index of the start state in the machine's states.
+    At(usize),
+    /// The graph names a start the interpreter ignores.
+    Ignored(IgnoredStart),
+    /// The start state id, from the configuration, a bound variable or a sync variable, names no
+    /// state: the interpreter then falls back to the first state.
+    UnknownId(i32),
+    /// The start state is drawn when the machine activates.
+    Drawn,
+    NoStates,
+}
+
+/// Where an entered path stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathEnd {
+    Clip(NodeId),
+    /// A node that passes its child through has none, as a behavior reference that did not resolve.
+    NoGenerator(NodeId),
+    /// A node the walk does not pass through: several children, a graph swap, a node the compiler
+    /// could not read.
+    NotFollowed(NodeId),
+    /// A state machine whose start is not [`MachineStart::At`]; its `start` says why.
+    StartNotFollowed(NodeId),
+    /// The path met a node twice.
+    Loop,
+}
+
+/// The state machines an entered path passes, outermost first, and where it stops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnteredPath {
+    pub machines: Vec<EnteredMachine>,
+    pub end: PathEnd,
+}
+
+/// What a clip generator plays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipFacts {
+    pub mode: PlaybackMode,
+    pub animation: Option<String>,
+    /// `playbackSpeed` as the graph starts: a bound variable's initial value, else the node's own.
+    pub speed: f32,
+}
+
 /// A behavior compiled for one skeleton: the root graph plus every graph it references.
 #[derive(Clone, Debug)]
 pub struct CompiledBehavior {
@@ -631,6 +755,7 @@ pub struct CompiledBehavior {
     /// What `eventMode: default` was resolved to; swapped-in graphs use the same.
     pub(super) default_event_mode: EffectEventMode,
     pub(super) report: GraphReport,
+    pub(super) dropped_payloads: Vec<DroppedPayload>,
 }
 
 impl CompiledBehavior {
@@ -649,6 +774,24 @@ impl CompiledBehavior {
         &self.report
     }
 
+    /// The event payloads the graph's files carry, one entry per event name in name order. The
+    /// runtime raises bare events, so none of them is delivered.
+    pub fn dropped_payloads(&self) -> &[DroppedPayload] {
+        &self.dropped_payloads
+    }
+
+    /// One warning per event name that carries payloads, naming owner.
+    pub fn log_dropped_payloads(&self, owner: &str) {
+        for dropped in &self.dropped_payloads {
+            tracing::warn!(
+                "behavior: {owner}: {} payloads of the event '{}' are not delivered, e.g. '{}'",
+                dropped.count,
+                dropped.event,
+                dropped.example
+            );
+        }
+    }
+
     pub fn joint_count(&self) -> usize {
         self.rest_pose.len()
     }
@@ -661,6 +804,71 @@ impl CompiledBehavior {
     /// Source files of the root graph and of every referenced graph instance, root first.
     pub fn graph_files(&self) -> &[String] {
         &self.graph_files
+    }
+
+    /// The root generator of the root graph.
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    /// What `from` leads to before anything runs: through single-child generators and each state
+    /// machine's start state, the way the runtime walks them. Nothing is swapped in.
+    pub fn entered_path(&self, from: NodeId) -> EnteredPath {
+        super::runtime::entered_path(self, from)
+    }
+
+    /// The clip generator `from` comes down to along [`Self::entered_path`].
+    pub fn clip_behind(&self, from: NodeId) -> Option<NodeId> {
+        match self.entered_path(from).end {
+            PathEnd::Clip(clip) => Some(clip),
+            _ => None,
+        }
+    }
+
+    /// The playback mode and raw animation name of the clip generator `clip`.
+    pub fn clip_facts(&self, clip: NodeId) -> Option<ClipFacts> {
+        match &self.node(clip).kind {
+            NodeKind::Clip(node) => Some(ClipFacts {
+                mode: node.mode,
+                animation: node.animation.clone(),
+                speed: self.initial_param(clip, clip_params::SPEED),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether the clip generator `clip` plays `bound` forwards from the parameters the graph
+    /// starts with, which is what lets a single-play clip end: the runtime's own answer.
+    pub fn plays_forwards(&self, clip: NodeId, bound: &BoundClip) -> bool {
+        super::runtime::plays_forwards(self, clip, bound)
+    }
+
+    /// The class the file gave the node.
+    pub fn class_of(&self, id: NodeId) -> &str {
+        &self.node(id).label.class
+    }
+
+    /// Index into [`Self::graph_files`] of the graph the node belongs to.
+    pub fn graph_of(&self, id: NodeId) -> usize {
+        self.node(id).graph
+    }
+
+    /// Whether the state machine `machine`, in its start state, takes `event` through a transition
+    /// that needs no condition: the state's own transitions and the machine's wildcards, as the
+    /// runtime offers them.
+    pub fn takes_event_without_condition(&self, machine: NodeId, event: &str) -> bool {
+        super::runtime::takes_event_without_condition(self, machine, event)
+    }
+
+    /// A parameter of the node as the graph starts: the value a bound variable holds before
+    /// anything writes it, as `apply_inputs` copies it into the parameter, else the node's own.
+    pub(super) fn initial_param(&self, id: NodeId, param: usize) -> f32 {
+        let node = self.node(id);
+        node.inputs
+            .iter()
+            .filter(|binding| binding.param == param)
+            .find_map(|binding| binding.value_in(&self.initial_values))
+            .unwrap_or(node.params[param])
     }
 
     pub(super) fn node(&self, id: NodeId) -> &Node {
