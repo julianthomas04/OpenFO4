@@ -13,6 +13,7 @@ use crate::assets::db::test_support::installed_database;
 use crate::assets::furniture_catalog::load_furniture_catalog;
 use crate::assets::{AssetRootEnv, resolve_asset_root};
 use crate::bethesda_space::{compass_heading_degrees, relative_bearing_degrees};
+use crate::papyrus::same_animation_event;
 use crate::rendering::animated_objects::GraphReply;
 use crate::rendering::camera::CameraController;
 use crate::rendering::furniture_seat::{EXIT_REQUEST_EVENT, face_the_seat, seat_from};
@@ -27,6 +28,7 @@ const POD_BASE: &str = "02522D:Fallout4.esm";
 /// Sent to the pod's graph by the test; the spelling is the test's input.
 const POD_SEAT_EVENT: &str = "g_idleSitInstant";
 const EXIT_CLIP: &str = "ExitToStand";
+const POD_EXIT_STOP: &str = "exitStop";
 /// Where the view looks before the sit, to see the sit turn it.
 const BEFORE_THE_SIT_YAW: f32 = 1.0;
 /// The compass reads to 0.1 degree.
@@ -44,7 +46,7 @@ const MAX_EXIT_SECONDS: f32 = 30.0;
 struct SeatFrame {
     feet: Vec3,
     occupied: bool,
-    pod_playing: bool,
+    pod_exit_stop: bool,
     exit_clip_time: Option<f32>,
     compass: f32,
 }
@@ -65,16 +67,20 @@ fn steps(seconds: f32) -> usize {
     (seconds / FIXED_DT).round() as usize
 }
 
-fn record(
-    cell: &mut MovingCell,
-    camera: &CameraController,
-    pod: crate::sim::EntityId,
-) -> SeatFrame {
+/// Takes what the pod raised since the last call.
+fn pod_raised_exit_stop(cell: &mut MovingCell) -> bool {
+    cell.objects
+        .take_markers()
+        .iter()
+        .any(|marker| marker.key == POD && same_animation_event(&marker.name, POD_EXIT_STOP))
+}
+
+fn record(cell: &mut MovingCell, camera: &CameraController) -> SeatFrame {
     cell.frame();
     SeatFrame {
         feet: cell.feet(),
         occupied: cell.sim.player_furniture().is_some(),
-        pod_playing: cell.objects.is_playing(pod),
+        pod_exit_stop: pod_raised_exit_stop(cell),
         exit_clip_time: cell
             .sim
             .player_active_clip_states()
@@ -169,18 +175,18 @@ fn seat_and_leave() -> SeatRun {
     let mut frames = vec![SeatFrame {
         feet: cell.feet(),
         occupied: cell.sim.player_furniture().is_some(),
-        pod_playing: cell.objects.is_playing(pod),
+        pod_exit_stop: pod_raised_exit_stop(&mut cell),
         exit_clip_time: None,
         compass: compass_heading_degrees(camera.yaw()),
     }];
-    frames.extend((0..steps(SEATED_SECONDS)).map(|_| record(&mut cell, &camera, pod)));
+    frames.extend((0..steps(SEATED_SECONDS)).map(|_| record(&mut cell, &camera)));
 
     let request = frames.len();
     cell.sim.send_furniture_event(EXIT_REQUEST_EVENT);
     cell.sim.apply(SimCommand::BeginFurnitureExit);
     let pod_reply = request_the_pods_exit(&mut cell, pod);
     for _ in 0..steps(MAX_EXIT_SECONDS) {
-        let frame = record(&mut cell, &camera, pod);
+        let frame = record(&mut cell, &camera);
         let left = !frame.occupied;
         frames.push(frame);
         if left {
@@ -189,7 +195,7 @@ fn seat_and_leave() -> SeatRun {
     }
     let leave = frames.len() - 1;
     assert!(!frames[leave].occupied, "the player never left the pod");
-    frames.extend((0..steps(AFTER_THE_LEAVE_SECONDS)).map(|_| record(&mut cell, &camera, pod)));
+    frames.extend((0..steps(AFTER_THE_LEAVE_SECONDS)).map(|_| record(&mut cell, &camera)));
     SeatRun {
         marker,
         seat_compass,
@@ -206,19 +212,19 @@ impl SeatRun {
     }
 
     fn report(&self) {
-        let pod_end = (self.request..self.frames.len()).find(|&at| !self.frames[at].pod_playing);
+        let exit_stop = (self.request..self.frames.len()).find(|&at| self.frames[at].pod_exit_stop);
         let farthest_seated = self.frames[..self.leave]
             .iter()
             .map(|frame| frame.feet.distance(self.marker))
             .fold(0.0_f32, f32::max);
         eprintln!(
             "marker {}; pod reply {}; farthest from the marker while seated {farthest_seated}; \
-             pod clip ends {:?} s after the request with the player's {EXIT_CLIP} at {:?} s; \
+             pod's {POD_EXIT_STOP} {:?} s after the request with the player's {EXIT_CLIP} at {:?} s; \
              leave {} s after the request, {EXIT_CLIP} last at {:?} s",
             self.marker,
             self.pod_reply,
-            pod_end.map(|at| self.seconds_after_request(at)),
-            pod_end.and_then(|at| self.frames[at].exit_clip_time),
+            exit_stop.map(|at| self.seconds_after_request(at)),
+            exit_stop.and_then(|at| self.frames[at].exit_clip_time),
             self.seconds_after_request(self.leave),
             self.frames[self.leave - 1].exit_clip_time,
         );
@@ -248,12 +254,16 @@ fn the_seated_player_stays_on_the_pods_marker_from_the_seat_through_the_pods_who
         .collect();
     assert_eq!(off_the_marker, [], "marker {}", run.marker);
     assert!(
-        run.frames[run.request].pod_playing,
-        "the pod's clip did not start"
+        !run.frames[..run.request]
+            .iter()
+            .any(|frame| frame.pod_exit_stop),
+        "the pod raised {POD_EXIT_STOP} before the exit request"
     );
     assert!(
-        !run.frames[run.leave].pod_playing,
-        "the pod's clip still plays at the leave"
+        run.frames[run.request..run.leave]
+            .iter()
+            .any(|frame| frame.pod_exit_stop),
+        "the pod did not raise {POD_EXIT_STOP} between the exit request and the leave"
     );
 }
 
