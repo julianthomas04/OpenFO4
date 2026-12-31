@@ -14,6 +14,11 @@ const MIRROR_GROUP: Group = Group::GROUP_32;
 /// the movers that collide with NPC bodies ([`static_scene_query_filter`]) see it.
 pub(crate) const NPC_BODY_GROUP: Group = Group::GROUP_31;
 
+/// Collision group only the colliders of ragdolls belong to: the static colliders a ragdoll-capable
+/// placement keeps until its bodies spawn, and those bodies. The scene of a mover that omits ragdoll
+/// props ([`mover_scene_query_filter`]) filters it out; every other query still sees it.
+pub(crate) const RAGDOLL_GROUP: Group = Group::GROUP_30;
+
 /// Contacts only start within the prediction distance (~0.014), less than the
 /// controller's skin gap, so the mirror radius is inflated to still touch.
 const WAKE_MARGIN: f32 = 0.1;
@@ -32,18 +37,46 @@ pub(crate) fn scene_query_filter() -> QueryFilter<'static> {
     scene_query_filter_excluding(MIRROR_GROUP.union(NPC_BODY_GROUP))
 }
 
-/// Scene query over everything the character walks on and slides along:
-/// dynamic bodies are left to the shove pass (`dynamic_contact`). The colliders of NPC bodies
-/// count only for a mover that `sees_npc_bodies`.
-pub(crate) fn static_scene_query_filter(sees_npc_bodies: bool) -> QueryFilter<'static> {
-    let hidden = if sees_npc_bodies {
-        MIRROR_GROUP
-    } else {
-        MIRROR_GROUP.union(NPC_BODY_GROUP)
-    };
+/// The groups of ragdoll colliders: they pair with everything, and only a scene that omits ragdoll
+/// props leaves them out.
+pub(crate) fn ragdoll_collision_groups() -> InteractionGroups {
+    InteractionGroups::new(RAGDOLL_GROUP, Group::ALL, InteractionTestMode::And)
+}
+
+fn static_scene_query_filter_excluding(hidden: Group) -> QueryFilter<'static> {
     let mut filter = scene_query_filter_excluding(hidden);
     filter.flags |= QueryFilterFlags::EXCLUDE_DYNAMIC;
     filter
+}
+
+fn hidden_from_static_queries(sees_npc_bodies: bool) -> Group {
+    if sees_npc_bodies {
+        MIRROR_GROUP
+    } else {
+        MIRROR_GROUP.union(NPC_BODY_GROUP)
+    }
+}
+
+/// Scene query over everything the character walks on and slides along:
+/// dynamic bodies are left to the shove pass (`dynamic_contact`). The colliders of NPC bodies
+/// count only for a mover that `sees_npc_bodies`. Not the filter of a mover's own scene: see
+/// [`mover_scene_query_filter`].
+pub(crate) fn static_scene_query_filter(sees_npc_bodies: bool) -> QueryFilter<'static> {
+    static_scene_query_filter_excluding(hidden_from_static_queries(sees_npc_bodies))
+}
+
+/// [`static_scene_query_filter`] for the scene of a mover, which also leaves the colliders of
+/// ragdolls out when it `omits_ragdoll_props`.
+pub(crate) fn mover_scene_query_filter(
+    sees_npc_bodies: bool,
+    omits_ragdoll_props: bool,
+) -> QueryFilter<'static> {
+    let hidden = hidden_from_static_queries(sees_npc_bodies);
+    static_scene_query_filter_excluding(if omits_ragdoll_props {
+        hidden.union(RAGDOLL_GROUP)
+    } else {
+        hidden
+    })
 }
 
 /// Scene query over dynamic bodies only.
@@ -262,6 +295,80 @@ mod tests {
         world.step();
 
         assert_eq!(hits(&world, static_scene_query_filter(true), Vec3::ZERO), 0);
+    }
+
+    fn ragdoll_collider_at(world: &mut PhysicsWorld, at: Vec3) {
+        world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5)
+                .translation(at)
+                .collision_groups(ragdoll_collision_groups()),
+            None,
+        );
+    }
+
+    #[test]
+    fn only_a_scene_that_omits_ragdoll_props_leaves_ragdoll_colliders_out() {
+        let mut world = world_without_gravity();
+        ragdoll_collider_at(&mut world, Vec3::ZERO);
+        crate_at(&mut world, RigidBodyBuilder::fixed(), Vec3::X * 5.0);
+        world.step();
+
+        assert_eq!(
+            hits(&world, mover_scene_query_filter(false, false), Vec3::ZERO),
+            1
+        );
+        assert_eq!(
+            hits(&world, mover_scene_query_filter(true, false), Vec3::ZERO),
+            1
+        );
+        assert_eq!(
+            hits(&world, mover_scene_query_filter(false, true), Vec3::ZERO),
+            0
+        );
+        assert_eq!(
+            hits(&world, mover_scene_query_filter(true, true), Vec3::ZERO),
+            0
+        );
+        assert_eq!(
+            hits(&world, mover_scene_query_filter(true, true), Vec3::X * 5.0),
+            1,
+            "omitting ragdoll props keeps the ordinary scene"
+        );
+    }
+
+    #[test]
+    fn every_other_query_still_sees_ragdoll_colliders() {
+        let mut world = world_without_gravity();
+        ragdoll_collider_at(&mut world, Vec3::ZERO);
+        world.step();
+
+        assert_eq!(hits(&world, scene_query_filter(), Vec3::ZERO), 1);
+        assert_eq!(
+            hits(&world, static_scene_query_filter(false), Vec3::ZERO),
+            1
+        );
+        assert_eq!(hits(&world, static_scene_query_filter(true), Vec3::ZERO), 1);
+    }
+
+    #[test]
+    fn a_scene_that_omits_ragdoll_props_keeps_the_mirror_and_npc_body_rules() {
+        let mut world = world_without_gravity();
+        let _mirror = KinematicMirror::new(&mut world, Vec3::ZERO, &capsule());
+        npc_body_at(&mut world, Vec3::X * 5.0);
+        world.step();
+
+        assert_eq!(
+            hits(&world, mover_scene_query_filter(true, true), Vec3::ZERO),
+            0
+        );
+        assert_eq!(
+            hits(&world, mover_scene_query_filter(true, true), Vec3::X * 5.0),
+            1
+        );
+        assert_eq!(
+            hits(&world, mover_scene_query_filter(false, true), Vec3::X * 5.0),
+            0
+        );
     }
 
     #[test]

@@ -30,6 +30,7 @@ use super::collision::manifest_key;
 use super::dynamic_body::{
     body_builder, body_finite, density_for_mass, sanitize_body, state_is_bounded, within_radius,
 };
+use super::mirror::ragdoll_collision_groups;
 use super::ragdoll_spec::{JointKind, RagdollConstraint, RagdollSpec, RigidFrame};
 use super::ragdoll_tuning::{
     MAX_CONTACT_CORRECTION_DEPTH, RagdollSettings, RestBone, RestTracker, apply_inertia_floor,
@@ -1072,6 +1073,7 @@ fn insert_legacy(
     let mut insert = |cached: &CachedShape, pose: Pose| {
         let collider = ColliderBuilder::new(cached.shape.clone())
             .position(pose)
+            .collision_groups(ragdoll_collision_groups())
             .user_data(placement.tag.user_data(cached.material));
         world.insert_collider(collider, None)
     };
@@ -1178,6 +1180,7 @@ fn build_ragdoll(
         for cached in shapes {
             let collider = solid_collider(&cached.shape, density)
                 .position(cached.local_pose)
+                .collision_groups(ragdoll_collision_groups())
                 .active_hooks(hooks)
                 .user_data(placement.tag.user_data(cached.material));
             world.insert_collider(collider, Some(handle));

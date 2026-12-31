@@ -11,7 +11,7 @@ use rapier3d::parry::query::details::ShapeCastOptions;
 use rapier3d::prelude::*;
 
 use super::collider_user_data::REF_BITS;
-use super::mirror::static_scene_query_filter;
+use super::mirror::mover_scene_query_filter;
 use super::mover_scene::MoverScene;
 use super::physics::PhysicsContext;
 
@@ -242,6 +242,10 @@ pub(super) struct CharacterMotion {
     /// Whether the collide-and-slide counts the colliders of NPC bodies as walls. Every other
     /// query of the character, the ground under it included, never sees them.
     sees_npc_bodies: bool,
+    /// Whether the scene of the character leaves out the colliders of ragdolls (the static ones a
+    /// ragdoll-capable placement keeps until its bodies spawn, and its bodies). Off, the character
+    /// meets them like any other static collider.
+    omits_ragdoll_props: bool,
     /// The furniture the character occupies, if any.
     occupied_furniture: Option<OccupiedFurniture>,
 }
@@ -277,6 +281,7 @@ impl CharacterMotion {
     pub(super) fn new(shape: CharacterShape, limits: MotionLimits) -> Self {
         Self {
             sees_npc_bodies: false,
+            omits_ragdoll_props: false,
             occupied_furniture: None,
             shape,
             limits,
@@ -305,6 +310,12 @@ impl CharacterMotion {
         self
     }
 
+    /// The same character, whose scene no longer includes the colliders of ragdolls.
+    pub(super) fn omitting_ragdoll_props(mut self) -> Self {
+        self.omits_ragdoll_props = true;
+        self
+    }
+
     /// The furniture the character occupies, or `None`.
     pub(super) fn occupy_furniture(&mut self, furniture: Option<OccupiedFurniture>) {
         self.occupied_furniture = furniture;
@@ -315,19 +326,26 @@ impl CharacterMotion {
         self.occupied_furniture.is_some()
     }
 
+    /// The furniture the character occupies, if any.
+    pub(super) fn occupied_furniture(&self) -> Option<OccupiedFurniture> {
+        self.occupied_furniture
+    }
+
     fn exempt_colliders(&self) -> Option<u128> {
         self.occupied_furniture
             .and_then(|furniture| furniture.colliders)
     }
 
-    /// The scene of a character the library carries, as [`MoverScene::library`] without the
-    /// occupied furniture.
+    /// The scene of this character that the library carries, with `sees_npc_bodies` for the
+    /// colliders of NPC bodies, without the occupied furniture.
     fn library_scene<'a>(
         &self,
         physics: &'a PhysicsContext,
         sees_npc_bodies: bool,
     ) -> MoverScene<'a> {
-        MoverScene::library(physics, sees_npc_bodies).exempting(self.exempt_colliders())
+        MoverScene::library(physics, sees_npc_bodies)
+            .omitting_ragdoll_props(self.omits_ragdoll_props)
+            .exempting(self.exempt_colliders())
     }
 
     pub(super) fn capsule(&self) -> &Capsule {
@@ -401,6 +419,36 @@ impl CharacterMotion {
         self.move_within_step_limit_on(&scene, start, desired, dt, grounded, footing_height)
     }
 
+    /// The colliders the capsule at `center` overlaps while the character occupies furniture, and
+    /// none otherwise: what [`Self::scene_exempting`] leaves out of its scene for the step.
+    pub(super) fn colliders_overlapped_while_occupying(
+        &self,
+        physics: &PhysicsContext,
+        support: Option<RigidBodyHandle>,
+        no_bodies: &RigidBodySet,
+        center: Vec3,
+    ) -> Vec<ColliderHandle> {
+        if !self.occupies_furniture() {
+            return Vec::new();
+        }
+        self.scene(physics, support, no_bodies)
+            .overlapping(&self.capsule, self.pose(center))
+    }
+
+    /// [`Self::scene`] without the colliders `overlapped`: the scene of the character's own step
+    /// while it occupies furniture. Every other mover keeps [`Self::scene`], so what a clip move,
+    /// a carry or the ground stick meets does not change.
+    pub(super) fn scene_exempting<'a>(
+        &self,
+        physics: &'a PhysicsContext,
+        support: Option<RigidBodyHandle>,
+        no_bodies: &'a RigidBodySet,
+        overlapped: &'a [ColliderHandle],
+    ) -> MoverScene<'a> {
+        self.scene(physics, support, no_bodies)
+            .exempting_overlapped(overlapped)
+    }
+
     /// The scene of a character that stands on `support`, if it does: the library carries one
     /// that stands on nothing kinematic, and nothing but the caller's lift carries the other.
     /// `no_bodies` is an empty body set the caller holds on its stack.
@@ -412,6 +460,7 @@ impl CharacterMotion {
     ) -> MoverScene<'a> {
         match support {
             Some(support) => MoverScene::carried(physics, self.sees_npc_bodies, no_bodies, support)
+                .omitting_ragdoll_props(self.omits_ragdoll_props)
                 .exempting(self.exempt_colliders()),
             None => self.library_scene(physics, self.sees_npc_bodies),
         }
@@ -580,7 +629,7 @@ impl CharacterMotion {
                     .exempt_colliders()
                     .is_none_or(|bits| collider.user_data & REF_BITS != bits)
         };
-        let mut filter = static_scene_query_filter(false);
+        let mut filter = mover_scene_query_filter(false, self.omits_ragdoll_props);
         filter.predicate = Some(&is_on_body);
         let queries = physics.world.query_pipeline_with_filter(filter);
         self.footing_in(&queries, center, soles, self.limits.snap_len)
