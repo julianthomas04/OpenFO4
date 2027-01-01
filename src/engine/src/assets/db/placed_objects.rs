@@ -155,7 +155,37 @@ fn select_columns(schema: DbSchema, prefix: &str) -> String {
     )
 }
 
+/// Base objects named in one statement, well under SQLite's limit on bound parameters.
+#[cfg(test)]
+const BASES_PER_QUERY: usize = 500;
+
 impl PlacedObject {
+    /// The interior cells that place a visible reference of any of `base_objects`, in form key order.
+    #[cfg(test)]
+    pub fn interior_cells_placing(
+        base_objects: &[&str],
+        conn: &Connection,
+    ) -> anyhow::Result<Vec<String>> {
+        let mut cells = Vec::new();
+        for chunk in base_objects.chunks(BASES_PER_QUERY) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let mut stmt = conn.prepare(&format!(
+                "SELECT DISTINCT po.cell_form_key
+                 FROM placed_objects po
+                 JOIN cells c ON c.form_key = po.cell_form_key
+                 WHERE c.is_interior = 1 AND po.initially_hidden = 0
+                   AND po.base_object IN ({placeholders})"
+            ))?;
+            let found = stmt.query_map(rusqlite::params_from_iter(chunk), |row| row.get(0))?;
+            for cell in found {
+                cells.push(cell?);
+            }
+        }
+        cells.sort();
+        cells.dedup();
+        Ok(cells)
+    }
+
     /// A reference that exists only at runtime (a dropped item): enabled, not persistent, no
     /// cell, unowned, scale 1, `item_count` set. `position` is in Bethesda space as the stored
     /// rows carry it; `rotation_z` is the Bethesda Z rotation in radians (x and y are 0).
@@ -531,6 +561,30 @@ mod tests {
         refs.iter()
             .find(|r| r.form_key.as_deref() == Some(form_key))
             .unwrap()
+    }
+
+    #[test]
+    fn the_interior_cells_placing_a_base_are_the_visible_interiors_in_order_without_repeats() {
+        let db = database_with(
+            "INSERT INTO cells (form_key, is_interior) VALUES ('C2:T.esm', 1), ('C1:T.esm', 1), ('EXT:T.esm', 0);
+             INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type, initially_hidden) VALUES
+                 ('01:T.esm', 'C2:T.esm', 'B1:T.esm', 'PlacedObject', 0),
+                 ('02:T.esm', 'C2:T.esm', 'B1:T.esm', 'PlacedObject', 0),
+                 ('03:T.esm', 'C1:T.esm', 'B2:T.esm', 'PlacedObject', 0),
+                 ('04:T.esm', 'EXT:T.esm', 'B1:T.esm', 'PlacedObject', 0),
+                 ('05:T.esm', 'C1:T.esm', 'B1:T.esm', 'PlacedObject', 1),
+                 ('06:T.esm', 'C1:T.esm', 'B3:T.esm', 'PlacedObject', 0);",
+        );
+
+        let cells = db
+            .get_interior_cells_placing(&["B1:T.esm", "B2:T.esm"])
+            .unwrap();
+
+        assert_eq!(cells, ["C1:T.esm", "C2:T.esm"]);
+        assert_eq!(
+            db.get_interior_cells_placing(&[]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

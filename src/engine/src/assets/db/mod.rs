@@ -1074,6 +1074,12 @@ impl DbClient {
         PlacedWaterRef::cells_with_placed_water(limit, &self.conn)
     }
 
+    #[cfg(test)]
+    #[instrument(skip(self))]
+    pub fn get_interior_cells_placing(&self, base_objects: &[&str]) -> anyhow::Result<Vec<String>> {
+        PlacedObject::interior_cells_placing(base_objects, &self.conn)
+    }
+
     #[instrument(skip(self))]
     pub fn get_landscape_textures(&self) -> anyhow::Result<Vec<LandscapeTextureDiffuse>> {
         LandscapeTextureDiffuse::get_all(&self.conn)

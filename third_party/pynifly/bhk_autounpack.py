@@ -61,6 +61,7 @@ hknpConvexPolytopeShape layout (hk_2014.1.0):
 
 import struct
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 import math
@@ -1353,12 +1354,14 @@ CONSTRAINT_CINFO_BODY_CHILD = 0x08
 CONSTRAINT_CINFO_BODY_PARENT = 0x0C
 WORLD_BODY_ID = 0x7FFFFFFF           # constraint partner "the world" (no body)
 
-# Both supported constraint classes share the frame layout: the child frame as three
-# column vec4s followed by a translation vec4, then the same for the parent frame.
+# The supported constraint classes share the frame layout (see "Constraint data objects" in
+# fo4_havok_packfile_format.md): the child frame as three column vec4s followed by a
+# translation vec4, then the same for the parent frame.
 CONSTRAINT_FRAME_CHILD = 0x30
 CONSTRAINT_FRAME_PARENT = 0x70
 FRAME_TRANSLATION = 0x30
 
+HINGE_CLASS = "hkpHingeConstraintData"
 RAGDOLL_CLASS = "hkpRagdollConstraintData"
 RAGDOLL_FRICTION = 0x128
 RAGDOLL_TWIST = 0x138
@@ -1389,15 +1392,16 @@ class BodyConstraint:
     """A decoded constraint between two bodies of one physics system.
 
     The frames are in the owning body's node-local space (Havok metres); column 0
-    of each frame rotation is the twist (ragdoll) or hinge (limited hinge) axis.
+    of each frame rotation is the twist (ragdoll) or hinge (hinge, limited hinge) axis.
     Angles are radians. cone_min is None unless the data carries a real lower cone
-    bound (the stock sentinel for "none" is not stored)."""
-    kind: str                                   # "ragdoll" | "limited_hinge"
+    bound (the stock sentinel for "none" is not stored). A plain hinge has neither
+    friction nor a range: both are None."""
+    kind: str                                   # "ragdoll" | "limited_hinge" | "hinge"
     child: int
     parent: int
     frame_child: BodyTransform
     frame_parent: BodyTransform
-    friction: float
+    friction: Optional[float]
     twist: Optional[Tuple[float, float]] = None
     cone_max: Optional[float] = None
     cone_min: Optional[float] = None
@@ -1513,6 +1517,11 @@ def _read_constraint(data: bytes, class_name: str, obj_abs: int,
             cone_min=None if cone_min <= CONE_UNBOUNDED_SENTINEL else cone_min,
             plane=(f32(data, obj_abs + RAGDOLL_PLANE), f32(data, obj_abs + RAGDOLL_PLANE + 4)),
         )
+    if class_name == HINGE_CLASS:
+        return BodyConstraint(
+            kind="hinge", child=child, parent=parent,
+            frame_child=frame_child, frame_parent=frame_parent, friction=None,
+        )
     return BodyConstraint(
         kind="limited_hinge", child=child, parent=parent,
         frame_child=frame_child, frame_parent=frame_parent,
@@ -1521,13 +1530,26 @@ def _read_constraint(data: bytes, class_name: str, obj_abs: int,
     )
 
 
-SUPPORTED_CONSTRAINT_CLASSES = (RAGDOLL_CLASS, LIMITED_HINGE_CLASS)
+SUPPORTED_CONSTRAINT_CLASSES = (RAGDOLL_CLASS, LIMITED_HINGE_CLASS, HINGE_CLASS)
+CONSTRAINT_CLASS_NAME_SUFFIX = "ConstraintData"
 
 
-def has_supported_constraints(data: bytes) -> bool:
-    """Cheap pre-check on the raw packfile: the class-name table names a supported
-    constraint class. False means parse_physics_system_bodies has nothing to decode."""
+def packfile_names_constraint_class(data: bytes) -> bool:
+    """Cheap pre-check on the raw packfile: the class-name table names a constraint data
+    class, supported or not (every class name seen ends in ConstraintData). False means the
+    packfile has no constraint for parse_physics_system_bodies to decode or to report."""
+    return CONSTRAINT_CLASS_NAME_SUFFIX.encode("ascii") in data
+
+
+def packfile_names_supported_constraint_class(data: bytes) -> bool:
+    """The class-name table names a constraint class this reader converts. A system that names a
+    constraint class but none of these is reported and left out of the ragdoll, without taking
+    the NIF's other systems with it."""
     return any(name.encode("ascii") in data for name in SUPPORTED_CONSTRAINT_CLASSES)
+
+
+def _count_phrase(count: int) -> str:
+    return f"{count} constraint" + ("" if count == 1 else "s")
 
 
 def parse_physics_system_bodies(data: bytes) -> Optional[PhysicsSystemBodies]:
@@ -1536,7 +1558,9 @@ def parse_physics_system_bodies(data: bytes) -> Optional[PhysicsSystemBodies]:
     Returns None when the physics system has no constraints (not a ragdoll). Raises
     RuntimeError/ValueError/IndexError/struct.error on malformed packfile structure.
     A constraint that is unsupported or malformed on its own is skipped and reported in
-    `problems`; the bodies and the remaining constraints are still returned."""
+    `problems`; the bodies and the remaining constraints are still returned. Unsupported
+    and world-attached constraints are reported once per class with their count, so a
+    system of hundreds of one class is one line and hides no other problem."""
     data_start, fixups, gfixups, objects = _load_packfile(data)
     psd_list = [rel for rel, cls in objects if "hknpPhysicsSystemData" in cls]
     if not psd_list:
@@ -1553,6 +1577,8 @@ def parse_physics_system_bodies(data: bytes) -> Optional[PhysicsSystemBodies]:
 
     class_of = dict(objects)
     problems: List[str] = []
+    unsupported: Counter = Counter()
+    world_attached: Counter = Counter()
     constraints: List[BodyConstraint] = []
     for i in range(constraint_count):
         entry_rel = constraint_arr_rel + i * CONSTRAINT_CINFO_STRIDE
@@ -1560,12 +1586,12 @@ def parse_physics_system_bodies(data: bytes) -> Optional[PhysicsSystemBodies]:
         gf = gfixups.get(entry_rel)
         class_name = class_of.get(gf[1], "?") if gf is not None else "?"
         if class_name not in SUPPORTED_CONSTRAINT_CLASSES:
-            problems.append(f"constraint {i}: unsupported type {class_name}")
+            unsupported[class_name] += 1
             continue
         child = u32(data, entry_abs + CONSTRAINT_CINFO_BODY_CHILD)
         parent = u32(data, entry_abs + CONSTRAINT_CINFO_BODY_PARENT)
         if WORLD_BODY_ID in (child, parent):
-            problems.append(f"constraint {i} ({class_name}): attached to the world, not representable")
+            world_attached[class_name] += 1
             continue
         if child >= body_count or parent >= body_count:
             problems.append(f"constraint {i} ({class_name}): body index out of range "
@@ -1575,6 +1601,10 @@ def parse_physics_system_bodies(data: bytes) -> Optional[PhysicsSystemBodies]:
             constraints.append(_read_constraint(data, class_name, data_start + gf[1], child, parent))
         except (ValueError, struct.error) as e:
             problems.append(f"constraint {i} ({class_name}): {e}")
+    problems.extend(f"{_count_phrase(count)}: unsupported type {class_name}"
+                    for class_name, count in unsupported.items())
+    problems.extend(f"{_count_phrase(count)} ({class_name}): attached to the world, not representable"
+                    for class_name, count in world_attached.items())
     body_arr_rel = fixups[psd_rel + PSD_BODY_CINFO]
     shape_classes = []
     for i in range(body_count):
