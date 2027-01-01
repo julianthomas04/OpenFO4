@@ -748,10 +748,14 @@ fn an_unresolved_behaviour_reference_ends_the_walk_so_it_needs_the_exit_to_seat(
 const REFERENCED_GRAPH: &str = r"Behaviors\Referenced.hkx";
 
 fn reference_under_modifier(graph: &mut Graph) -> i32 {
+    reference_under_modifier_named(graph, REFERENCED_GRAPH)
+}
+
+fn reference_under_modifier_named(graph: &mut Graph, name: &str) -> i32 {
     let reference = graph.node(
         "hkbBehaviorReferenceGenerator",
         Some("Reference"),
-        json!({ "behaviorName": REFERENCED_GRAPH }),
+        json!({ "behaviorName": name }),
     );
     wrap(graph, Wrapper::Modifier, reference)
 }
@@ -821,14 +825,15 @@ fn a_resolved_behaviour_reference_to_a_looping_clip_seats_with_the_engines_exit(
 #[test]
 fn a_behaviour_reference_back_to_the_graph_being_compiled_ends_the_walk_so_it_is_refused_without_an_exit()
  {
+    const ROOT_NAME: &str = "Behaviors/MadeUpFixture.hkx";
     let file = flat(
-        reference_under_modifier,
+        |graph| reference_under_modifier_named(graph, ROOT_NAME),
         &INSTANT_AND_BLENDING,
         Exit::Nowhere,
     );
-    let mut looped_back = Graph::new("Behaviors/MadeUpFixture.hkx");
+    let mut looped_back = Graph::new(ROOT_NAME);
     let clip = clip_under(&mut looped_back, Wrapper::Modifier, "singlePlay");
-    let mut behaviors = TestBehaviors::default().with(REFERENCED_GRAPH, looped_back.file(clip));
+    let mut behaviors = TestBehaviors::default().with(ROOT_NAME, looped_back.file(clip));
 
     let EntryRefusal::EntryLeafNotAClip { class } = refusal_of_resolving(&file, &mut behaviors)
     else {

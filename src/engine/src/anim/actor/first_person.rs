@@ -25,7 +25,7 @@ use crate::bethesda_space::UNITS_FROM_ENGINE;
 const UNIT: &str = r"Actors\Character\_1stPerson";
 /// The character unit that holds the graphs furniture's race data names, shared with the other
 /// character units.
-const SHARED_UNIT: &str = r"Actors\Character";
+pub(crate) const SHARED_UNIT: &str = r"Actors\Character";
 /// The unit's animation folder, as the race's animation paths name it.
 const ANIMATIONS_ROOT: &str = r"Actors\Character\_1stPerson\Animations";
 const CHARACTER_FILE: &str = r"Characters\FirstPerson.hkx";

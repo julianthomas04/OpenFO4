@@ -165,11 +165,15 @@ impl TestBehaviors {
 }
 
 impl BehaviorResolver for TestBehaviors {
-    fn behavior(&mut self, raw_behavior_name: &str) -> Option<Arc<BehaviorFile>> {
+    fn behavior(
+        &mut self,
+        _referrer: Option<&str>,
+        raw_behavior_name: &str,
+    ) -> Option<Arc<BehaviorFile>> {
         self.0.get(raw_behavior_name).cloned()
     }
 
-    fn identity(&self, raw_behavior_name: &str) -> String {
+    fn identity(&self, _referrer: Option<&str>, raw_behavior_name: &str) -> String {
         raw_behavior_name.replace('\\', "/").to_lowercase()
     }
 }

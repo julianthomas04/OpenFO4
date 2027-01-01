@@ -271,16 +271,17 @@ impl BehaviorInstance {
         raw_behavior_name: &str,
         behaviors: &mut dyn BehaviorResolver,
     ) -> Result<Arc<CompiledBehavior>, SwapError> {
-        let key = behaviors.identity(raw_behavior_name);
+        let key = behaviors.identity(None, raw_behavior_name);
         if let Some(compiled) = self.swap_cache.get(&key) {
             return Ok(Arc::clone(compiled));
         }
         let file = behaviors
-            .behavior(raw_behavior_name)
+            .behavior(None, raw_behavior_name)
             .ok_or_else(|| SwapError::UnresolvedBehavior(raw_behavior_name.to_owned()))?;
         let compiled = Arc::new(
             compile_swapped(
                 &file,
+                &key,
                 &self.behavior,
                 &self.names,
                 &self.variables,

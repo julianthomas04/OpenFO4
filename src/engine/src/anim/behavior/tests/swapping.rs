@@ -66,13 +66,17 @@ struct CountingBehaviors {
 }
 
 impl BehaviorResolver for CountingBehaviors {
-    fn behavior(&mut self, raw_behavior_name: &str) -> Option<Arc<BehaviorFile>> {
+    fn behavior(
+        &mut self,
+        referrer: Option<&str>,
+        raw_behavior_name: &str,
+    ) -> Option<Arc<BehaviorFile>> {
         self.loads.set(self.loads.get() + 1);
-        self.inner.behavior(raw_behavior_name)
+        self.inner.behavior(referrer, raw_behavior_name)
     }
 
-    fn identity(&self, raw_behavior_name: &str) -> String {
-        self.inner.identity(raw_behavior_name)
+    fn identity(&self, referrer: Option<&str>, raw_behavior_name: &str) -> String {
+        self.inner.identity(referrer, raw_behavior_name)
     }
 }
 
@@ -1136,13 +1140,17 @@ impl UnitBehaviors {
 }
 
 impl BehaviorResolver for UnitBehaviors {
-    fn behavior(&mut self, raw_behavior_name: &str) -> Option<Arc<BehaviorFile>> {
+    fn behavior(
+        &mut self,
+        referrer: Option<&str>,
+        raw_behavior_name: &str,
+    ) -> Option<Arc<BehaviorFile>> {
         self.reads.set(self.reads.get() + 1);
-        self.inner.behavior(raw_behavior_name)
+        self.inner.behavior(referrer, raw_behavior_name)
     }
 
-    fn identity(&self, raw_behavior_name: &str) -> String {
-        let name = self.inner.identity(raw_behavior_name);
+    fn identity(&self, referrer: Option<&str>, raw_behavior_name: &str) -> String {
+        let name = self.inner.identity(referrer, raw_behavior_name);
         let below_meshes = name.strip_prefix("meshes/").unwrap_or(&name);
         format!("{}:{below_meshes}", self.unit)
     }
@@ -1244,4 +1252,154 @@ fn the_payloads_of_two_graphs_asked_for_by_one_name_in_two_units_are_each_logged
         log.lines().map(str::trim).collect::<Vec<_>>(),
         [GUN_PAYLOAD_WARNING, GUN_PAYLOAD_WARNING]
     );
+}
+
+const SHARED_SEAT: &str = "Shared\\Behaviors\\Seat.hkx";
+
+/// Files by their path below the meshes folder. As a unit's resolver does, it finds a
+/// unit-relative reference (`Behaviors\…`) in the unit of the file holding it; the running unit is
+/// the meshes folder itself, so its files are named `Behaviors\…` there.
+#[derive(Default)]
+struct FilesByUnit(HashMap<String, Arc<BehaviorFile>>);
+
+impl FilesByUnit {
+    fn with(mut self, path: &str, file: BehaviorFile) -> Self {
+        let key = self.identity(None, path);
+        self.0.insert(key, Arc::new(file));
+        self
+    }
+}
+
+impl BehaviorResolver for FilesByUnit {
+    fn behavior(
+        &mut self,
+        referrer: Option<&str>,
+        raw_behavior_name: &str,
+    ) -> Option<Arc<BehaviorFile>> {
+        self.0
+            .get(&self.identity(referrer, raw_behavior_name))
+            .cloned()
+    }
+
+    fn identity(&self, referrer: Option<&str>, raw_behavior_name: &str) -> String {
+        let name = raw_behavior_name.replace('\\', "/").to_lowercase();
+        match referrer.and_then(|referrer| referrer.split_once("/behaviors/")) {
+            Some((unit, _)) if name.starts_with("behaviors/") => format!("{unit}/{name}"),
+            _ => name,
+        }
+    }
+}
+
+/// A seat graph that is only a reference to `Behaviors\Pose.hkx`.
+fn seat_graph() -> BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Seat.hkx");
+    let reference = graph.node(
+        "hkbBehaviorReferenceGenerator",
+        Some("PoseReference"),
+        json!({ "behaviorName": "Behaviors\\Pose.hkx" }),
+    );
+    graph.file(reference)
+}
+
+fn pose_graph(animation: &str) -> BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Pose.hkx");
+    let clip = graph.clip("PoseClip", animation, "looping");
+    graph.file(clip)
+}
+
+fn pose_clips() -> TestClips {
+    clips()
+        .with("SharedPose.hkx", constant_clip("SharedPose", 1.0, 4.0))
+        .with("RunningPose.hkx", constant_clip("RunningPose", 1.0, 6.0))
+}
+
+fn seated_root_x(behaviors: &mut FilesByUnit) -> f32 {
+    let mut instance = instance(&swap_root(), &mut pose_clips());
+    let report = instance
+        .swap_graph(SHARED_SEAT, behaviors, &mut pose_clips())
+        .unwrap();
+    assert!(report.is_empty(), "{report:?}");
+    tick(&mut instance, 0.1);
+    root_x(&tick(&mut instance, 0.1))
+}
+
+#[test]
+fn a_swapped_graph_of_another_unit_builds_the_graph_its_reference_names_in_that_unit() {
+    let mut behaviors = FilesByUnit::default()
+        .with(SHARED_SEAT, seat_graph())
+        .with("Shared\\Behaviors\\Pose.hkx", pose_graph("SharedPose.hkx"));
+
+    assert_eq!(seated_root_x(&mut behaviors), 4.0);
+}
+
+#[test]
+fn a_swapped_graph_of_another_unit_plays_its_own_units_graph_of_a_name_both_units_hold() {
+    let mut behaviors = FilesByUnit::default()
+        .with(SHARED_SEAT, seat_graph())
+        .with("Shared\\Behaviors\\Pose.hkx", pose_graph("SharedPose.hkx"))
+        .with("Behaviors\\Pose.hkx", pose_graph("RunningPose.hkx"));
+
+    assert_eq!(seated_root_x(&mut behaviors), 4.0);
+}
+
+const RUNNING_OUTER: &str = "Behaviors\\Outer.hkx";
+
+/// A graph that is only a reference to `behavior_name`, written in `file`.
+fn reference_graph(file: &str, behavior_name: &str) -> BehaviorFile {
+    let mut graph = Graph::new(file);
+    let reference = graph.node(
+        "hkbBehaviorReferenceGenerator",
+        Some("Reference"),
+        json!({ "behaviorName": behavior_name }),
+    );
+    graph.file(reference)
+}
+
+fn outer_clip_graph(animation: &str) -> BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Outer.hkx");
+    let clip = graph.clip("OuterClip", animation, "looping");
+    graph.file(clip)
+}
+
+fn outer_root_x(behaviors: &mut FilesByUnit) -> f32 {
+    let mut instance = instance(&swap_root(), &mut pose_clips());
+    let report = instance
+        .swap_graph(RUNNING_OUTER, behaviors, &mut pose_clips())
+        .unwrap();
+    assert!(report.is_empty(), "{report:?}");
+    tick(&mut instance, 0.1);
+    root_x(&tick(&mut instance, 0.1))
+}
+
+#[test]
+fn a_reference_two_graphs_deep_resolves_in_the_unit_of_the_graph_that_holds_it() {
+    let mut behaviors = FilesByUnit::default()
+        .with(
+            RUNNING_OUTER,
+            reference_graph("Behaviors/Outer.hkx", SHARED_SEAT),
+        )
+        .with(SHARED_SEAT, seat_graph())
+        .with("Shared\\Behaviors\\Pose.hkx", pose_graph("SharedPose.hkx"))
+        .with("Behaviors\\Pose.hkx", pose_graph("RunningPose.hkx"));
+
+    assert_eq!(outer_root_x(&mut behaviors), 4.0);
+}
+
+#[test]
+fn a_graph_of_another_unit_named_like_an_enclosing_graph_is_no_reference_cycle() {
+    let mut behaviors = FilesByUnit::default()
+        .with(
+            RUNNING_OUTER,
+            reference_graph("Behaviors/Outer.hkx", SHARED_SEAT),
+        )
+        .with(
+            SHARED_SEAT,
+            reference_graph("Behaviors/Seat.hkx", RUNNING_OUTER),
+        )
+        .with(
+            "Shared\\Behaviors\\Outer.hkx",
+            outer_clip_graph("SharedPose.hkx"),
+        );
+
+    assert_eq!(outer_root_x(&mut behaviors), 4.0);
 }

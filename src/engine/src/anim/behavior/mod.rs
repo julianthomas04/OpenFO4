@@ -16,6 +16,7 @@ mod runtime;
 pub(crate) mod tests;
 
 pub use clips::{BehaviorResolver, BoundClip, ClipSource};
+pub(crate) use compile::compile_with_identity;
 pub use compile::{CompileError, compile};
 pub use expr::{ExprError, ExprErrorKind};
 pub use graph::{

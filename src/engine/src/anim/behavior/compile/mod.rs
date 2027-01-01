@@ -35,10 +35,23 @@ pub enum CompileError {
 const FALLBACK_EVENT_MODE: EffectEventMode = EffectEventMode::IgnoreFromGenerator;
 
 /// Compiles `root` (and, through `resolver`, every behavior it references) for `skeleton`.
+/// The root must be opened in the resolver's own unit; otherwise use `compile_with_identity`.
 /// `character` supplies the character properties and their bone weight arrays; `project` the
 /// mode a transition effect's `eventMode: default` stands for.
 pub fn compile(
     root: &BehaviorFile,
+    character: Option<&CharacterFile>,
+    project: Option<&ProjectFile>,
+    skeleton: &Skeleton,
+    resolver: &mut dyn BehaviorResolver,
+) -> Result<CompiledBehavior, CompileError> {
+    let identity = resolver.identity(None, &root.file);
+    compile_with_identity(root, identity, character, project, skeleton, resolver)
+}
+
+pub(crate) fn compile_with_identity(
+    root: &BehaviorFile,
+    identity: String,
     character: Option<&CharacterFile>,
     project: Option<&ProjectFile>,
     skeleton: &Skeleton,
@@ -74,13 +87,15 @@ pub fn compile(
         }
         compiler.declare_character(character);
     }
-    compiler.finish(root, Arc::new(skeleton.clone()))
+    compiler.finish(root, identity, Arc::new(skeleton.clone()))
 }
 
 /// Compiles a graph to swap into a running instance of `base`. Its names extend `names` (keeping
 /// the ids already handed out), and new variables join `values` with their initial values.
+/// `identity` is what `resolver` named `file` when it found it.
 pub(super) fn compile_swapped(
     file: &BehaviorFile,
+    identity: &str,
     base: &CompiledBehavior,
     names: &NameTable,
     values: &VariableStore,
@@ -100,7 +115,7 @@ pub(super) fn compile_swapped(
         character_arrays: HashMap::new(),
         declared_variables: Vec::new(),
     };
-    compiler.finish(file, Arc::clone(&base.skeleton))
+    compiler.finish(file, identity.to_owned(), Arc::clone(&base.skeleton))
 }
 
 /// What a pointer character property may name.
@@ -121,15 +136,11 @@ struct Compiler<'a> {
     masks: Vec<BoneWeights>,
     report: GraphReport,
     payloads: PayloadTally,
-    /// Normalized source paths of the graphs being compiled, outermost first.
+    /// The resolver's identities of the graphs being compiled, outermost first.
     stack: Vec<String>,
     character_arrays: HashMap<i32, CharacterArray>,
     /// Variables the compiled files declare, in declaration order, repeats included.
     declared_variables: Vec<VariableId>,
-}
-
-fn normalized_path(path: &str) -> String {
-    path.replace('\\', "/").to_lowercase()
 }
 
 fn label(node: &super::format::RawNode) -> NodeLabel {
@@ -144,14 +155,15 @@ impl Compiler<'_> {
     fn finish(
         mut self,
         root: &BehaviorFile,
+        root_identity: String,
         skeleton: Arc<Skeleton>,
     ) -> Result<CompiledBehavior, CompileError> {
-        let root_id = self
-            .compile_graph(root)
-            .map_err(|issue| CompileError::Unusable {
-                file: root.file.clone(),
-                issue,
-            })?;
+        let root_id =
+            self.compile_graph(root, root_identity)
+                .map_err(|issue| CompileError::Unusable {
+                    file: root.file.clone(),
+                    issue,
+                })?;
         let (names, initial_values) = self.names.finish();
         let mut declared_variables = self.declared_variables;
         declared_variables.sort_unstable();
@@ -228,7 +240,7 @@ impl Compiler<'_> {
     }
 
     /// Compiles one graph instance and returns its root node.
-    fn compile_graph(&mut self, file: &BehaviorFile) -> Result<NodeId, Issue> {
+    fn compile_graph(&mut self, file: &BehaviorFile, identity: String) -> Result<NodeId, Issue> {
         if file.schema != SCHEMA_VERSION {
             return Err(Issue::UnsupportedSchema {
                 found: file.schema,
@@ -255,7 +267,7 @@ impl Compiler<'_> {
 
         let graph = self.graph_files.len();
         self.graph_files.push(file.file.clone());
-        self.stack.push(normalized_path(&file.file));
+        self.stack.push(identity);
         let base = self.nodes.len() as u32;
         self.nodes.extend(file.nodes.iter().map(|raw| Node {
             label: label(raw),
@@ -293,7 +305,9 @@ impl Compiler<'_> {
         node: &NodeLabel,
         raw_name: &str,
     ) -> Option<NodeId> {
-        let Some(file) = self.resolver.behavior(raw_name) else {
+        let referrer = self.stack.last().map(String::as_str);
+        let identity = self.resolver.identity(referrer, raw_name);
+        let Some(file) = self.resolver.behavior(referrer, raw_name) else {
             self.report(
                 scope,
                 node,
@@ -303,8 +317,7 @@ impl Compiler<'_> {
             );
             return None;
         };
-        let path = normalized_path(&file.file);
-        if self.stack.contains(&path) || self.stack.len() >= MAX_REFERENCE_DEPTH {
+        if self.stack.contains(&identity) || self.stack.len() >= MAX_REFERENCE_DEPTH {
             self.report(
                 scope,
                 node,
@@ -314,7 +327,7 @@ impl Compiler<'_> {
             );
             return None;
         }
-        match self.compile_graph(&file) {
+        match self.compile_graph(&file, identity) {
             Ok(root) => Some(root),
             Err(issue) => {
                 self.report.push(&file.file, None, issue);

@@ -730,17 +730,21 @@ struct ServesTheFurnitureGraphOnce {
 }
 
 impl BehaviorResolver for ServesTheFurnitureGraphOnce {
-    fn behavior(&mut self, raw_behavior_name: &str) -> Option<Arc<BehaviorFile>> {
-        let is_the_furniture_graph =
-            self.behaviors.identity(raw_behavior_name) == self.behaviors.identity(FURNITURE);
+    fn behavior(
+        &mut self,
+        referrer: Option<&str>,
+        raw_behavior_name: &str,
+    ) -> Option<Arc<BehaviorFile>> {
+        let is_the_furniture_graph = self.behaviors.identity(referrer, raw_behavior_name)
+            == self.behaviors.identity(None, FURNITURE);
         if is_the_furniture_graph && std::mem::replace(&mut self.served, true) {
             return None;
         }
-        self.behaviors.behavior(raw_behavior_name)
+        self.behaviors.behavior(referrer, raw_behavior_name)
     }
 
-    fn identity(&self, raw_behavior_name: &str) -> String {
-        self.behaviors.identity(raw_behavior_name)
+    fn identity(&self, referrer: Option<&str>, raw_behavior_name: &str) -> String {
+        self.behaviors.identity(referrer, raw_behavior_name)
     }
 }
 
@@ -1011,4 +1015,78 @@ fn a_furniture_the_selector_gives_no_subgraph_is_refused_by_name() {
         panic!("not refused for want of a furniture subgraph: {refusal:?}");
     };
     assert_eq!(cause, "no furniture subgraph applies to the actor");
+}
+
+struct SharedFurnitureFiles {
+    root: Arc<BehaviorFile>,
+    child: Arc<BehaviorFile>,
+    others: TestBehaviors,
+}
+
+impl BehaviorResolver for SharedFurnitureFiles {
+    fn behavior(&mut self, referrer: Option<&str>, name: &str) -> Option<Arc<BehaviorFile>> {
+        match self.identity(referrer, name).as_str() {
+            "shared/behaviors/furniture.hkx" => Some(Arc::clone(&self.root)),
+            "shared/behaviors/inner.hkx" => Some(Arc::clone(&self.child)),
+            _ => self.others.behavior(referrer, name),
+        }
+    }
+
+    fn identity(&self, referrer: Option<&str>, name: &str) -> String {
+        let name = name.replace('\\', "/").to_lowercase();
+        if name.starts_with("behaviors/") {
+            let unit = if referrer.is_some_and(|file| file.starts_with("shared/")) {
+                "shared"
+            } else {
+                "running"
+            };
+            format!("{unit}/{name}")
+        } else {
+            name
+        }
+    }
+}
+
+#[test]
+fn furniture_entry_resolves_a_shared_roots_reference_in_the_shared_unit() {
+    let mut outer = crate::anim::behavior::tests::Graph::new("Behaviors/Furniture.hkx");
+    let reference = outer.node(
+        "hkbBehaviorReferenceGenerator",
+        Some("Inner"),
+        serde_json::json!({ "behaviorName": "Behaviors/Inner.hkx" }),
+    );
+    let behaviors = SharedFurnitureFiles {
+        root: Arc::new(outer.file(reference)),
+        child: Arc::new(seatable_graph()),
+        others: TestBehaviors::default().with(UNARMED, unarmed_graph(None)),
+    };
+    let selector = crate::anim::subgraphs::SubgraphSelector::new(vec![
+        super::subgraph(0, Role::Mt, UNARMED),
+        super::subgraph(1, Role::Furniture, "Shared/Behaviors/Furniture.hkx"),
+    ]);
+    let clips = FixtureClips {
+        others: TestClips::default().with("UnarmedIdle.hkt", unarmed_idle_clip()),
+        fixture: Some(fixture_clip_bound_to(&skeleton())),
+    };
+    let mut animator = ActorAnimator::new(
+        compiled(&root_graph(), &mut TestBehaviors::default()),
+        AnimatorAssets {
+            seed: 1,
+            selector,
+            perspective: Perspective::First,
+            actor_keywords: Vec::new(),
+            behaviors: Box::new(behaviors),
+            clips: Box::new(clips),
+        },
+        FIRST_PERSON_BINDINGS,
+    )
+    .unwrap();
+
+    assert_eq!(
+        animator
+            .furniture_entry(&made_up_keywords())
+            .ok()
+            .map(|entry| entry.event.to_string()),
+        Some(INSTANT_EVENT.to_owned())
+    );
 }
