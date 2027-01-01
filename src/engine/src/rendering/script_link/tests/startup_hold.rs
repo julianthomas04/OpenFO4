@@ -5,11 +5,13 @@ use super::quest_seam::{install, quest, with_stage};
 use super::*;
 use crate::assets::db::quests::{LogEntry, Quest};
 use crate::assets::db::scripts::{QuestAttachment, ScriptFragment};
+use crate::game_flow::StartProgress;
 use crate::papyrus::StackId;
 use crate::papyrus::test_vm::wait;
 use crate::rendering::quest_debug::tick_quest_debug_runner;
 use crate::rendering::script_link::stage_calls::StageCall;
 use crate::rendering::script_link::{Cause, MIN_TRANSLATED_PER_FRAME, QuestScripts, Work};
+use crate::rendering::start_progress::start_progress;
 use crate::sim::pipboy::PipBoyAction;
 use crate::sim::{DebugQuestCommand, DebugQuestRunner, QuestKey, SimCommand};
 
@@ -524,4 +526,81 @@ fn events_not_yet_turned_into_work_are_work_in_flight_in_the_simulation_and_in_t
 
     play(&mut link, &mut None, 60);
     assert!(!link.link.stage_work_in_flight(&link.sim), "everything ran");
+}
+
+mod debug_start {
+    use super::*;
+
+    const SEAT: &str = "0A0003:Test.esm";
+
+    fn read(runner: Option<&DebugQuestRunner>, link: &Linked) -> Option<StartProgress> {
+        start_progress(true, runner, &link.link, &link.sim)
+    }
+
+    fn progress(unrun: bool, in_flight: bool, seated: bool) -> StartProgress {
+        StartProgress::new(unrun, in_flight, seated)
+    }
+
+    #[test]
+    fn a_load_no_debug_start_armed_has_no_progress_whatever_is_pending() {
+        let mut link = linked(0.1, 0.1, 0);
+        link.sim.apply(SimCommand::SitInFurniture {
+            reference: SEAT.to_owned(),
+        });
+        let runner = DebugQuestRunner::new(&format!("start {ALPHA}"));
+
+        let read = start_progress(false, Some(&runner), &link.link, &link.sim);
+
+        assert_eq!(read, None);
+    }
+
+    #[test]
+    fn an_armed_start_at_rest_with_no_runner_left_has_nothing_pending() {
+        let link = linked(0.1, 0.1, 0);
+
+        assert_eq!(read(None, &link), Some(progress(false, false, false)));
+    }
+
+    #[test]
+    fn a_leading_command_still_to_run_is_reported_until_it_ran() {
+        let mut link = linked(0.1, 0.1, 0);
+        let mut slot = Some(DebugQuestRunner::new("start 0A0009:Test.esm; wait 5"));
+        assert_eq!(
+            read(slot.as_ref(), &link),
+            Some(progress(true, false, false))
+        );
+
+        tick_runner(&mut slot, &mut link, false);
+
+        assert_eq!(
+            read(slot.as_ref(), &link),
+            Some(progress(false, false, false))
+        );
+    }
+
+    #[test]
+    fn a_stage_fragment_call_on_its_way_is_reported_as_work_in_flight() {
+        let mut link = linked(0.1, 0.1, 0);
+        link.link.stage_calls.queued_from(&[Work::Call {
+            form: ALPHA.to_owned(),
+            script: "FragmentScript".to_owned(),
+            function: "RunEarly".to_owned(),
+            args: Vec::new(),
+            cause: Cause::Script,
+            stage_of: Some(startup_call()),
+        }]);
+
+        assert_eq!(read(None, &link), Some(progress(false, true, false)));
+    }
+
+    #[test]
+    fn a_player_in_furniture_is_reported_as_seated() {
+        let mut link = linked(0.1, 0.1, 0);
+
+        link.sim.apply(SimCommand::SitInFurniture {
+            reference: SEAT.to_owned(),
+        });
+
+        assert_eq!(read(None, &link), Some(progress(false, false, true)));
+    }
 }

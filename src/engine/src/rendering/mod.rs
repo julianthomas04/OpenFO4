@@ -123,6 +123,7 @@ pub mod skeleton_overlay;
 pub mod skinning;
 mod sound_data;
 pub(crate) mod srgb;
+mod start_progress;
 mod startup_reads;
 mod stream_settle;
 pub(crate) mod svg_raster;
@@ -859,6 +860,7 @@ pub struct State {
     new_game_pending: bool,
     /// The `OPENFO4_QUESTS` script while commands of it are due.
     quest_debug: Option<crate::sim::DebugQuestRunner>,
+    start_arming: crate::game_flow::StartArming,
     /// The same catalog the sim holds, so the item prompt never goes through the Pip-Boy.
     pipboy_catalog: Arc<crate::sim::pipboy::PipBoyCatalog>,
     /// The texts shown while aiming at a locked container, resolved at boot.
@@ -2713,6 +2715,7 @@ impl State {
             new_game_begun,
             new_game_pending: new_game_begun,
             quest_debug: None,
+            start_arming: crate::game_flow::StartArming::default(),
             pipboy_catalog,
             prompt_cache: AimPromptCache::default(),
             aim_trace: aim_log::AimTrace::default(),
@@ -4636,6 +4639,7 @@ impl State {
             scripts.as_deref(),
             &mut self.sim,
         ) {
+            self.start_arming.begin(runner.leading_unrun());
             self.quest_debug = Some(runner);
         }
         let world_shown = self.world_is_shown();

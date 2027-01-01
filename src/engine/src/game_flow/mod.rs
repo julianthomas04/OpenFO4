@@ -6,6 +6,8 @@ mod fade;
 mod load_gate;
 mod menu_list;
 pub mod spawn_locations;
+mod start_arming;
+mod start_hold;
 mod start_mode;
 mod wheel;
 
@@ -17,6 +19,8 @@ pub use load_gate::{
 use menu_list::MenuList;
 pub use menu_list::MenuView;
 pub use spawn_locations::{SpawnLocation, SpawnPlace};
+pub use start_arming::StartArming;
+pub use start_hold::StartProgress;
 pub use start_mode::StartMode;
 pub use wheel::WheelAccumulator;
 
@@ -1071,6 +1075,20 @@ mod tests {
         }
         assert_eq!(flow.phase(), Phase::InGame);
         flow
+    }
+
+    #[test]
+    fn a_later_door_load_is_not_armed_by_the_debug_start() {
+        let mut arming = StartArming::default();
+        arming.begin(true);
+        let armed_in_the_first_load = arming.armed_in(loading_flow().world_revealed());
+
+        let mut flow = in_game_flow();
+        flow.begin_transition(ScreenKind::Large);
+
+        assert_eq!(flow.phase(), Phase::Loading);
+        assert!(armed_in_the_first_load);
+        assert!(!arming.armed_in(flow.world_revealed()));
     }
 
     fn waiting_for_colliders() -> Readiness {

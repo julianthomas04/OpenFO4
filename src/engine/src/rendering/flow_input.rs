@@ -10,6 +10,7 @@ use super::mouse_capture::MouseOwner;
 use super::pipboy_key::{self, PipboyKeyInput};
 use super::quick_loot_input;
 use super::script_controls;
+use super::start_progress;
 use super::stream_settle::{self, ColliderSettle, StreamReport};
 use super::{ResolvedTarget, State};
 use crate::game_flow::{FlowAction, FlowEvent, Phase, SpawnLocation, StreamCounts};
@@ -165,6 +166,12 @@ impl State {
             &self.sim,
             report,
             self.scripts.holds_what_the_engine_raised(),
+            start_progress::start_progress(
+                self.start_arming.armed_in(self.flow.world_revealed()),
+                self.quest_debug.as_ref(),
+                &self.scripts,
+                &self.sim,
+            ),
         );
         let action = self.flow.readiness(readiness);
         self.dispatch(action);

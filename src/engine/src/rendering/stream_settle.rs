@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use crate::game_flow::{PlayerWait, ProgressCounts, Readiness, StreamCounts};
+use crate::game_flow::{PlayerWait, ProgressCounts, Readiness, StartProgress, StreamCounts};
 use crate::sim::{SimCommand, SimWorld};
 
 /// Proof that a frame's collider commands were applied and the queue drained within budget.
@@ -59,14 +59,16 @@ pub(super) struct StreamReport {
 }
 
 /// What the streamer and the simulation have ready after this frame's colliders settled, and
-/// whether the scripts still hold what the engine raised for them.
+/// whether the scripts still hold what the engine raised for them and how far the debug start is.
 pub(super) fn readiness(
     _settled: ColliderSettle,
     sim: &SimWorld,
     stream: StreamReport,
     scripts_held: bool,
+    start: Option<StartProgress>,
 ) -> Readiness {
     Readiness {
+        start,
         full_ring_complete: stream.full_ring_complete,
         world_complete: stream.world_complete,
         colliders_pending: sim.has_pending_colliders(),
@@ -131,7 +133,7 @@ mod tests {
         full_ring_complete: bool,
         budget: Duration,
     ) -> Readiness {
-        readiness_with(sim, commands, full_ring_complete, budget, false)
+        readiness_with(sim, commands, full_ring_complete, budget, false, None)
     }
 
     fn readiness_with(
@@ -140,6 +142,7 @@ mod tests {
         full_ring_complete: bool,
         budget: Duration,
         scripts_held: bool,
+        start: Option<StartProgress>,
     ) -> Readiness {
         let settled = settle_colliders(sim, commands, budget);
         readiness(
@@ -152,6 +155,7 @@ mod tests {
                 spawn_cell: SPAWN_CELL,
             },
             scripts_held,
+            start,
         )
     }
 
@@ -159,11 +163,23 @@ mod tests {
     fn the_readiness_carries_whether_the_scripts_hold_what_the_engine_raised() {
         let mut sim = held_sim();
 
-        let held = readiness_with(&mut sim, Vec::new(), false, Duration::ZERO, true);
-        let released = readiness_with(&mut sim, Vec::new(), false, Duration::ZERO, false);
+        let held = readiness_with(&mut sim, Vec::new(), false, Duration::ZERO, true, None);
+        let released = readiness_with(&mut sim, Vec::new(), false, Duration::ZERO, false, None);
 
         assert!(held.scripts_held);
         assert!(!released.scripts_held);
+    }
+
+    #[test]
+    fn the_readiness_carries_how_far_the_debug_start_is() {
+        let mut sim = held_sim();
+        let progress = Some(StartProgress::new(true, false, false));
+
+        let armed = readiness_with(&mut sim, Vec::new(), false, Duration::ZERO, false, progress);
+        let unarmed = readiness_with(&mut sim, Vec::new(), false, Duration::ZERO, false, None);
+
+        assert_eq!(armed.start, progress);
+        assert_eq!(unarmed.start, None);
     }
 
     #[test]
@@ -210,14 +226,14 @@ mod tests {
             spawn_cell: SPAWN_CELL,
         };
         let settled = settle_colliders(&mut sim, Vec::new(), Duration::ZERO);
-        let empty = readiness(settled, &sim, report(false), false);
+        let empty = readiness(settled, &sim, report(false), false, None);
         assert_eq!(empty.progress.stream, counts);
 
         let settled = settle_colliders(&mut sim, vec![ground_cell((0, 0))], Duration::MAX);
         // The terrain collider is built by the fold, which a held sim postpones.
         sim.set_fold_hold(false);
         sim.flush_colliders();
-        let filled = readiness(settled, &sim, report(false), false);
+        let filled = readiness(settled, &sim, report(false), false, None);
 
         assert!(filled.progress.installed_colliders > empty.progress.installed_colliders);
     }
