@@ -1,6 +1,15 @@
 use super::*;
 use crate::anim::behavior::format::BehaviorFile;
 use crate::anim::behavior::{DroppedPayload, Issue, NodeLabel};
+use crate::audio::test_support::SharedBuffer;
+
+fn logged_by(behavior: &CompiledBehavior) -> String {
+    let log = SharedBuffer::default();
+    let guard = log.capture("warn");
+    behavior.report().log("owner");
+    drop(guard);
+    log.drain()
+}
 
 fn issues(behavior: &CompiledBehavior) -> Vec<(Option<String>, Issue)> {
     behavior
@@ -42,6 +51,40 @@ fn an_unknown_generator_is_reported_and_yields_the_reference_pose() {
     let output = tick(&mut instance, 0.1);
     assert_eq!(root_x(&output), REST_X);
     assert_eq!(arm_x(&output), REST_X);
+}
+
+#[test]
+fn a_missing_behavior_stays_in_the_report_and_gets_no_log_line() {
+    let mut graph = Graph::new("Behaviors/Root.hkx");
+    let reference = graph.node(
+        "hkbBehaviorReferenceGenerator",
+        Some("Reference"),
+        json!({ "behaviorName": "Behaviors\\Gone.hkx" }),
+    );
+    let behavior = compiled(&graph.file(reference), &mut TestBehaviors::default());
+
+    assert_eq!(
+        issues(&behavior),
+        [(
+            Some("Reference".to_owned()),
+            Issue::UnresolvedBehavior {
+                name: "Behaviors\\Gone.hkx".to_owned()
+            }
+        )]
+    );
+    assert_eq!(logged_by(&behavior).trim(), "");
+}
+
+#[test]
+fn an_issue_other_than_a_missing_behavior_is_logged_once() {
+    let mut graph = Graph::new("Behaviors/Odd.hkx");
+    let odd = graph.node("hkbPoseMatchingGenerator", Some("Matcher"), Json::Null);
+    let behavior = compiled(&graph.file(odd), &mut TestBehaviors::default());
+
+    let logged = logged_by(&behavior);
+
+    assert_eq!(logged.lines().count(), 1, "{logged}");
+    assert!(logged.contains("hkbPoseMatchingGenerator"), "{logged}");
 }
 
 #[test]

@@ -137,9 +137,14 @@ impl GraphReport {
         self.entries.extend_from_slice(&other.entries);
     }
 
-    /// One warning per entry, prefixed with `owner`.
+    /// One warning per entry, prefixed with `owner`. A behavior the resolver could not give is not
+    /// logged: the resolver names it with the file that refers to it.
     pub fn log(&self, owner: &str) {
-        for entry in &self.entries {
+        let logged = self
+            .entries
+            .iter()
+            .filter(|entry| !matches!(entry.issue, Issue::UnresolvedBehavior { .. }));
+        for entry in logged {
             tracing::warn!("behavior: {owner}: {entry}");
         }
     }

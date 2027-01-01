@@ -406,15 +406,15 @@ impl ActorAnimator {
     }
 
     fn compiled_furniture(&mut self, graph: &str) -> Result<CompiledBehavior, EntryRefusal> {
-        let file =
-            self.assets
-                .behaviors
-                .behavior(graph)
-                .ok_or_else(|| EntryRefusal::GraphNotLoaded {
-                    graph: graph.to_owned(),
-                })?;
+        let file = self.assets.behaviors.behavior(None, graph).ok_or_else(|| {
+            EntryRefusal::GraphNotLoaded {
+                graph: graph.to_owned(),
+            }
+        })?;
+        let identity = self.assets.behaviors.identity(None, graph);
         compile_furniture(
             &file,
+            identity,
             self.instance.behavior().skeleton(),
             self.assets.behaviors.as_mut(),
         )

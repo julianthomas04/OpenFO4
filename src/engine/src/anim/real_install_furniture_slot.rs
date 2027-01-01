@@ -9,18 +9,22 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::actor::{ActorEvent, FurniturePhase, TRANSITION_TIMEOUT_SECONDS, forces_first_person};
+use super::behavior::Issue;
 use super::behavior::format::{
     BehaviorFile, BlendingTransitionEffectFields, ClipGeneratorFields, RawNode, StateInfoFields,
     StateMachineFields,
 };
-use super::behavior::{BehaviorResolver, compile};
+use super::behavior::{BehaviorResolver, compile_with_identity};
 use super::character_assets::FIRST_PERSON_ASSETS_DIR;
 use super::clip_library::ClipLibrary;
 use super::real_install_furniture_activate::{
     DATA_PRECISION_SECONDS, FRAME_SECONDS, FurnitureClip, LENGTH_PRECISION_SECONDS, PIPBOY_PICKUP,
     VAULT_CONSOLE,
 };
-use super::real_install_self_animation::{Install, animated_player, state_names};
+use super::real_install_self_animation::{
+    Install, TICK_SECONDS, animated_player, player_with, state_names, unknown_bones,
+    unresolved_clips,
+};
 use super::skeleton::Skeleton;
 use super::subgraphs::{BehaviorFiles, Perspective, Situation, Subgraph};
 use super::test_converted::ConvertedClip;
@@ -43,6 +47,12 @@ const CONSOLE_ROW: u32 = 2573;
 const SINGLE_ANIMATION_GRAPH: &str = "singleanimfurniture";
 const POD_GRAPH: &str = "furniturebehavior";
 const GRAPH_POD_SEAT_STATE: &str = "Idle_Sitting";
+/// `FurnitureBehavior`'s wildcard into its seated state, the state, and the looping clip generator
+/// of `DialogueBehavior` that the state reaches through the graph's one behavior reference.
+const POD_ENTRY_EVENT: &str = "g_IdleSitInstant";
+const POD_SEAT_CLIP: &str = "PoseA_Idle1";
+const POD_SEAT_ANIMATION: &str = r"Animations\PoseA_Idle1.hkt";
+const SEAT_CHECKS_SECONDS: [f32; 3] = [5.0, 10.0, 30.0];
 /// The clip name the single-animation furniture graph plays; the row's animation path replaces its
 /// folder.
 const ACTIVATE_CLIP: &str = r"Animations\Furniture\DoctorUseSyringe\Activate.hkt";
@@ -909,7 +919,8 @@ fn compile_time_of(
     files: &mut BehaviorFiles,
 ) -> Duration {
     let started = Instant::now();
-    let compiled = compile(file, None, None, skeleton, files);
+    let identity = files.identity(None, graph);
+    let compiled = compile_with_identity(file, identity, None, None, skeleton, files);
     let elapsed = started.elapsed();
     black_box(compiled)
         .unwrap_or_else(|error| panic!("{graph}: the entry rule's compile fails: {error}"));
@@ -948,7 +959,7 @@ fn real_install_the_entry_rule_compile_time_of_the_route_furniture_graphs() {
 
     for (route, furniture) in ROUTE_FURNITURE {
         let graph = selected(&install, furniture).behavior_graph;
-        let file: Arc<BehaviorFile> = files.behavior(&graph).unwrap_or_else(|| {
+        let file: Arc<BehaviorFile> = files.behavior(None, &graph).unwrap_or_else(|| {
             panic!("{furniture}: the graph {graph} is not among the behavior files")
         });
 
@@ -1042,4 +1053,58 @@ fn real_install_the_force_keyword_bases_with_their_marker_counts_and_entry_resul
         left_out.is_empty(),
         "the seating rule leaves out route furniture: {left_out:?}"
     );
+}
+
+#[test]
+#[ignore = "needs the converted first-person graphs and clips in the install"]
+fn the_pod_rows_seat_loops_the_dialogue_graphs_idle_on_the_first_person_skeleton() {
+    let install = Install::open();
+    let subgraph = selected(&install, POD_FURNITURE);
+    assert_eq!(subgraph.ordinal, POD_ROW);
+    let mut player = player_with(&install, &subgraph);
+    let report = &player.swap_report;
+    let unresolved_behaviors: Vec<_> = report
+        .entries()
+        .iter()
+        .filter(|entry| matches!(entry.issue, Issue::UnresolvedBehavior { .. }))
+        .map(ToString::to_string)
+        .collect();
+    assert!(unresolved_behaviors.is_empty(), "{unresolved_behaviors:?}");
+    assert_eq!(unknown_bones(report), Vec::<String>::new());
+    let unresolved = unresolved_clips(report);
+    eprintln!("clips of the pod's graphs that resolve to nothing: {unresolved:?}");
+    assert!(
+        !unresolved
+            .iter()
+            .any(|animation| animation.starts_with(POD_SEAT_ANIMATION)),
+        "{unresolved:?}"
+    );
+
+    let mut output = player.tick(&[], &[POD_ENTRY_EVENT]);
+    let mut seconds = TICK_SECONDS;
+    for check in SEAT_CHECKS_SECONDS {
+        while seconds < check {
+            output = player.tick(&[], &[]);
+            seconds += TICK_SECONDS;
+        }
+        let clips = player.instance.active_clip_states();
+        eprintln!(
+            "after {seconds} s: states {:?}; clips {clips:?}",
+            output.active_state_path
+        );
+        assert!(
+            output
+                .active_state_path
+                .iter()
+                .any(|state| &**state == GRAPH_POD_SEAT_STATE),
+            "after {seconds} s: {:?}",
+            output.active_state_path
+        );
+        assert!(
+            clips.iter().any(|clip| {
+                clip.name.as_deref() == Some(POD_SEAT_CLIP) && clip.single_play_left.is_none()
+            }),
+            "after {seconds} s: {clips:?}"
+        );
+    }
 }

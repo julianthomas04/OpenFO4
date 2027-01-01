@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::actor::first_person::{GraphSeed, load_first_person_animation};
+use super::actor::first_person::{GraphSeed, SHARED_UNIT, load_first_person_animation};
 use super::actor::{
     ActorAnimator, ActorCommand, ActorEvent, LocomotionSignals, TRANSITION_TIMEOUT_SECONDS,
 };
@@ -65,7 +65,7 @@ const WORLD_HFOV_DEGREES: f32 = 80.0;
 /// The share of the weapon's vertices that must lie in the view for the weapon to count as shown.
 const MIN_VISIBLE_SHARE: f32 = 0.5;
 
-const TICK_SECONDS: f32 = 1.0 / 60.0;
+pub(super) const TICK_SECONDS: f32 = 1.0 / 60.0;
 const WALK_SECONDS: f32 = 5.0;
 const PIPBOY_SECONDS: f32 = 3.0;
 const MIN_FOOTSTEPS: usize = 4;
@@ -141,9 +141,15 @@ impl Install {
         library.clip(name).map(Arc::clone)
     }
 
-    /// The unit's converted behavior, character and project files, as the game loads them.
+    /// The unit's converted behavior, character and project files and the shared unit's behaviors,
+    /// as the game loads them.
     fn behavior_files(&self) -> BehaviorFiles {
-        BehaviorFiles::open(&self.assets, UNIT).expect("first-person behavior files")
+        let mut files =
+            BehaviorFiles::open(&self.assets, UNIT).expect("first-person behavior files");
+        files
+            .include_shared_behaviors(SHARED_UNIT)
+            .expect("the shared unit's behavior files");
+        files
     }
 
     pub(super) fn selector(&self) -> SubgraphSelector {
@@ -240,7 +246,7 @@ fn print_report(title: &str, report: &GraphReport) {
     }
 }
 
-fn unresolved_clips(report: &GraphReport) -> Vec<String> {
+pub(super) fn unresolved_clips(report: &GraphReport) -> Vec<String> {
     report
         .entries()
         .iter()
@@ -255,13 +261,13 @@ fn unresolved_clips(report: &GraphReport) -> Vec<String> {
 }
 
 /// A first-person root instance with `subgraph` swapped in, and the report of the swap.
-struct Player {
-    instance: BehaviorInstance,
-    swap_report: GraphReport,
+pub(super) struct Player {
+    pub(super) instance: BehaviorInstance,
+    pub(super) swap_report: GraphReport,
     catalog: ClipCatalog,
 }
 
-fn player_with(install: &Install, subgraph: &Subgraph) -> Player {
+pub(super) fn player_with(install: &Install, subgraph: &Subgraph) -> Player {
     let mut behaviors = install.behavior_files();
     let (root, _) = compile_root(install, &mut behaviors);
     let mut catalog = install.catalog();
@@ -282,7 +288,7 @@ fn player_with(install: &Install, subgraph: &Subgraph) -> Player {
 }
 
 impl Player {
-    fn tick(&mut self, writes: &[(&str, Value)], events: &[&str]) -> AnimOutput {
+    pub(super) fn tick(&mut self, writes: &[(&str, Value)], events: &[&str]) -> AnimOutput {
         let names = self.instance.names();
         let writes: Vec<_> = writes
             .iter()
@@ -440,7 +446,7 @@ fn the_player_race_has_first_person_subgraphs_for_unarmed_pipboy_and_the_pistol(
     }
 }
 
-fn unknown_bones(report: &GraphReport) -> Vec<String> {
+pub(super) fn unknown_bones(report: &GraphReport) -> Vec<String> {
     report
         .entries()
         .iter()

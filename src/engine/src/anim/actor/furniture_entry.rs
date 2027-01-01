@@ -18,7 +18,8 @@ pub use crate::anim::behavior::ClipBindFault;
 use crate::anim::behavior::format::{BehaviorFile, PlaybackMode};
 use crate::anim::behavior::{
     BehaviorResolver, ClipSource, CompileError, CompiledBehavior, EffectFacts, EnteredMachine,
-    EnteredPath, MachineFacts, MachineStart, PathEnd, StateFacts, TransitionFacts, compile,
+    EnteredPath, MachineFacts, MachineStart, PathEnd, StateFacts, TransitionFacts,
+    compile_with_identity,
 };
 use crate::anim::skeleton::Skeleton;
 
@@ -111,16 +112,21 @@ pub fn entry_of(
     skeleton: &Skeleton,
     resolver: &mut dyn BehaviorResolver,
 ) -> Result<FurnitureEntry, EntryRefusal> {
-    entry_in(&compile_furniture(file, skeleton, resolver)?, exit_event)
+    let identity = resolver.identity(None, &file.file);
+    entry_in(
+        &compile_furniture(file, identity, skeleton, resolver)?,
+        exit_event,
+    )
 }
 
 /// The graph of the furniture `file`, compiled as the engine compiles it, without a swap.
 pub fn compile_furniture(
     file: &BehaviorFile,
+    identity: String,
     skeleton: &Skeleton,
     resolver: &mut dyn BehaviorResolver,
 ) -> Result<CompiledBehavior, EntryRefusal> {
-    compile(file, None, None, skeleton, resolver).map_err(|error| {
+    compile_with_identity(file, identity, None, None, skeleton, resolver).map_err(|error| {
         EntryRefusal::GraphDoesNotCompile {
             error: Box::new(error),
         }
