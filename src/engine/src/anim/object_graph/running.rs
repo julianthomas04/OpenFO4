@@ -138,6 +138,12 @@ impl ObjectGraph {
             .chain(self.text_keys.iter().map(String::as_str))
     }
 
+    /// Whether the graph has an event `name` names as a script's name does: ASCII case does not
+    /// matter, blanks do. A text key of a clip is no event.
+    pub fn has_event(&self, name: &str) -> bool {
+        self.events.find(name).is_some()
+    }
+
     /// The file of the graph's root behavior.
     pub fn graph_name(&self) -> &str {
         self.instance

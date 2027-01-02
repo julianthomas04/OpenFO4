@@ -409,6 +409,66 @@ pub(crate) fn seat_test_animator() -> ActorAnimator {
     seat_actor().animator
 }
 
+const CHIME_ENTRY: &str = "chimeEnter";
+/// The length of the clip [`chime_furniture_graph`] plays.
+pub(crate) const CHIME_SECONDS: f32 = 1.0;
+
+/// The least the furniture entry rule admits: one state that a wildcard with both flags enters
+/// again at once, playing a single-play clip. With `graph_event` the clip also raises that event
+/// at that clip time.
+fn chime_furniture_graph(
+    graph_event: Option<(&str, f32)>,
+) -> crate::anim::behavior::format::BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Chime.hkx");
+    let enter = graph.event(CHIME_ENTRY);
+    let clip = match graph_event {
+        Some((event, time)) => {
+            let event = graph.event(event);
+            let triggers = vec![trigger(time, event, false)];
+            graph.clip_with_triggers("Chime", "Chime.hkt", "singlePlay", triggers)
+        }
+        None => graph.clip("Chime", "Chime.hkt", "singlePlay"),
+    };
+    let wildcard = flagged_entry_wildcard(&mut graph, enter, 0.0);
+    let state = graph.state("Chiming", 0, clip, vec![]);
+    let root = graph.machine("ChimeRoot", &[state], 0, vec![wildcard]);
+    graph.file(root)
+}
+
+/// An animator whose furniture graph plays one clip of [`CHIME_SECONDS`] once, carrying these
+/// annotations (clip time, text) and nothing else.
+pub(crate) fn chime_animator_raising(annotations: &[(f32, &str)]) -> ActorAnimator {
+    chime_animator(chime_furniture_graph(None), annotations)
+}
+
+/// [`chime_animator_raising`] with one annotation, `text` at `seconds_in`, whose graph also raises
+/// a graph event of that name at the same clip time.
+pub(crate) fn chime_animator_raising_with_event(text: &str, seconds_in: f32) -> ActorAnimator {
+    chime_animator(
+        chime_furniture_graph(Some((text, seconds_in))),
+        &[(seconds_in, text)],
+    )
+}
+
+fn chime_animator(
+    furniture: crate::anim::behavior::format::BehaviorFile,
+    annotations: &[(f32, &str)],
+) -> ActorAnimator {
+    let behaviors = TestBehaviors::default()
+        .with(UNARMED, unarmed_graph(None))
+        .with(FURNITURE, furniture);
+    let Clips(base) = clips();
+    let clip = arm_clip("Chime", CHIME_SECONDS, FURNITURE_POSE, annotations);
+    actor_playing(
+        &[Role::Mt, Role::Furniture],
+        behaviors,
+        1,
+        Clips(base.with("Chime.hkt", clip)),
+    )
+    .unwrap()
+    .animator
+}
+
 /// A seat whose exit state loops: the exit request is taken, nothing ends.
 pub(crate) fn looping_exit_test_animator() -> ActorAnimator {
     actor_with_furniture_graph(seat_and_exit_graph_with("looping")).animator
@@ -505,6 +565,15 @@ fn actor_seeded(
     behaviors: TestBehaviors,
     seed: u64,
 ) -> Result<Actor, AnimatorError> {
+    actor_playing(roles, behaviors, seed, clips())
+}
+
+fn actor_playing(
+    roles: &[Role],
+    behaviors: TestBehaviors,
+    seed: u64,
+    clips: Clips,
+) -> Result<Actor, AnimatorError> {
     let animator = ActorAnimator::new(
         compiled(&root_graph(), &mut TestBehaviors::default()),
         AnimatorAssets {
@@ -513,7 +582,7 @@ fn actor_seeded(
             perspective: Perspective::First,
             actor_keywords: Vec::new(),
             behaviors: Box::new(behaviors),
-            clips: Box::new(clips()),
+            clips: Box::new(clips),
         },
         FIRST_PERSON_BINDINGS,
     )?;

@@ -1031,6 +1031,26 @@ impl AnimatedObjects {
         }
     }
 
+    /// The project of the behavior graph the object runs; `None` for an object that runs none,
+    /// one whose graph is unavailable, and one that is not resident.
+    pub fn graph_project(&self, entity: EntityId) -> Option<&str> {
+        self.running_graph(entity).map(|(project, _)| project)
+    }
+
+    /// Whether the behavior graph the object runs has an event of that name, as a script names
+    /// one: its events only, not the text keys of its clips (unlike [`Self::cannot_raise`]).
+    pub fn has_graph_event(&self, entity: EntityId, name: &str) -> bool {
+        self.running_graph(entity)
+            .is_some_and(|(_, graph)| graph.has_event(name))
+    }
+
+    fn running_graph(&self, entity: EntityId) -> Option<(&str, &ObjectGraph)> {
+        match &self.states.get(&entity)?.animator {
+            Animator::Graph { project, graph } => Some((project.as_str(), graph.as_ref())),
+            Animator::Clips | Animator::GraphUnavailable { .. } => None,
+        }
+    }
+
     /// Why the behavior graph running on the object can never raise `name`, matched as a
     /// script's wait matches it: none of its events and none of its clips' text keys is that name.
     /// `None` when it can, and for an object that runs no graph.
@@ -2140,7 +2160,8 @@ pub(crate) mod tests {
         use super::*;
         use crate::anim::object_graph::ObjectGraphs;
         use crate::anim::object_graph::test_support::{
-            POD_MODEL_KEY, POD_PROJECT, UNLISTED_PROJECT, pod_index, pod_rig, write_pod_unit,
+            CHIME_MODEL_KEY, CHIME_PROJECT, POD_MODEL_KEY, POD_PROJECT, UNLISTED_PROJECT,
+            chime_sequences, pod_index, pod_rig, rig_of, write_chime_unit, write_pod_unit,
         };
         use crate::audio::test_support::SharedBuffer;
 
@@ -2167,6 +2188,30 @@ pub(crate) mod tests {
             (root, objects)
         }
 
+        /// The invented chime model placed as the reference `key`; with `project` (an index path
+        /// `folder/name.hkx`) it runs the graph written as that project's unit.
+        pub(crate) fn chime_objects(
+            key: &str,
+            project: Option<&str>,
+        ) -> (tempfile::TempDir, AnimatedObjects) {
+            let root = tempfile::tempdir().unwrap();
+            if let Some((folder, _)) = project.and_then(|project| project.rsplit_once('/')) {
+                write_chime_unit(root.path(), folder);
+            }
+            let graphs = ObjectGraphs::new(root.path().to_str().unwrap());
+            let mut objects = AnimatedObjects::with_graphs(graphs);
+            objects.apply_events(vec![AnimatedObjectEvent::Added(AnimatedRefr {
+                entity: refr_entity_id(key),
+                model_path: CHIME_MODEL_KEY.to_owned(),
+                form_key: key.to_owned(),
+                world: Mat4::IDENTITY,
+                rig: rig_of(chime_sequences()),
+                activatable: true,
+                kind: ActivatorKind::Other,
+                graph_project: project.map(str::to_owned),
+            })]);
+            (root, objects)
+        }
         pub(crate) fn placed_pod(key: &str, graph_project: Option<String>) -> AnimatedObjectEvent {
             placed_pod_as(key, graph_project, ActivatorKind::Other)
         }
@@ -2194,6 +2239,46 @@ pub(crate) mod tests {
                 .into_iter()
                 .map(|marker| marker.name)
                 .collect()
+        }
+
+        #[test]
+        fn an_object_of_a_graph_names_its_project() {
+            let (_root, objects) = chime_objects(POD, Some(CHIME_PROJECT));
+
+            assert_eq!(
+                objects.graph_project(refr_entity_id(POD)),
+                Some(CHIME_PROJECT)
+            );
+        }
+
+        #[test]
+        fn an_object_without_a_graph_or_not_resident_names_no_project() {
+            let (_root, unlisted) = chime_objects(POD, None);
+            let (_root, listed) = chime_objects(POD, Some(CHIME_PROJECT));
+
+            assert_eq!(unlisted.graph_project(refr_entity_id(POD)), None);
+            assert_eq!(listed.graph_project(refr_entity_id("elsewhere")), None);
+        }
+
+        #[test]
+        fn the_events_of_the_graph_are_found_as_a_script_names_them() {
+            let (_root, objects) = chime_objects(POD, Some(CHIME_PROJECT));
+            let has = |name: &str| objects.has_graph_event(refr_entity_id(POD), name);
+
+            assert!(has("Ring"));
+            assert!(has("ring"), "ASCII case does not matter");
+            assert!(!has(" Ring"), "blanks do");
+            assert!(!has("ChimeKey"), "a text key of a clip is no event");
+            assert!(!has("Nope"));
+        }
+
+        #[test]
+        fn an_object_without_a_graph_or_not_resident_has_no_event() {
+            let (_root, unlisted) = chime_objects(POD, None);
+            let (_root, listed) = chime_objects(POD, Some(CHIME_PROJECT));
+
+            assert!(!unlisted.has_graph_event(refr_entity_id(POD), "Ring"));
+            assert!(!listed.has_graph_event(refr_entity_id("elsewhere"), "Ring"));
         }
 
         #[test]
