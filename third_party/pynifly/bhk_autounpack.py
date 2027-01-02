@@ -1558,8 +1558,8 @@ def parse_physics_system_bodies(data: bytes) -> Optional[PhysicsSystemBodies]:
     RuntimeError/ValueError/IndexError/struct.error on malformed packfile structure.
     A constraint that is unsupported or malformed on its own is skipped and reported in
     `problems`; the bodies and the remaining constraints are still returned. Unsupported
-    and world-attached constraints are reported once per class with their count, so a
-    system of hundreds of one class is one line and hides no other problem."""
+    and world-attached constraints are reported once per class with their count, before
+    individual constraint problems."""
     data_start, fixups, gfixups, objects = _load_packfile(data)
     psd_list = [rel for rel, cls in objects if "hknpPhysicsSystemData" in cls]
     if not psd_list:
@@ -1600,10 +1600,10 @@ def parse_physics_system_bodies(data: bytes) -> Optional[PhysicsSystemBodies]:
             constraints.append(_read_constraint(data, class_name, data_start + gf[1], child, parent))
         except (ValueError, struct.error) as e:
             problems.append(f"constraint {i} ({class_name}): {e}")
-    problems.extend(f"{_count_phrase(count)}: unsupported type {class_name}"
-                    for class_name, count in unsupported.items())
-    problems.extend(f"{_count_phrase(count)} ({class_name}): attached to the world, not representable"
-                    for class_name, count in world_attached.items())
+    problems[:0] = ([f"{_count_phrase(count)}: unsupported type {class_name}"
+                     for class_name, count in unsupported.items()]
+                    + [f"{_count_phrase(count)} ({class_name}): attached to the world, not representable"
+                       for class_name, count in world_attached.items()])
     body_arr_rel = fixups[psd_rel + PSD_BODY_CINFO]
     shape_classes = []
     for i in range(body_count):

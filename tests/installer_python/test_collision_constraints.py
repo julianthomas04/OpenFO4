@@ -122,10 +122,11 @@ class System:
     constraints: Sequence[ConstraintData]
 
 
-def process_systems(systems: Sequence[System]) -> Processed:
+def process_systems(systems: Sequence[System], missing_owner=None) -> Processed:
     """process_nif of a NIF whose physics systems are the synthetic packfiles of `systems`, numbered from 1; the body i of
-    the k-th system is owned by the node `Bone<i>` (`Bone<k>_<i>` after the first system) of world pose `poses[i]`. Only the NIF block layer is stubbed; the
-    Havok decoding is real, except that every body gets one sphere as its decoded shape."""
+    the k-th system is owned by the node `Bone<i>` (`Bone<k>_<i>` after the first system) of world pose `poses[i]`.
+    Only the NIF block layer is stubbed; the Havok decoding is real, except that every body gets one sphere as its decoded
+    shape."""
     physics_blocks = [{"id": 1 + k, "type": "bhkPhysicsSystem",
                        "blob": build_constraint_packfile(system.bodies, system.constraints)}
                       for k, system in enumerate(systems)]
@@ -134,7 +135,8 @@ def process_systems(systems: Sequence[System]) -> Processed:
         for i, pose in enumerate(system.poses):
             block_id = 1 + len(systems) + len(bone_blocks)
             bone_blocks.append(ninode(block_id, f"Bone{i}" if k == 0 else f"Bone{k}_{i}", pose))
-            owners[(1 + k, i)] = block_id
+            if (1 + k, i) != missing_owner:
+                owners[(1 + k, i)] = block_id
         shapes.append([sphere_of_body(i, body.inverse_mass is not None) for i, body in enumerate(system.bodies)])
     root = ninode(0, "Root", Pose(), children=[block["id"] for block in bone_blocks])
     blocks = [root, *physics_blocks, *bone_blocks]
@@ -158,6 +160,7 @@ def process_systems(systems: Sequence[System]) -> Processed:
 
 def process_system(bodies: Sequence[ConstraintBody], poses: Sequence[Pose], constraints) -> Processed:
     return process_systems([System(bodies, poses, constraints)])
+
 
 def world_pivot(payload: dict, side: str, entry: dict):
     body = payload["bodies"][entry[side]]
@@ -341,6 +344,40 @@ class UnsupportedClassReportTests(unittest.TestCase):
         self.assertEqual(result.problems, 1)
         self.assertIn(f"physics system 2 is not a complete ragdoll, legacy shapes only: "
                       f"30 constraints: unsupported type {BALL_AND_SOCKET}", result.stderr)
+
+    def test_an_undecodable_unsupported_system_does_not_discard_another_ragdoll(self):
+        hinged = System(anchor_and_leaf(), [Pose(), Pose()], [ConstraintData(HINGE, 1, 0)])
+        balls = System(anchor_and_leaf(), [Pose(), Pose()], [ConstraintData(BALL_AND_SOCKET, 1, 0)])
+        result = process_systems([hinged, balls], missing_owner=(2, 0))
+        self.assertIn("bodies", result.payload)
+        self.assertEqual([body["node"] for body in result.payload["bodies"]], ["Bone0", "Bone1"])
+        self.assertEqual(result.problems, 1)
+        self.assertEqual(result.stderr.count("\n"), 1)
+        self.assertIn("ragdoll bodies of physics system 2 undecodable", result.stderr)
+
+    def test_an_undecodable_supported_system_keeps_the_whole_nif_legacy(self):
+        hinged = System(anchor_and_leaf(), [Pose(), Pose()], [ConstraintData(HINGE, 1, 0)])
+        result = process_systems([hinged, hinged], missing_owner=(2, 0))
+        self.assertNotIn("bodies", result.payload)
+        self.assertEqual(result.problems, 1)
+        self.assertEqual(result.stderr.count("\n"), 1)
+        self.assertIn("ragdoll bodies of physics system 2 undecodable", result.stderr)
+
+    def test_unsupported_class_is_reported_despite_many_other_constraint_problems(self):
+        skewed = Frame(columns=((2.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))
+        constraints = [hinge(1, 0, skewed, Frame())] * 6 + [ConstraintData(PRISMATIC, 1, 0)]
+        result = process_system(anchor_and_leaf(), [Pose(), Pose()], constraints)
+        self.assertEqual(result.problems, 1)
+        self.assertEqual(result.stderr.count("\n"), 1)
+        self.assertIn(f"1 constraint: unsupported type {PRISMATIC}", result.stderr)
+
+    def test_world_attached_class_is_reported_despite_many_other_constraint_problems(self):
+        skewed = Frame(columns=((2.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))
+        constraints = [hinge(1, 0, skewed, Frame())] * 6 + [ConstraintData(HINGE, 1, bhk.WORLD_BODY_ID)] * 2
+        result = process_system(anchor_and_leaf(), [Pose(), Pose()], constraints)
+        self.assertEqual(result.problems, 1)
+        self.assertEqual(result.stderr.count("\n"), 1)
+        self.assertIn(f"2 constraints ({HINGE}): attached to the world, not representable", result.stderr)
 
     def test_a_system_with_a_supported_class_and_a_defect_keeps_the_whole_nif_legacy(self):
         hinged = System(anchor_and_leaf(), [Pose(), Pose()], [ConstraintData(HINGE, 1, 0)])

@@ -1,4 +1,4 @@
-"""Compressed-mesh materials of real meshes, read straight from the Fallout 4 install named by OPENFO4_FO4_PATH
+"""Compressed-mesh materials and plain hinges of real meshes, read straight from the Fallout 4 install named by OPENFO4_FO4_PATH
 (the archives are read, nothing is converted or written to the repository). Skipped when the variable is unset."""
 
 import contextlib
@@ -91,8 +91,7 @@ class RealMeshMaterialTests(unittest.TestCase):
 class RealPlainHingeTests(unittest.TestCase):
     """The plain hinge layout against real meshes, which the synthetic packfile cannot prove: a reader at wrong frame
     offsets gives pivots that do not meet. The list is every mesh whose physics system names the plain hinge class and no
-    other constraint class, as found by scanning all meshes of the game; the scan is rerun when the hinge reader changes, to
-    confirm the list is complete. Every count is read from the packfile."""
+    other constraint class, as found by scanning all meshes of the game. Every count is read from the packfile."""
 
     HINGE_ONLY_MESHES = (
         "meshes/interiors/vault/rooms/v111gearroomgate02.nif",
