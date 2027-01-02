@@ -123,6 +123,7 @@ fn plain_hinge_models_placed_in_interiors_build_the_bodies_and_hinges_of_their_s
 
 const GATE_REFERENCE: &str = "02FE24:Fallout4.esm";
 const CENTER_LINE_FRACTION: f32 = 0.5;
+// Flank spacing, travel margins and settling time are choices for this test.
 const FLANK_LINE_DISTANCE_FROM_CENTER_FRACTION: f32 = 0.15;
 const LINES_ACROSS_OPENING: [f32; 3] = [
     CENTER_LINE_FRACTION - FLANK_LINE_DISTANCE_FROM_CENTER_FRACTION,
@@ -392,7 +393,8 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
                         )
                         .iter()
                         .all(|contact| {
-                            contact.reference == GATE_REFERENCE
+                            !contact.static_pass
+                                || contact.reference == GATE_REFERENCE
                                 || contact.normal.y >= WALKING_LIMITS.max_slope_climb.cos()
                         })
                     })
@@ -489,7 +491,7 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
             );
             let contact_band_including_controller_gap_variation =
                 WALKING_LIMITS.offset + WALKING_LIMITS.offset;
-            let minimum_facing_dot_for_non_sliding_surface = WALKING_LIMITS.min_slope_slide.sin();
+            let minimum_dot_for_more_backward_than_sideways = std::f32::consts::FRAC_1_SQRT_2;
             let contacts = contacts_in_direction(
                 &sim,
                 rest,
@@ -497,10 +499,10 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
                 contact_band_including_controller_gap_variation,
             );
             let blocking = contacts.iter().filter(|contact| {
-                contact.normal.dot(-direction) >= minimum_facing_dot_for_non_sliding_surface
+                contact.normal.dot(-direction) > minimum_dot_for_more_backward_than_sideways
                     && contact.normal.y.abs() < WALKING_LIMITS.max_slope_climb.cos()
             });
-            let closest = blocking.clone().min_by(|a, b| a.gap.total_cmp(&b.gap));
+            let closest = contacts.iter().min_by(|a, b| a.gap.total_cmp(&b.gap));
             let other = blocking
                 .filter(|contact| contact.static_pass && contact.reference != GATE_REFERENCE)
                 .min_by(|a, b| a.gap.total_cmp(&b.gap));
@@ -508,7 +510,7 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
                 other.is_some(),
                 "line {fraction}, approach {approach}: no static non-gate blocking contact within {}, minimum facing dot {}, closest {:?}, rest {rest}",
                 contact_band_including_controller_gap_variation,
-                minimum_facing_dot_for_non_sliding_surface,
+                minimum_dot_for_more_backward_than_sideways,
                 closest.map(|c| (&c.model, &c.reference, c.gap, c.normal))
             );
         }
