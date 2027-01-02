@@ -14,7 +14,7 @@ use super::inventory::ItemId;
 use super::pipboy::{PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::ready_weapon::{ReadyEdge, ReadyKey};
-use super::{FIXED_DT, MouseLookSettings, SimWorld, capped_frame_seconds};
+use super::{FIXED_DT, GraphEvent, MouseLookSettings, SimWorld, capped_frame_seconds};
 use crate::anim::actor::furniture_entry::{EntryRefusal, FurnitureEntry};
 use crate::anim::actor::{
     ActorAnimator, ActorCommand, ActorEvent, AnimatorError, FootMark, FurniturePhase,
@@ -130,6 +130,8 @@ pub struct PlayerAnimation {
     events: Vec<ActorEvent>,
     /// The raw names (graph events and clip annotations) the successful steps raised, for scripts.
     raised_names: Vec<String>,
+    /// The annotation texts the last step raised, until [`Self::take_step_annotations`].
+    step_annotations: Vec<String>,
     /// Follows the Pip-Boy commands this animation was given and the arm's reports.
     presence: PipBoyPresence,
     /// Seconds the current raise has taken.
@@ -162,6 +164,7 @@ impl PlayerAnimation {
             commands: Vec::new(),
             events: Vec::new(),
             raised_names: Vec::new(),
+            step_annotations: Vec::new(),
             presence: PipBoyPresence::Down,
             raising_for: 0.0,
             ready_key: ReadyKey::default(),
@@ -341,16 +344,26 @@ impl PlayerAnimation {
     /// Reports a failed tick; after a successful one, takes in the names it raised. A failed tick
     /// leaves the animator's output of the tick before, which would raise its names a second time.
     fn take_tick_result(&mut self, ticked: Result<(), AnimatorError>) {
+        self.step_annotations.clear();
         match ticked {
-            Ok(()) => self.raised_names.extend(
-                self.animator
-                    .raised_names(AnnotationFilter::All)
-                    .map(str::to_owned),
-            ),
+            Ok(()) => {
+                self.raised_names.extend(
+                    self.animator
+                        .raised_names(AnnotationFilter::All)
+                        .map(str::to_owned),
+                );
+                self.step_annotations
+                    .extend(self.animator.raised_annotations().map(str::to_owned));
+            }
             Err(error) => error_once(&format!("player-animation:{error}"), || {
                 format!("player animation: the step failed: {error}")
             }),
         }
+    }
+
+    /// The annotation texts the last step raised, once; none after a failed step.
+    fn take_step_annotations(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.step_annotations)
     }
 
     /// Moves the presence on by the arm's reports since `first_new_event`; a raise that takes too
@@ -842,6 +855,21 @@ impl SimWorld {
         );
         step(animation, &observation);
         self.player.movement_type = animation.animator.movement_type().cloned();
+        let annotations = animation.take_step_annotations();
+        self.queue_furniture_annotations(annotations);
+    }
+
+    /// Queues the annotation `texts` of the player's last step as candidate graph events for the
+    /// furniture the player occupies; none when they occupy none.
+    fn queue_furniture_annotations(&mut self, texts: Vec<String>) {
+        let Some(reference) = self.furniture.reference() else {
+            return;
+        };
+        self.furniture_annotations
+            .extend(texts.into_iter().map(|name| GraphEvent {
+                reference: reference.to_owned(),
+                name,
+            }));
     }
 }
 
@@ -852,7 +880,8 @@ mod tests {
     use crate::anim::actor::WeaponStance;
     use crate::anim::actor::furniture_entry::EntryRefusal;
     use crate::anim::actor::tests::{
-        FURNITURE_DEACTIVATION_EVENT, FURNITURE_EXIT_REQUEST, FURNITURE_EXIT_SECONDS,
+        CHIME_SECONDS, FURNITURE_DEACTIVATION_EVENT, FURNITURE_EXIT_REQUEST,
+        FURNITURE_EXIT_SECONDS, chime_animator_raising, chime_animator_raising_with_event,
         looping_exit_test_animator, refused_furniture_test_animator, seat_test_animator,
         test_animator,
     };
@@ -1747,6 +1776,143 @@ mod tests {
         let animation = sim.player_animation.as_mut().unwrap();
         animation.take_tick_result(Ok(()));
         assert_ne!(sim.drain_player_raised_names(), Vec::<String>::new());
+    }
+
+    const SEAT_MARKERS: [(f32, &str); 2] = [(0.3, "MarkerA"), (0.6, "MarkerB")];
+    const SEAT_MARKERS_SECONDS: f32 = 0.9;
+
+    fn raising_seat() -> SimWorld {
+        seated_player(chime_animator_raising(&SEAT_MARKERS))
+    }
+
+    /// Runs `seconds` of fixed steps and returns what the furniture queue held after each.
+    fn queued_over(sim: &mut SimWorld, seconds: f32) -> Vec<GraphEvent> {
+        let mut queued = Vec::new();
+        for _ in 0..(seconds / FIXED_DT).round() as usize {
+            sim.tick(FIXED_DT);
+            queued.extend(sim.drain_furniture_annotations());
+        }
+        queued
+    }
+
+    fn at_the_seat(names: &[&str]) -> Vec<GraphEvent> {
+        names
+            .iter()
+            .map(|name| GraphEvent {
+                reference: SEAT.to_owned(),
+                name: (*name).to_owned(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_annotations_of_the_seat_clip_are_queued_for_the_furniture_in_time_order() {
+        let mut sim = raising_seat();
+
+        let queued = queued_over(&mut sim, SEAT_MARKERS_SECONDS);
+
+        assert_eq!(queued, at_the_seat(&["MarkerA", "MarkerB"]));
+    }
+
+    #[test]
+    fn a_drain_hands_the_annotations_over_once() {
+        let mut sim = raising_seat();
+        queued_over(&mut sim, SEAT_MARKERS_SECONDS);
+
+        assert_eq!(sim.drain_furniture_annotations(), []);
+    }
+
+    #[test]
+    fn a_fresh_world_has_queued_nothing() {
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+
+        assert_eq!(sim.drain_furniture_annotations(), []);
+    }
+
+    #[test]
+    fn a_player_who_occupies_no_furniture_queues_nothing_though_the_clip_raises() {
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        sim.install_player_animation(Box::new(PlayerAnimation::new(
+            Box::new(chime_animator_raising(&SEAT_MARKERS)),
+            HashMap::new(),
+            original_settings(),
+        )));
+        tick(&mut sim, 2);
+        sim.begin_furniture_animation(&[]);
+
+        let queued = queued_over(&mut sim, SEAT_MARKERS_SECONDS);
+
+        assert_eq!(queued, []);
+        assert!(
+            sim.drain_player_raised_names()
+                .contains(&"MarkerA".to_owned()),
+            "the clip did raise its annotations"
+        );
+    }
+
+    #[test]
+    fn a_graph_event_of_the_seat_graph_is_not_queued_only_the_annotation_text() {
+        let mut sim = seated_player(chime_animator_raising_with_event("MarkerA", 0.5));
+
+        let queued = queued_over(&mut sim, SEAT_MARKERS_SECONDS);
+
+        assert_eq!(queued, at_the_seat(&["MarkerA"]));
+    }
+
+    #[test]
+    fn a_failed_step_queues_nothing_from_the_output_it_left_behind() {
+        let mut sim = raising_seat();
+        for _ in 0..120 {
+            sim.tick(FIXED_DT);
+            let animation = sim.player_animation.as_ref().unwrap();
+            if animation.animator.raised_annotations().next().is_some() {
+                break;
+            }
+        }
+        sim.drain_furniture_annotations();
+        let animation = sim.player_animation.as_mut().unwrap();
+        assert_ne!(animation.animator.raised_annotations().count(), 0);
+
+        animation.take_tick_result(Err(AnimatorError::NoSubgraph { situation: "test" }));
+        assert_eq!(animation.take_step_annotations(), Vec::<String>::new());
+
+        animation.take_tick_result(Ok(()));
+        assert_ne!(animation.take_step_annotations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_paused_world_queues_the_annotations_too() {
+        let mut sim = raising_seat();
+        let mut queued = Vec::new();
+        for _ in 0..(SEAT_MARKERS_SECONDS / FIXED_DT).round() as usize {
+            sim.animate_player_while_paused(FIXED_DT);
+            queued.extend(sim.drain_furniture_annotations());
+        }
+
+        assert_eq!(queued, at_the_seat(&["MarkerA", "MarkerB"]));
+    }
+
+    #[test]
+    fn the_last_steps_annotation_is_queued_before_the_occupancy_ends() {
+        let mut sim = seated_player(chime_animator_raising(&[(CHIME_SECONDS, "MarkerEnd")]));
+
+        let mut last_step = Vec::new();
+        let mut left = false;
+        for _ in 0..(2.0 * CHIME_SECONDS / FIXED_DT).round() as usize {
+            sim.tick(FIXED_DT);
+            last_step = sim.drain_furniture_annotations();
+            if sim.furniture.current().is_none() {
+                left = true;
+                break;
+            }
+        }
+
+        assert!(left, "the single-play clip ended and the player left");
+        assert_eq!(
+            last_step,
+            at_the_seat(&["MarkerEnd"]),
+            "queued in the step that freed the player"
+        );
     }
 
     #[test]

@@ -218,6 +218,16 @@ impl ActorAnimator {
             .raised_names(self.instance.names(), annotations)
     }
 
+    /// The texts of the clip markers the last tick crossed, in time order: every marker, whether
+    /// or not it also raised a graph event.
+    pub fn raised_annotations(&self) -> impl Iterator<Item = &str> + '_ {
+        self.buffers
+            .output
+            .annotations
+            .iter()
+            .map(|annotation| annotation.text.as_str())
+    }
+
     /// The local pose of the last tick.
     pub fn current_pose(&self) -> &[Trs] {
         &self.current_pose

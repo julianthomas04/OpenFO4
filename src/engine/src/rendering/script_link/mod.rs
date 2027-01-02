@@ -23,6 +23,7 @@ mod activation_order;
 mod animation_play;
 mod animation_waits;
 mod budget;
+mod furniture_annotations;
 mod furniture_exit;
 mod host;
 mod new_game_gate;

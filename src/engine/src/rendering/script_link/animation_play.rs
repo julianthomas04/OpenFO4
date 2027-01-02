@@ -2,6 +2,7 @@
 //! that runs a behavior graph takes the name as a graph event, any other object plays the clip of
 //! that name. Each way tells the waiting script how it went.
 
+use super::furniture_annotations::{FORWARD_TARGET_PROJECTS, graph_events_for};
 use super::{LOG_TARGET, ScriptLink, WaitStart};
 use crate::papyrus::LatentToken;
 use crate::rendering::animated_objects::{
@@ -65,6 +66,12 @@ pub(in crate::rendering) fn advance_animated_objects(
         sim.apply(command);
     }
     forward_graph_events(objects, scripts, sim.drain_graph_events());
+    let annotations = graph_events_for(
+        sim.drain_furniture_annotations(),
+        objects,
+        FORWARD_TARGET_PROJECTS,
+    );
+    forward_graph_events(objects, scripts, annotations);
     auto_anim.tick(
         times.world,
         || HookWorld {
