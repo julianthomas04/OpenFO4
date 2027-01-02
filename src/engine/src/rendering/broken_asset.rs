@@ -27,6 +27,12 @@ pub enum BrokenAsset {
         waited: Duration,
         waiting: Vec<String>,
     },
+    /// An attachment model waited `waited` for the textures in `waiting`.
+    AttachmentTexturesOverdue {
+        model: String,
+        waited: Duration,
+        waiting: Vec<String>,
+    },
 }
 
 impl fmt::Display for BrokenAsset {
@@ -57,6 +63,16 @@ impl fmt::Display for BrokenAsset {
             Self::HeldWeaponTexturesOverdue { waited, waiting } => write!(
                 f,
                 "the textures of the weapon in hand are not ready after {:.1}s: {}",
+                waited.as_secs_f32(),
+                waiting.join(", "),
+            ),
+            Self::AttachmentTexturesOverdue {
+                model,
+                waited,
+                waiting,
+            } => write!(
+                f,
+                "the textures of attachment '{model}' are not ready after {:.1}s: {}",
                 waited.as_secs_f32(),
                 waiting.join(", "),
             ),
@@ -152,16 +168,28 @@ mod tests {
             waited: Duration::from_secs(30),
             waiting: vec!["'c.dds' (waiting for its read to start)".to_owned()],
         };
-        let report =
-            BrokenAssets(vec![texture("a.dds"), lod_cell, overdue, held_weapon]).to_string();
+        let attachment = BrokenAsset::AttachmentTexturesOverdue {
+            model: "model.glb".to_owned(),
+            waited: Duration::from_secs(30),
+            waiting: vec!["'d.dds' (read in flight)".to_owned()],
+        };
+        let report = BrokenAssets(vec![
+            texture("a.dds"),
+            lod_cell,
+            overdue,
+            held_weapon,
+            attachment,
+        ])
+        .to_string();
         assert_eq!(
             report,
-            "4 broken asset(s): texture 'a.dds' is broken: invalid DDS; \
+            "5 broken asset(s): texture 'a.dds' is broken: invalid DDS; \
              LOD cell (-3, 12) failed to load: the cell row has no form_key; \
              the textures of the full-detail cell (4, -2) are not ready after 30.0s: \
              'a.dds' (read in flight), 'b.dds' (resident); \
              the textures of the weapon in hand are not ready after 30.0s: \
-             'c.dds' (waiting for its read to start)"
+             'c.dds' (waiting for its read to start); \
+             the textures of attachment 'model.glb' are not ready after 30.0s: 'd.dds' (read in flight)"
         );
     }
 }

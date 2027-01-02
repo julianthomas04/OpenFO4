@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use glam::Mat4;
 
@@ -17,6 +17,7 @@ use crate::assets::types::glb_key::glb_key;
 use crate::assets::types::skinned_mesh::NodePlacement;
 use crate::assets::types::weapon_assembly::{self, ModRow, MovedNode};
 use crate::assets::types::weapon_model::{ConnectReadError, read_connect_info};
+use crate::rendering::broken_asset::BrokenAsset;
 use crate::rendering::gpu_driven::TextureHandle;
 use crate::rendering::skinning::CharacterSystem;
 use crate::rendering::skinning::materials::CharacterGpuContext;
@@ -30,6 +31,10 @@ use crate::utils::{error_once, info_once, warn_once};
 /// skeleton has it under `RArm_Hand`, the clips' `Weapon` node is the same joint, and the root
 /// node of the converted gun parts is named `WEAPON`.
 pub const WEAPON_JOINT: &str = "WEAPON";
+
+pub(super) fn weapon_textures_overdue(waited: Duration, waiting: Vec<String>) -> BrokenAsset {
+    BrokenAsset::HeldWeaponTexturesOverdue { waited, waiting }
+}
 
 /// Added to the stem of a model's name for its first-person variant. ASSUMED, not read from a
 /// record: the converted files come in pairs (`10mmGrip` and `10mmGrip_1`) and the `_1` ones have
@@ -286,10 +291,13 @@ impl HeldWeapon {
         binding: &ViewBinding,
     ) -> Result<(), AttachmentError> {
         let handles = self.texture_handles();
-        if !self
-            .textures
-            .may_draw(&handles, residency, binding, Instant::now())
-        {
+        if !self.textures.may_draw(
+            &handles,
+            residency,
+            binding,
+            Instant::now(),
+            weapon_textures_overdue,
+        ) {
             self.withdraw(system);
             return Ok(());
         }

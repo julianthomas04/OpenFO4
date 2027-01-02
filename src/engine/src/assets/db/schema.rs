@@ -1564,11 +1564,10 @@ fn missing_columns(
         .collect())
 }
 
-fn table_columns(conn: &Connection, table: &str) -> anyhow::Result<Vec<String>> {
+pub(super) fn table_columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?)")?;
-    Ok(stmt
-        .query_map([table], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?)
+    stmt.query_map([table], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()
 }
 
 /// Whether the script tables are all complete. Absent everywhere is a database from before the
