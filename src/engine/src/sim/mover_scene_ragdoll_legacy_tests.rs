@@ -84,6 +84,40 @@ fn free_sidecar() -> serde_json::Value {
     json!({ "version": 2, "bodies": [free_bone()], "constraints": [] })
 }
 
+#[test]
+fn physics_diagnostics_emit_live_hinge_with_player_step() {
+    use crate::diag::Channel;
+    use crate::diag::test_support::{infos, only, with_config};
+
+    let sidecar = json!({
+        "version": 2,
+        "bodies": [
+            {"node": "Frame", "mass": 0.0, "anchor": true, "damping": [0.0, 0.0],
+             "rest": {"t": [30.0, 0.0, 0.0], "r": [0.0, 0.0, 0.0, 1.0]},
+             "shapes": [], "node_parent": null},
+            free_bone()
+        ],
+        "constraints": [{"type": "hinge", "parent": 0, "child": 1,
+            "frame_parent": {"t": [0.0, 0.0, 0.0], "r": [0.0, 0.0, 0.0, 1.0]},
+            "frame_child": {"t": [0.0, 0.0, 0.0], "r": [0.0, 0.0, 0.0, 1.0]}}]
+    });
+    let mut world = world_with_ragdoll(&sidecar, true);
+    let _guard = with_config(only(Channel::PhysicsContact));
+    let lines = infos(|| world.sim.tick(super::FIXED_DT));
+    let player = lines
+        .iter()
+        .find(|line| line.starts_with("physics-player: "))
+        .unwrap();
+    let step = player
+        .split_whitespace()
+        .find(|part| part.starts_with("step="))
+        .unwrap();
+    assert!(lines.iter().any(|line| line.starts_with("physics-hinge: ")
+        && line.split_whitespace().any(|part| part == step)
+        && line.contains(RAGDOLL_REF)
+        && line.contains("bone=\"Pelvis\"")));
+}
+
 /// A flat world whose home cell holds the ragdoll placement at `LEGACY_AT` (legacy shape: a box of
 /// `LEGACY_HALF`). `live` puts the physics centre on the home cell, so the ragdoll spawns; without
 /// it the centre is a far cell and the placement keeps its legacy colliders.

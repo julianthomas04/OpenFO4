@@ -362,6 +362,32 @@ fn physics_diagnostics_do_not_change_player_or_body_state() {
 }
 
 #[test]
+fn physics_diagnostics_report_feet_after_movement() {
+    use crate::diag::Channel;
+    use crate::diag::physics_contact::player_line;
+    use crate::diag::test_support::{infos, only, with_config};
+
+    let mut sim = spawned_at(world_with(&[]), SPAWN_AT);
+    hold(
+        &mut sim,
+        PlayerInput {
+            move_dir: Vec2::Y,
+            ..PlayerInput::default()
+        },
+    );
+    tick(&mut sim, 10);
+    let before = sim.player.pos;
+    let _guard = with_config(only(Channel::PhysicsContact));
+    let lines = infos(|| sim.tick(super::FIXED_DT));
+    assert_ne!(sim.player.pos, before);
+    let expected = player_line(0, super::player::soles_below(sim.player.pos));
+    assert_eq!(
+        lines[0].split_once(" feet=").unwrap().1,
+        expected.split_once(" feet=").unwrap().1
+    );
+}
+
+#[test]
 fn a_drop_releases_the_crate_with_the_velocity_it_had() {
     let mut sim = light_crate_carried();
     let view = view_onto(&sim, CRATE_AT);
