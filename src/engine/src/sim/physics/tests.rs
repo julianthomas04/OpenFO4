@@ -1030,7 +1030,6 @@ mod ragdoll {
         })
     }
 
-    /// Where the sidecar rests a body at (x, y) of the skeleton.
     fn authored_place(x: f32, y: f32) -> Vec3 {
         Vec3::new(SKELETON_AT.x + x, y, SKELETON_AT.z)
     }
