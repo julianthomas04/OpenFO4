@@ -560,6 +560,18 @@ mod tests {
     }
 
     #[test]
+    fn a_friction_outside_f32_range_is_refused_with_its_reason() {
+        let joint = with(hinge(1, 0), "friction", json!(1e39_f64));
+        assert!(matches!(
+            parse(&two_bodies_with(&[joint])),
+            Err(RagdollSpecError::Constraint {
+                constraint: 0,
+                reason: "friction is not finite and non-negative"
+            })
+        ));
+    }
+
+    #[test]
     fn a_ragdoll_or_limited_hinge_entry_without_friction_is_refused_with_its_reason() {
         for mut joint in [hinge(1, 0), ragdoll_joint(1, 0)] {
             joint.as_object_mut().unwrap().remove("friction");
