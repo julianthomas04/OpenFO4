@@ -104,7 +104,7 @@ namespace AssetConverter.Pipeline
             var interfaceAssets = RunGroup(AssetGroup.Interface, InstallSteps.InterfaceLane, _stages.ExtractInterfaceAssets, "UI fonts + UI layout + Pip-Boy art",
                 after: [_meshesExtracted]);
 
-            // Game archives only (Sounds.ba2, Startup.ba2) into their own output folder; below-normal ffmpeg processes soak up what the
+            // Audio archives only, into their own output folder; below-normal ffmpeg processes soak up what the
             // CPU lanes leave, and the archive reads wait for the meshes like the other game-archive lanes.
             var audio = RunGroup(AssetGroup.Audio, InstallSteps.AudioLane, _stages.ConvertAudio, "audio -> FLAC", after: [_meshesExtracted]);
 

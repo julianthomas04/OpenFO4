@@ -11,13 +11,13 @@ namespace InstallerTests
 
         public void Dispose() => _root.Dispose();
 
-        private string Game => Path.Combine(_root.Path, "game");
+        internal string Game => Path.Combine(_root.Path, "game");
 
-        private string Staging => Path.Combine(_root.Path, "staging");
+        internal string Staging => Path.Combine(_root.Path, "staging");
 
         private string Table(string extension) => Path.Combine(StringTables.Directory(Staging), "Fallout4_en" + extension);
 
-        private void WriteArchive(byte[] stringsContent)
+        internal void WriteArchive(byte[] stringsContent)
         {
             Directory.CreateDirectory(Path.Combine(Game, "Data"));
             File.WriteAllBytes(Path.Combine(Game, "Data", "Fallout4 - Interface.ba2"), Ba2Builder.Gnrl(

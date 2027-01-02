@@ -37,7 +37,7 @@ namespace AssetConverter.Progress
         public const long CopyGameDataTotal = 2;
         public const long BakePalettesTotal = 1;
         public const long ScanLodWaterTotal = 1;
-        public const long FinalizeDatabaseTotal = 7;
+        public const long FinalizeDatabaseTotal = 8;
 
         public static IReadOnlyList<StepDefinition> All { get; } =
         [

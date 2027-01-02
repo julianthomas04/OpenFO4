@@ -27,12 +27,12 @@ namespace AssetConverter.Pipeline
         [
             new(AssetGroup.Shaders, "shaders", 1, []),
             new(AssetGroup.Interface, "interface", 5, []),
-            new(AssetGroup.Audio, "audio", 1, []),
+            new(AssetGroup.Audio, "audio", 2, []),
             new(AssetGroup.Video, "video", 1, []),
             new(AssetGroup.Meshes, "meshes", 1, [AssetGroup.Animations, AssetGroup.TexturesDatabase]),
             new(AssetGroup.Collision, "collision", 3, []),
             new(AssetGroup.Animations, "animations", 4, []),
-            new(AssetGroup.TexturesDatabase, "textures-database", 17, [AssetGroup.Scripts]),
+            new(AssetGroup.TexturesDatabase, "textures-database", 18, [AssetGroup.Scripts]),
             new(AssetGroup.Scripts, "scripts", 1, []),
         ];
 

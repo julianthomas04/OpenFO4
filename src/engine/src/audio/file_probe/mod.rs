@@ -127,6 +127,29 @@ pub(super) fn probe_sounds(
     Ok(SoundFiles::new(states))
 }
 
+pub(super) fn probe_sound_file(
+    label: &str,
+    path: &Path,
+) -> Result<SoundFileState, SoundProbeError> {
+    if !path.try_exists().map_err(|source| ProbeError::Check {
+        path: path.to_owned(),
+        source,
+    })? {
+        return Ok(SoundFileState::Missing);
+    }
+    open_stream(path, false).map_err(|source| ProbeError::Open {
+        label: label.to_owned(),
+        path: path.to_owned(),
+        source,
+    })?;
+    let info = flac_header::read_stream_info(path).map_err(|source| SoundProbeError::Header {
+        label: label.to_owned(),
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok(SoundFileState::Present(info))
+}
+
 pub(super) fn require_directory(audio_dir: &Path) -> Result<(), ProbeError> {
     match std::fs::metadata(audio_dir) {
         Ok(metadata) if metadata.is_dir() => Ok(()),

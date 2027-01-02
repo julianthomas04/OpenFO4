@@ -1,8 +1,11 @@
 using AssetConverter;
+using AssetConverter.Audio;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using Dapper;
 using InstallerTests.Archives;
 using InstallerTests.Support;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -22,6 +25,66 @@ namespace InstallerTests.Pipeline
         }
 
         private InstallLocations Locations => new(Path.Combine(_root.Path, "game"), Path.Combine(_root.Path, "install"), Path.Combine(_root.Path, "settings"));
+
+        [Fact]
+        public void FinalizeDatabaseIncludesRealVoiceStep()
+        {
+            IReadOnlyList<string>? observed = null;
+            var sentinel = new InvalidOperationException("synthetic observer stop");
+            var water = new LodWaterHeights(new Dictionary<LodWaterCell, double>(),
+                new LodWaterReport(0, 0, 0, 0, 0, new Dictionary<string, int>()));
+            var stages = new PipelineStages(Locations, MemoryBudget.Unlimited(), new CancellationToken(true),
+                finalizationObserver: steps => { observed = steps; throw sentinel; },
+                drainLateBakes: _ => 0, lodWater: water);
+
+            var thrown = Assert.Throws<InvalidOperationException>(() => stages.FinalizeDatabase(Task.CompletedTask));
+            Assert.Same(sentinel, thrown);
+            Assert.NotNull(observed);
+            Assert.Equal(1, observed.Count(step => step == "voice files"));
+            int voice = observed.ToList().IndexOf("voice files");
+            Assert.True(voice > 0);
+            Assert.True(voice < observed.Count - 1);
+            Assert.Equal("sound file loops", observed[voice - 1]);
+            Assert.Equal("model path normalization", observed[voice + 1]);
+        }
+
+        [Fact]
+        public void FinalizeDatabaseWritesVoiceRows()
+        {
+            Directory.CreateDirectory(Locations.GameDataDirectory);
+            Directory.CreateDirectory(Locations.DataOut);
+            foreach (string name in new[] { "Fallout4 - Meshes.ba2", "Fallout4 - MeshesExtra.ba2" })
+                File.WriteAllBytes(Path.Combine(Locations.GameDataDirectory, name), Ba2Builder.Gnrl([]));
+            foreach (string name in AudioLayout.Archives)
+            {
+                Ba2File[] entries = name == AudioLayout.VoicesArchive
+                    ? [new Ba2File(@"Sound\Voice\Example0.esm\Sample123Tone\000ABC12_1.fuz", [0], false)]
+                    : [];
+                File.WriteAllBytes(Path.Combine(Locations.GameDataDirectory, name), Ba2Builder.Gnrl(entries));
+            }
+
+            try
+            {
+                string esm = new TinyPlugin().Write(_root.Path);
+                new ESMLoader(Locations.DatabasePath) { Memory = MemoryBudget.Unlimited() }.LoadESM(esm, ct: TestContext.Current.CancellationToken);
+                var water = new LodWaterHeights(new Dictionary<LodWaterCell, double>(),
+                    new LodWaterReport(0, 0, 0, 0, 0, new Dictionary<string, int>()));
+                var stages = new PipelineStages(Locations, MemoryBudget.Unlimited(), CancellationToken.None,
+                    drainLateBakes: _ => 0, lodWater: water);
+                stages.FinalizeDatabase(Task.CompletedTask);
+
+                using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = Locations.DatabasePath, Pooling = false }.ToString());
+                connection.Open();
+                Assert.Equal(1, connection.ExecuteScalar<long>(
+                    "SELECT COUNT(*) FROM voice_files WHERE info = @Info AND voice_type = @VoiceType AND response_number = 1",
+                    new { Info = "0ABC12:Example0.esm", VoiceType = "Sample123Tone" }));
+            }
+            finally
+            {
+                EsmDatabaseConnections.ReleasePooled(Locations.DatabasePath);
+            }
+        }
 
         private static readonly byte[] FontConfig =
             System.Text.Encoding.UTF8.GetBytes("fontlib \"Interface\\fonts_en.swf\"\nmap \"$Main\" = \"Main Family\" Normal\n");

@@ -12,7 +12,7 @@ The OpenFO4 executable sits at the install root.
 | `assets/` | Installer | Everything the engine reads |
 | `assets/meshes/` | Installer | Meshes and their collision sidecars |
 | `assets/textures/` | Installer | Textures |
-| `assets/audio/` | Installer | Sound and music |
+| `assets/audio/` | Installer | Sound, music and voice lines |
 | `assets/video/` | Installer | Videos |
 | `assets/interface/` | Installer | Fonts, UI layout documents and Pip-Boy art |
 | `assets/data/` | Installer | The database and the game's INI files |

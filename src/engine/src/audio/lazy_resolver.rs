@@ -6,13 +6,13 @@
 //! catalog is held once and a file is probed once.
 
 use std::collections::{BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
-use super::file_probe::{SoundFiles, SoundProbeError, probe_sounds};
+use super::file_probe::{SoundFiles, SoundProbeError, probe_sound_file, probe_sounds};
 use super::sound_mix::SourcePlacement;
 use super::sound_resolve::{
-    InstanceLayer, LayerPlay, LayersError, SoundError, SoundLength, length_of_layers,
-    reachable_sounds, resolve_instance_layers, resolve_layers_placed,
+    InstanceLayer, LayerPlay, LayersError, SoundError, SoundLength, file_instance_layer,
+    length_of_layers, reachable_sounds, resolve_instance_layers, resolve_layers_placed,
 };
 use crate::assets::db::animation_sounds::AnimationSoundCatalog;
 use crate::conditions::FreshWorldContext;
@@ -28,6 +28,10 @@ pub enum SoundResolveError {
     Resolve(#[from] LayersError),
     #[error(transparent)]
     Probe(#[from] SoundProbeError),
+    #[error("the sound file {0} is missing from the install")]
+    MissingFile(String),
+    #[error("invalid converted sound file key {0}")]
+    InvalidFileKey(String),
 }
 
 impl From<SoundError> for SoundResolveError {
@@ -44,6 +48,12 @@ pub struct LazySoundResolver {
     files: SoundFiles,
     /// Descriptors whose files were probed.
     probed: HashSet<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileTiming {
+    pub length: SoundLength,
+    pub pauses_in_menus: bool,
 }
 
 impl LazySoundResolver {
@@ -121,6 +131,45 @@ impl LazySoundResolver {
         )?)
     }
 
+    pub fn file_instance_layer(
+        &mut self,
+        file_key: &str,
+        model_key: &str,
+        category_key: &str,
+        placement: SourcePlacement,
+    ) -> Result<InstanceLayer, SoundResolveError> {
+        self.probe_file(file_key)?;
+        if self.files.is_missing(file_key) {
+            return Err(SoundResolveError::MissingFile(file_key.to_owned()));
+        }
+        Ok(file_instance_layer(
+            &self.catalog.sounds,
+            file_key,
+            model_key,
+            category_key,
+            &self.files,
+            placement,
+        )?)
+    }
+
+    pub fn timing_of_file(
+        &mut self,
+        file_key: &str,
+        model_key: &str,
+        category_key: &str,
+    ) -> Result<FileTiming, SoundResolveError> {
+        let layer = self.file_instance_layer(
+            file_key,
+            model_key,
+            category_key,
+            SourcePlacement::AtListener,
+        )?;
+        Ok(FileTiming {
+            length: length_of_layers(std::slice::from_ref(&layer), &self.files)?,
+            pauses_in_menus: layer.menu_pause.is_some(),
+        })
+    }
+
     /// The editor id of the descriptor `key`, when it has one.
     pub fn editor_id_of(&self, key: &str) -> Option<&str> {
         self.catalog
@@ -151,6 +200,25 @@ impl LazySoundResolver {
         Ok(missing.into_iter().collect())
     }
 
+    fn probe_file(&mut self, file_key: &str) -> Result<(), SoundResolveError> {
+        if self.files.info(file_key).is_some() || self.files.is_missing(file_key) {
+            return Ok(());
+        }
+        let path = Path::new(file_key);
+        if file_key.is_empty()
+            || file_key.contains(['\\', ':'])
+            || path
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(SoundResolveError::InvalidFileKey(file_key.to_owned()));
+        }
+        let state = probe_sound_file(PROBE_LABEL, &self.audio_dir.join(path))?;
+        self.files
+            .extend(SoundFiles::new([(file_key.to_owned(), state)]));
+        Ok(())
+    }
+
     fn probe(&mut self, key: &str) -> Result<(), SoundResolveError> {
         if self.probed.contains(key) {
             return Ok(());
@@ -160,5 +228,50 @@ impl LazySoundResolver {
             .extend(probe_sounds(PROBE_LABEL, &sounds, &self.audio_dir)?);
         self.probed.insert(key.to_owned());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::test_support::scene_voice::{CATEGORY, FILE, MODEL, VoiceAudio};
+
+    #[test]
+    fn file_layer_rejects_missing_file() {
+        let fixture = VoiceAudio::new();
+        let mut resolver = fixture.resolver(false);
+        let key = "generated/absent.flac";
+        let layer = resolver.file_instance_layer(key, MODEL, CATEGORY, SourcePlacement::AtListener);
+
+        assert!(matches!(layer, Err(SoundResolveError::MissingFile(file)) if file == key));
+    }
+
+    #[test]
+    fn generated_file_resolves_successfully() {
+        let fixture = VoiceAudio::new();
+        let mut resolver = fixture.resolver(false);
+        let layer =
+            resolver.file_instance_layer(FILE, MODEL, CATEGORY, SourcePlacement::AtListener);
+
+        assert!(matches!(layer, Ok(layer) if layer.play.file_key == FILE));
+        assert_eq!(
+            resolver.files().info(FILE).map(|info| info.channels),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn file_timing_preserves_duration_and_pause() {
+        let fixture = VoiceAudio::new();
+        let mut resolver = fixture.resolver(true);
+        let timing = resolver.timing_of_file(FILE, MODEL, CATEGORY).unwrap();
+
+        assert_eq!(
+            timing,
+            FileTiming {
+                length: SoundLength::Finite(std::time::Duration::from_secs(1)),
+                pauses_in_menus: true,
+            }
+        );
     }
 }

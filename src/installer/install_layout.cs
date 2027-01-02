@@ -19,7 +19,7 @@ namespace AssetConverter
         public const string FontsFolder = "fonts";
         public const string PipboyFolder = "pipboy";
 
-        /// <summary>The FLAC files converted from the game's sound and music, below the path of each source with its extension replaced.</summary>
+        /// <summary>The FLAC files converted from the game's sound, music and voice lines, below the path of each source with its extension replaced.</summary>
         public const string AudioFolder = "audio";
 
         /// <summary>The MP4 files converted from the game's Bink2 videos, one per source named by its lowercased base name.</summary>

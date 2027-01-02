@@ -45,6 +45,7 @@ namespace InstallerTests.Audio
         {
             _game.Write(Sounds, Ba2Builder.Gnrl([new Ba2File(Entry, wav, Compress: false)]));
             _game.Write(Startup, Ba2Builder.Gnrl([]));
+            _game.Write("Fallout4 - Voices.ba2", Ba2Builder.Gnrl([]));
             using var conversion = AudioConversion.Plan(_game.Path, AudioOut, FlacEncoding.With(ffmpeg), "real", MemoryBudget.Unlimited(), workers: 1);
             conversion.Run(-1, Ct);
         }

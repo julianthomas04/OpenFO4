@@ -100,6 +100,7 @@ namespace InstallerTests.Audio
                 new Archives.Ba2File(@"Sound\FX\OVER.wav", LoopingWav(30, 40), false),
                 new Archives.Ba2File(@"Sound\fx\also.wav", LoopingWav(0, 9), false),
             ]));
+            game.Write("Fallout4 - Voices.ba2", Archives.Ba2Builder.Gnrl([]));
             File.WriteAllBytes(DbPath, []);
 
             var error = Assert.Throws<SoundFileLoopsException>(() => SoundFileLoops.RunOnGame(DbPath, game.Path));

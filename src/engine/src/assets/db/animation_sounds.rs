@@ -17,15 +17,14 @@ pub struct AnimationSoundCatalog {
 }
 
 impl AnimationSoundCatalog {
-    /// Every sound descriptor with the output models and categories it names; errors when the sound
-    /// tables are missing or a record names one that does not exist.
+    /// Every sound descriptor, plus mix records for both descriptors and direct file playback.
     pub(crate) fn from_connection(conn: &Connection) -> anyhow::Result<Self> {
         let keys = collect_rows(
             conn,
             "SELECT form_key FROM sound_descriptors ORDER BY form_key",
             |row| row.get::<_, String>(0),
         )?;
-        let sounds = SoundCatalog::load_reachable(conn, keys)?;
+        let sounds = SoundCatalog::load_with_all_mix(conn, keys)?;
         let mut by_editor_id = HashMap::new();
         for descriptor in sounds.descriptors.values() {
             let Some(editor_id) = descriptor.editor_id.as_deref().filter(|id| !id.is_empty())

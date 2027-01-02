@@ -62,24 +62,36 @@ namespace InstallerTests.Audio
         }
 
         [Theory]
-        [InlineData(@"Sound\fx\a.xwm", true)]
-        [InlineData(@"Music\b.WAV", false)]
-        public void TheContainerFollowsTheExtension(string archivePath, bool isXwma)
+        [InlineData(@"Sound\fx\a.xwm", "Xwma")]
+        [InlineData(@"Music\b.WAV", "Wav")]
+        [InlineData(@"Sound\voice\example0.esm\npc\000abc12_1.fuz", "Fuze")]
+        [InlineData(@"Sound\voice\example0.esm\npc\LINE.FUZ", "Fuze")]
+        public void TheContainerFollowsTheExtension(string archivePath, string expected)
         {
-            Assert.Equal(isXwma ? AudioContainer.Xwma : AudioContainer.Wav, AudioLayout.ContainerOf(archivePath));
+            Assert.Equal(expected, AudioLayout.ContainerOf(archivePath).ToString());
         }
 
         [Theory]
         [InlineData(@"Sound\fx\a.xwm", true)]
         [InlineData("music/a.wav", true)]
         [InlineData(@"SOUND\a.wav", true)]
-        [InlineData(@"Sound\voice\fallout4.esm\npc\line.fuz", false)]
-        [InlineData(@"Sound\fx\LINE.FUZ", false)]
+        [InlineData(@"Sound\voice\example0.esm\npc\line.fuz", true)]
+        [InlineData(@"Sound\fx\LINE.FUZ", true)]
         [InlineData(@"Strings\fallout4_en.strings", false)]
         [InlineData(@"Soundtrack\a.wav", false)]
-        public void OnlySoundAndMusicEntriesWithoutVoiceFilesAreInScope(string archivePath, bool expected)
+        [InlineData(@"Voice\example0.esm\npc\line.fuz", false)]
+        public void OnlySoundAndMusicEntriesAreInScope(string archivePath, bool expected)
         {
             Assert.Equal(expected, AudioLayout.IsInScope(archivePath));
+        }
+
+        [Theory]
+        [InlineData(@"Sound\Voice\Example0.esm\Sample123Tone\000ABC12_1.fuz", "sound/voice/example0.esm/sample123tone/000abc12_1.flac")]
+        [InlineData(@"Sound\Voice\Example0.esm\EvenTestVoice\000ABCDE_1 (2).fuz", "sound/voice/example0.esm/eventestvoice/000abcde_1 (2).flac")]
+        [InlineData(@"Sound\Voice\Example0.esm\RobotTestUnit\Café.fuz", "sound/voice/example0.esm/robottestunit/café.flac")]
+        public void AVoiceEntryKeepsItsPathLowerCasedWithTheFlacExtension(string archivePath, string expectedKey)
+        {
+            Assert.Equal(expectedKey, AudioLayout.ToAudioKey(archivePath));
         }
 
         [Fact]
@@ -92,10 +104,11 @@ namespace InstallerTests.Audio
         }
 
         [Fact]
-        public void TheSourcesAreTheSoundsAndStartupArchivesInThatOrder()
+        public void TheSourcesAreTheSoundsStartupAndVoicesArchivesInThatOrder()
         {
-            Assert.Equal(["Fallout4 - Sounds.ba2", "Fallout4 - Startup.ba2"], AudioLayout.Archives);
+            Assert.Equal(["Fallout4 - Sounds.ba2", "Fallout4 - Startup.ba2", "Fallout4 - Voices.ba2"], AudioLayout.Archives);
             Assert.Equal("audio", InstallLayout.AudioFolder);
         }
+
     }
 }

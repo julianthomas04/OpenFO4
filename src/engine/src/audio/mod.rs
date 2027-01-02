@@ -60,12 +60,41 @@ pub use diagnostics::AudioDiagnostics;
 pub use error::AudioError;
 pub use footsteps::{FootstepError, Footsteps};
 pub use hud_sounds::HudSoundEvent;
-pub use instances::NO_INSTANCE;
+pub use instances::{FileSoundRequest, NO_INSTANCE};
 pub use item_sounds::{ItemSoundError, ItemSoundKind, ItemSounds};
-pub use lazy_resolver::{LazySoundResolver, SoundResolveError};
+pub use lazy_resolver::{FileTiming, LazySoundResolver, SoundResolveError};
 pub use music::{MusicCommand, MusicDirector};
 pub use one_shots::{LabelledRoot, OneShotSoundError, OneShotSounds};
 pub use settings::MenuMusicSettings;
 pub use system::{AudioFrame, AudioSystem, ScriptSoundStart};
 pub use weather::{WeatherAudio, WeatherAudioError, WeatherAudioInput};
 pub use world_playback::{PLACE_POLLS_PER_SECOND, PlacePoll};
+
+#[cfg(test)]
+#[test]
+fn exported_file_request_starts() {
+    let fixture = test_support::scene_voice::VoiceAudio::new();
+    let (mut audio, _) = fixture.system(false);
+    let request: FileSoundRequest<'_> = test_support::scene_voice::request();
+
+    assert!(audio.start_script_file("lines", &request).is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn exported_file_timing_reports_duration() {
+    use std::time::Duration;
+
+    use self::test_support::scene_voice::{CATEGORY, FILE, MODEL, VoiceAudio};
+
+    let fixture = VoiceAudio::new();
+    let timing: FileTiming = fixture
+        .resolver(false)
+        .timing_of_file(FILE, MODEL, CATEGORY)
+        .unwrap();
+
+    assert_eq!(
+        timing.length,
+        sound_resolve::SoundLength::Finite(Duration::from_secs(1))
+    );
+}

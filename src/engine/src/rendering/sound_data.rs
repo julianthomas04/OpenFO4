@@ -2,8 +2,10 @@
 
 use std::path::Path;
 
+use super::voice_lines::LineFailureLog;
 use crate::assets::db::DbClient;
 use crate::assets::db::sound_file_loops::SoundFileLoops;
+use crate::assets::db::voice_files::VoiceLineData;
 use crate::audio::LazySoundResolver;
 
 /// The animation sounds of the database, or none: a catalog that cannot be read turns them off for
@@ -51,11 +53,72 @@ fn read_sound_file_loops(db: anyhow::Result<DbClient>) -> Option<SoundFileLoops>
     }
 }
 
+pub(super) fn load_voice_lines(db_path: &str) -> Option<VoiceLineData> {
+    read_voice_lines(DbClient::new(db_path))
+}
+
+pub(super) struct VoiceResources {
+    pub(super) data: Option<VoiceLineData>,
+    pub(super) failures: LineFailureLog,
+}
+
+pub(super) fn load_voice_resources(db_path: &str) -> VoiceResources {
+    VoiceResources {
+        data: load_voice_lines(db_path),
+        failures: LineFailureLog::default(),
+    }
+}
+
+fn read_voice_lines(db: anyhow::Result<DbClient>) -> Option<VoiceLineData> {
+    match db.and_then(|db| db.get_voice_lines()) {
+        Ok(lines) => Some(lines),
+        Err(error) => {
+            tracing::error!("scene voice data unavailable: {error:#}");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::assets::db::test_support::database_with;
     use crate::audio::test_support::SEED;
+
+    #[test]
+    fn a_database_with_the_voice_file_table_turns_the_spoken_lines_on() {
+        assert!(read_voice_lines(Ok(voice_db(true))).is_some());
+    }
+
+    #[test]
+    fn a_database_without_the_voice_file_table_turns_the_spoken_lines_off() {
+        assert!(read_voice_lines(Ok(voice_db(false))).is_none());
+    }
+
+    #[test]
+    fn voice_resources_load_neutral_database() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("neutral.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        crate::assets::db::voice_files::tests::voice_tables(&conn);
+        conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+        drop(conn);
+
+        let voice = load_voice_resources(path.to_str().unwrap());
+
+        assert!(voice.data.is_some_and(|data| {
+            data.files.file_key("info-key", "speaker-key", 2) == Ok("clip-a")
+        }));
+        assert!(voice.failures.is_empty());
+    }
+
+    fn voice_db(with_files: bool) -> DbClient {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        if with_files {
+            crate::assets::db::voice_files::tests::voice_tables(&conn);
+        }
+        DbClient::from_connection(conn).unwrap()
+    }
 
     mod loading {
         use super::*;

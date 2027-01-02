@@ -261,10 +261,13 @@ logs a warning once per scene and type, and the action counts as completed.
 
 Lines go through the `LinePlayer` port (`sim/scenes/lines.rs`): a line is asked
 for by INFO, voice type and response number, and its end comes back with its
-token. The player speaks at the listener, in the voice type of the player's
-sex, with the player's output model and category; another speaker speaks at its
-reference's position in the voice type of the INFO's speaker. The output model
-is the action's override, else the INFO's when its flags apply it.
+token. A non-player speaker uses the INFO's speaker voice type and speaks at its
+reference's position. A line is silent if the INFO names no speaker voice type
+or its voice file is missing. Player lines are also silent. Lines wait for the
+world reveal before starting; leaving the world stops them. Without an audio
+device, a line waits for the file's real length. How the original handles the
+reveal, leaving the world and a missing audio device is not observed. The output
+model is the action's override, else the INFO's when its flags apply it.
 
 ## Rules to measure
 

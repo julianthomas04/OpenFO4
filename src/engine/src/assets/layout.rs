@@ -125,7 +125,7 @@ const AUDIO_ROOTS: [&str; 2] = ["sound", "music"];
 const BARE_PATH_ROOT: &str = "sound";
 
 /// The path below the audio folder of a game audio file, from its archive path: lowercase,
-/// forward slashes, a leading `\` or `Data\` dropped, and `.xwm` or `.wav` replaced by `.flac`.
+/// forward slashes, a leading `\` or `Data\` dropped, and `.xwm`, `.wav` or `.fuz` replaced by `.flac`.
 /// A path that does not start with `Sound\` or `Music\` (after the `Data\`) is relative to
 /// `Data\Sound\`, so it gets the `sound/` root.
 /// A path with an empty, `.` or `..` segment is rejected, as the installer rejects it.
@@ -154,6 +154,7 @@ pub fn audio_key(archive_path: &str) -> Result<String, AudioKeyError> {
         match relative
             .strip_suffix(".xwm")
             .or_else(|| relative.strip_suffix(".wav"))
+            .or_else(|| relative.strip_suffix(".fuz"))
         {
             Some(stem) => format!("{stem}.flac"),
             None => relative.to_string(),
@@ -317,6 +318,10 @@ mod tests {
             "music/special/mus_maintheme.flac"
         );
         assert_eq!(key(r"Sound\fx\UI\Click.WAV"), "sound/fx/ui/click.flac");
+        assert_eq!(
+            key(r"Sound\Voice\Example0.esm\Sample123Tone\000ABC12_1.fuz"),
+            "sound/voice/example0.esm/sample123tone/000abc12_1.flac"
+        );
     }
 
     #[test]

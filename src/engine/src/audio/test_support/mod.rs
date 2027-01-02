@@ -11,6 +11,8 @@ mod log_capture;
 mod meter;
 mod mock_audio;
 mod no_device;
+#[cfg(test)]
+pub mod scene_voice;
 pub mod weather;
 
 pub use audio_files::write_audio_file;

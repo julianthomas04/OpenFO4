@@ -20,6 +20,18 @@ namespace InstallerTests.Audio
                 Arguments(AudioContainer.Xwma, [1, 2, 3]));
         }
 
+        [Fact]
+        public void AVoiceContainerIsConvertedWithTheArgumentsOfXwma()
+        {
+            Assert.Equal(Arguments(AudioContainer.Xwma, [1, 2, 3]), Arguments(AudioContainer.Fuze, [1, 2, 3]));
+        }
+
+        [Fact]
+        public void TheArgumentsOfTheExistingKindsAreUnchangedSoTheirStampsStayCurrent()
+        {
+            Assert.Equal("dc31bd10305fa1c5a774da36a7b9d77097be00eb8d7be4a64e7540e829216038", FlacEncoding.SettingsFingerprint);
+        }
+
         [Theory]
         [InlineData(false)]
         [InlineData(true)]

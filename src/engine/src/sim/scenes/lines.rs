@@ -2,8 +2,6 @@
 //! a line is asked for by INFO, voice type and response number, and comes back as a token whose
 //! end is drained once per frame.
 
-use crate::utils::error_once;
-
 /// Process-monotonic, never reused, never 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SoundWaitToken(pub u64);
@@ -14,7 +12,7 @@ pub enum SoundWaitEnd {
     Finished,
     /// Stopped before its end.
     Cut,
-    /// Could not start; the player logged why.
+    /// Could not start (the player logged why), or was refused on world exit without logging.
     Refused,
 }
 
@@ -44,33 +42,4 @@ pub trait LinePlayer {
     fn stop_line(&mut self, token: SoundWaitToken);
     /// The ends since the last call, in completion order.
     fn take_line_ends(&mut self) -> Vec<(SoundWaitToken, SoundWaitEnd)>;
-}
-
-/// The player until script audio's is wired: every line is refused on the next drain, so a scene
-/// goes on as it would with a missing file.
-#[derive(Debug, Default)]
-pub struct UnwiredLines {
-    issued: u64,
-    refused: Vec<(SoundWaitToken, SoundWaitEnd)>,
-}
-
-impl LinePlayer for UnwiredLines {
-    fn play_line(&mut self, request: VoiceLineRequest) -> SoundWaitToken {
-        error_once("scenes: unwired line player", || {
-            format!(
-                "scenes: no voice line player is wired; every scene line is refused (first: INFO {} voice type {})",
-                request.info, request.voice_type
-            )
-        });
-        self.issued += 1;
-        let token = SoundWaitToken(self.issued);
-        self.refused.push((token, SoundWaitEnd::Refused));
-        token
-    }
-
-    fn stop_line(&mut self, _token: SoundWaitToken) {}
-
-    fn take_line_ends(&mut self) -> Vec<(SoundWaitToken, SoundWaitEnd)> {
-        std::mem::take(&mut self.refused)
-    }
 }

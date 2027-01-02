@@ -1,7 +1,13 @@
 # Audio and video
 
-The audio lane converts the game's sound and music to FLAC, and the engine finds
-each sound by its original path in the archive. Conversion runs through ffmpeg
+The audio lane converts the game's sound, music and spoken dialogue lines to FLAC,
+and the engine finds each sound by its original path in the archive. A dialogue
+line is a `.fuz` file in a voice archive: a short header, a lip-sync
+block and an xWMA file. The installer drops the lip-sync block and converts the
+xWMA file like any other sound. The `voice_files` table of `data.db` maps each
+dialogue response, by INFO form key, voice type and response number, to its FLAC
+file, filled from the archive's file list. Voice files whose names are no
+dialogue response are converted but have no row. Conversion runs through ffmpeg
 as a separate process. The binary is built from Librempeg, a fork of ffmpeg, by
 `tools/librempeg`.
 

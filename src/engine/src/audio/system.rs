@@ -16,7 +16,7 @@ use super::event_log::JsonlSink;
 use super::events::{AudioEventRecorder, AudioEventSink};
 use super::footsteps::Footsteps;
 use super::hud_sounds::{HUD_SOUND_SOURCE, HudSoundEvent};
-use super::instances::{InstanceError, SCRIPT_SOUND_CAPACITY, SoundInstances};
+use super::instances::{FileSoundRequest, InstanceError, SCRIPT_SOUND_CAPACITY, SoundInstances};
 use super::item_sounds::{ItemSoundKind, ItemSounds};
 use super::lazy_resolver::LazySoundResolver;
 use super::music::{MusicCommand, MusicDirector};
@@ -61,6 +61,7 @@ pub struct AudioFrame {
 pub struct ScriptSoundStart {
     pub id: u64,
     pub length: SoundLength,
+    pub pauses_in_menus: bool,
 }
 
 /// A frame without a place, time or weather, for tests that only follow the phase.
@@ -346,8 +347,37 @@ impl<B: AudioBackend> AudioSystem<B> {
     ) -> Option<ScriptSoundStart> {
         let name = self.descriptor_name(form_key);
         let id = self.play_script_sound(script, &name, source);
-        let length = self.script_sounds.length_of(id)?;
-        Some(ScriptSoundStart { id, length })
+        self.started(id)
+    }
+
+    pub fn start_script_file(
+        &mut self,
+        script: &str,
+        request: &FileSoundRequest<'_>,
+    ) -> Option<ScriptSoundStart> {
+        if !self.phase.in_world() {
+            self.script_sounds.refuse(
+                script,
+                request.file_key,
+                &InstanceError::NotInWorld(self.phase),
+            );
+            return None;
+        }
+        let id = self.script_sounds.play_file(
+            &mut self.script_output,
+            self.sound_resolver.as_mut(),
+            script,
+            request,
+        );
+        self.started(id)
+    }
+
+    fn started(&self, id: u64) -> Option<ScriptSoundStart> {
+        Some(ScriptSoundStart {
+            id,
+            length: self.script_sounds.length_of(id)?,
+            pauses_in_menus: self.script_sounds.pauses_in_menus(id)?,
+        })
     }
 
     /// The editor id of the sound descriptor `form_key`, or the key itself when it has none.
@@ -489,7 +519,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     }
 
     #[cfg(test)]
-    pub(super) fn live_script_sounds(&self) -> usize {
+    pub(crate) fn live_script_sounds(&self) -> usize {
         self.script_sounds.len()
     }
 
@@ -591,4 +621,46 @@ impl<B: AudioBackend> AudioSystem<B> {
             tracing::error!("{line}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn start_script_file_reports_started_instance() {
+    use crate::audio::test_support::scene_voice::{VoiceAudio, request};
+
+    let fixture = VoiceAudio::new();
+    let (mut audio, _) = fixture.system(false);
+    let started = audio.start_script_file("lines", &request());
+
+    assert!(started.is_some_and(|start| audio.is_script_sound_live(start.id)));
+}
+
+#[cfg(test)]
+#[test]
+fn started_file_reports_menu_pause() {
+    use crate::audio::test_support::scene_voice::{VoiceAudio, request};
+
+    let fixture = VoiceAudio::new();
+    let (mut audio, _) = fixture.system(true);
+    let started = audio.start_script_file("lines", &request());
+
+    assert!(started.is_some_and(|start| start.pauses_in_menus));
+}
+
+#[cfg(test)]
+#[test]
+fn descriptor_start_preserves_metadata() {
+    use std::time::Duration;
+
+    use crate::audio::test_support::scene_voice::{DESCRIPTOR, VoiceAudio};
+
+    let fixture = VoiceAudio::new();
+    let (mut audio, _) = fixture.system(true);
+    let started = audio.start_script_sound("lines", DESCRIPTOR, None);
+
+    assert!(started.is_some_and(|start| {
+        start.pauses_in_menus
+            && start.length == SoundLength::Finite(Duration::from_secs(1))
+            && audio.is_script_sound_live(start.id)
+    }));
 }

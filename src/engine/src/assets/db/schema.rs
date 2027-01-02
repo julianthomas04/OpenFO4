@@ -737,6 +737,11 @@ pub enum SchemaError {
         table: &'static str,
         missing: Vec<&'static str>,
     },
+    #[error("table `{table}` lacks the voice file columns {}; re-run the installer", missing.join(", "))]
+    VoiceFilesMissing {
+        table: &'static str,
+        missing: Vec<&'static str>,
+    },
     #[error("table `{table}` lacks the ambient music columns {}; the database predates music extraction, re-run the installer", missing.join(", "))]
     MusicColumnsMissing {
         table: &'static str,
@@ -1529,6 +1534,22 @@ pub fn require_sound_file_loops(conn: &Connection) -> anyhow::Result<()> {
     }
 }
 
+pub fn require_voice_files(conn: &Connection) -> anyhow::Result<()> {
+    match first_table_with_missing_columns(
+        conn,
+        &[
+            ("voice_files", VOICE_FILES_COLUMNS),
+            ("voice_types", VOICE_TYPES_COLUMNS),
+        ],
+    )? {
+        Some((table, missing)) => Err(SchemaError::VoiceFilesMissing { table, missing }.into()),
+        None => Ok(()),
+    }
+}
+
+const VOICE_FILES_COLUMNS: &[&str] = &["info", "voice_type", "response_number", "file_key"];
+const VOICE_TYPES_COLUMNS: &[&str] = &["form_key", "editor_id"];
+
 const SOUND_FILE_LOOPS_COLUMNS: &[&str] = &[
     "file_key",
     "loop_start",
@@ -1771,6 +1792,20 @@ fn column_group_present(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn voice_schema_rejects_missing_column() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE voice_types (form_key TEXT, editor_id TEXT);
+             CREATE TABLE voice_files (info TEXT, voice_type TEXT, response_number INTEGER);",
+        )
+        .unwrap();
+
+        assert!(
+            matches!(super::require_voice_files(&conn), Err(error) if error.to_string().contains("file_key"))
+        );
+    }
+
     use super::*;
     use crate::assets::db::test_support::{database_with, open_database_with};
     use crate::audio::test_support::SharedBuffer;

@@ -51,6 +51,14 @@ pub const SCRIPT_SOUND_CAPACITY: usize = 128;
 /// The tracing target of everything the script sounds decide.
 pub const LOG_TARGET: &str = "openfo4::audio::instances";
 
+#[derive(Debug, Clone, Copy)]
+pub struct FileSoundRequest<'a> {
+    pub file_key: &'a str,
+    pub source: Option<Vec3>,
+    pub output_model: &'a str,
+    pub category: &'a str,
+}
+
 /// The placement of an instance that is not given a position.
 const UNPOSITIONED: SourcePlacement = SourcePlacement::AtListener;
 
@@ -255,6 +263,47 @@ impl SoundInstances {
         }
     }
 
+    pub fn play_file(
+        &mut self,
+        sfx: &mut SfxOutput,
+        resolver: Option<&mut LazySoundResolver>,
+        script: &str,
+        request: &FileSoundRequest<'_>,
+    ) -> u64 {
+        match self.try_play_file(sfx, resolver, request) {
+            Ok(id) => id,
+            Err(error) => {
+                self.failures.report(script, request.file_key, &error);
+                NO_INSTANCE
+            }
+        }
+    }
+
+    fn try_play_file(
+        &mut self,
+        sfx: &mut SfxOutput,
+        resolver: Option<&mut LazySoundResolver>,
+        request: &FileSoundRequest<'_>,
+    ) -> Result<u64, InstanceError> {
+        if self.loops.is_none() {
+            return Err(InstanceError::LoopsNotLoaded);
+        }
+        let resolver = resolver.ok_or(InstanceError::NoResolver)?;
+        let placement = self.placement_of(request.source)?;
+        let layer = resolver
+            .file_instance_layer(
+                request.file_key,
+                request.output_model,
+                request.category,
+                placement,
+            )
+            .map_err(|error| match error {
+                SoundResolveError::MissingFile(file) => InstanceError::MissingFiles(vec![file]),
+                other => other.into(),
+            })?;
+        self.start(sfx, resolver, vec![layer], request.source)
+    }
+
     fn try_play(
         &mut self,
         sfx: &mut SfxOutput,
@@ -263,19 +312,11 @@ impl SoundInstances {
         descriptor: &str,
         source: Option<Vec3>,
     ) -> Result<u64, InstanceError> {
-        let loops = self.loops.as_ref().ok_or(InstanceError::LoopsNotLoaded)?;
+        if self.loops.is_none() {
+            return Err(InstanceError::LoopsNotLoaded);
+        }
         let resolver = resolver.ok_or(InstanceError::NoResolver)?;
-        if let Some(source) = source.filter(|source| !source.is_finite()) {
-            return Err(InstanceError::InvalidSource(source));
-        }
-        if source.is_some() && self.listener.is_none() {
-            return Err(InstanceError::NoListener);
-        }
-        let placement = if source.is_some() {
-            SourcePlacement::Positioned
-        } else {
-            UNPOSITIONED
-        };
+        let placement = self.placement_of(source)?;
         let layers = resolver.instance_layers_of_name(descriptor, placement)?;
         let missing = resolver.missing_files_of_name(descriptor)?;
         if layers.is_empty() {
@@ -289,6 +330,28 @@ impl SoundInstances {
             self.failures
                 .report(script, descriptor, &InstanceError::MissingFiles(missing));
         }
+        self.start(sfx, resolver, layers, source)
+    }
+
+    fn placement_of(&self, source: Option<Vec3>) -> Result<SourcePlacement, InstanceError> {
+        if let Some(source) = source.filter(|source| !source.is_finite()) {
+            return Err(InstanceError::InvalidSource(source));
+        }
+        match source {
+            Some(_) if self.listener.is_none() => Err(InstanceError::NoListener),
+            Some(_) => Ok(SourcePlacement::Positioned),
+            None => Ok(UNPOSITIONED),
+        }
+    }
+
+    fn start(
+        &mut self,
+        sfx: &mut SfxOutput,
+        resolver: &LazySoundResolver,
+        layers: Vec<InstanceLayer>,
+        source: Option<Vec3>,
+    ) -> Result<u64, InstanceError> {
+        let loops = self.loops.as_ref().ok_or(InstanceError::LoopsNotLoaded)?;
         let length =
             length_of_layers(&layers, resolver.files()).map_err(SoundResolveError::from)?;
         let levels = Levels {
@@ -322,6 +385,15 @@ impl SoundInstances {
     /// How long the instance `id` plays; none for an id that is 0, unknown or finished.
     pub fn length_of(&self, id: u64) -> Option<SoundLength> {
         self.running.get(&id).map(|instance| instance.length)
+    }
+
+    pub fn pauses_in_menus(&self, id: u64) -> Option<bool> {
+        self.running.get(&id).map(|instance| {
+            instance
+                .layers
+                .iter()
+                .any(|running| running.layer.menu_pause.is_some())
+        })
     }
 
     /// Cuts every instance at once and forgets them: the world they sounded in is gone.

@@ -283,6 +283,25 @@ pub enum SoundLength {
     Looping,
 }
 
+impl SoundLength {
+    pub fn seconds(self) -> Option<f32> {
+        match self {
+            Self::Finite(duration) => Some(duration.as_secs_f32()),
+            Self::Looping => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn sound_length_returns_finite_seconds() {
+    assert_eq!(
+        SoundLength::Finite(Duration::from_millis(750)).seconds(),
+        Some(0.75)
+    );
+    assert_eq!(SoundLength::Looping.seconds(), None);
+}
+
 /// The length of a sound that starts as `layers`: that of its longest layer, each file as long as
 /// its frames at the layer's playback rate.
 pub fn length_of_layers(
@@ -365,6 +384,83 @@ fn instance_layer(
         distance_gain,
         menu_pause,
     }))
+}
+
+pub fn file_instance_layer(
+    sounds: &SoundCatalog,
+    file_key: &str,
+    model_key: &str,
+    category_key: &str,
+    files: &SoundFiles,
+    placement: SourcePlacement,
+) -> Result<InstanceLayer, SoundError> {
+    let model = lookup(&sounds.output_models, "sound output model", model_key)?;
+    let descriptor = file_descriptor(file_key, model_key, category_key);
+    let channels = file_channels(&descriptor, files, file_key)?;
+    let mix = LayerMix::steady_placed(&descriptor, model, &sounds.categories, channels, placement)
+        .map_err(|source| mix_error(&descriptor, source))?;
+    let distance_gain = distance_gain_of(&descriptor, model, placement)?;
+    let menu_pause = menu_pause_of(category_key, &sounds.categories)
+        .map_err(|source| mix_error(&descriptor, source))?;
+    Ok(InstanceLayer {
+        play: LayerPlay {
+            descriptor: DescriptorId::of(&descriptor),
+            file_key: file_key.to_owned(),
+            mix,
+        },
+        looping: false,
+        distance_gain,
+        menu_pause,
+    })
+}
+
+fn file_descriptor(file_key: &str, model_key: &str, category_key: &str) -> SoundDescriptor {
+    SoundDescriptor {
+        form_key: file_key.to_owned(),
+        editor_id: None,
+        descriptor_type: STANDARD_DESCRIPTOR_TYPE,
+        base_descriptor: None,
+        freq_shift_pct: 0,
+        freq_variance_pct: 0,
+        priority: 0,
+        db_variance: 0,
+        static_attenuation_centidb: 0,
+        looping_flags: 0,
+        category: Some(category_key.to_owned()),
+        output_model: Some(model_key.to_owned()),
+        sound_files: Vec::new(),
+        children: Vec::new(),
+        conditions: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn file_layer_uses_model_and_category() {
+    use crate::audio::test_support::scene_voice::{
+        CATEGORY, CATEGORY_GAIN, FILE, MODEL, MODEL_DB, catalog,
+    };
+
+    let files = SoundFiles::new([(
+        FILE.to_owned(),
+        SoundFileState::Present(SoundFileInfo {
+            channels: 1,
+            sample_rate: 8000,
+            frames: 8000,
+        }),
+    )]);
+    let layer = file_instance_layer(
+        &catalog(false).sounds,
+        FILE,
+        MODEL,
+        CATEGORY,
+        &files,
+        SourcePlacement::AtListener,
+    )
+    .unwrap();
+    let expected = 20.0 * CATEGORY_GAIN.log10() - MODEL_DB;
+
+    assert!((layer.play.mix.gain_db - expected).abs() < 0.001);
 }
 
 fn category_of(descriptor: &SoundDescriptor) -> Result<&str, SoundError> {

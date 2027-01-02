@@ -26,6 +26,7 @@ mod budget;
 mod furniture_annotations;
 mod furniture_exit;
 mod host;
+pub(in crate::rendering) mod line_waits;
 mod new_game_gate;
 mod panel;
 mod placed_positions;
@@ -1070,6 +1071,7 @@ impl ScriptLink {
     /// The sounds were cut: the scripts that wait for one resume with false.
     pub(crate) fn sounds_cut(&mut self) {
         self.sound_waits.cut();
+        self.scenes.lines.cut_on_world_exit();
     }
 
     /// The engine's own motion (an activation), a clip a script played, or an event a behavior

@@ -34,17 +34,23 @@ namespace AssetConverter.Pipeline
         private readonly InstallLocations _paths;
         private readonly MemoryBudget _memory;
         private readonly CancellationToken _ct;
+        private readonly Action<IReadOnlyList<string>>? _finalizationObserver;
         private readonly CollisionCandidates _collisionCandidates = new();
         private readonly Lazy<string> _language;
         private Func<Task, int>? _drainLateBakes;
         private LodWaterHeights? _lodWater;
 
-        public PipelineStages(InstallLocations paths, MemoryBudget memory, CancellationToken ct, string? language = null)
+        public PipelineStages(InstallLocations paths, MemoryBudget memory, CancellationToken ct, string? language = null,
+            Action<IReadOnlyList<string>>? finalizationObserver = null, Func<Task, int>? drainLateBakes = null,
+            LodWaterHeights? lodWater = null)
         {
             _paths = paths;
             _memory = memory;
             _ct = ct;
+            _finalizationObserver = finalizationObserver;
             _language = new Lazy<string>(() => language ?? GameLanguage.Resolve(paths.Fo4Location, paths.SettingsDirectory));
+            _drainLateBakes = drainLateBakes;
+            _lodWater = lodWater;
         }
 
         /// <summary>The installed language (<c>sLanguage</c> of the game's INIs) the localized files are taken in.</summary>
@@ -282,7 +288,7 @@ namespace AssetConverter.Pipeline
             InstallProgress.EndPhase(phase);
         }
 
-        /// <summary>FO4's sound and music: Sounds.ba2 and Startup.ba2 -> FLAC through ffmpeg, straight into assets\audio.</summary>
+        /// <summary>Converts sound, music and voice archives to FLAC through ffmpeg, straight into assets\audio.</summary>
         public void ConvertAudio() => ConvertAudio(force: false);
 
         /// <param name="force">Converts everything again even where the recorded conversion is current.</param>
@@ -489,8 +495,10 @@ namespace AssetConverter.Pipeline
                 ("LOD backfill", () => LodBackfill.Run(_paths.DatabasePath, _paths.MeshesOut)),
                 ("door trigger bounds", () => DoorTriggerBounds.RunOnGame(_paths.DatabasePath, _paths.GameDataDirectory)),
                 ("sound file loops", () => SoundFileLoops.RunOnGame(_paths.DatabasePath, _paths.GameDataDirectory)),
+                ("voice files", () => VoiceFiles.RunOnGame(_paths.DatabasePath, _paths.GameDataDirectory)),
                 ("model path normalization", () => ModelPathNormalizer.Run(_paths.DatabasePath)),
             ];
+            _finalizationObserver?.Invoke(steps.Select(step => step.Detail).ToArray());
             int phase = InstallProgress.BeginPhase(InstallSteps.FinalizeDatabase, steps.Length);
             foreach (var (detail, run) in steps) RunFinalizeStep(phase, detail, run);
             InstallProgress.EndPhase(phase);
