@@ -79,6 +79,7 @@ pub(crate) struct DiagnosticsConfig {
     pub stages: bool,
     pub quest_sound: bool,
     pub activate: bool,
+    pub physics_contact: bool,
 }
 
 impl DiagnosticsConfig {
@@ -92,6 +93,7 @@ impl DiagnosticsConfig {
             Channel::Stages => self.stages,
             Channel::QuestSound => self.quest_sound,
             Channel::Activate => self.activate,
+            Channel::PhysicsContact => self.physics_contact,
         }
     }
 
@@ -176,6 +178,7 @@ impl DiagnosticsConfig {
             stages: true,
             quest_sound: true,
             activate: true,
+            physics_contact: true,
         }
     }
 
@@ -222,6 +225,7 @@ impl DiagnosticsConfig {
             "stages" => self.stages = plain_channel(item, value, &params)?,
             "quest-sound" => self.quest_sound = plain_channel(item, value, &params)?,
             "activate" => self.activate = plain_channel(item, value, &params)?,
+            "physics-contact" => self.physics_contact = plain_channel(item, value, &params)?,
             "all" => {
                 plain_channel(item, value, &params)?;
                 *self = Self::everything();
@@ -340,6 +344,7 @@ impl fmt::Display for DiagnosticsConfig {
             ("stages", self.stages),
             ("quest-sound", self.quest_sound),
             ("activate", self.activate),
+            ("physics-contact", self.physics_contact),
         ] {
             if on {
                 items.push(name.to_owned());

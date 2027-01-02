@@ -146,3 +146,15 @@ fn trace_activate_with_the_channel_off_writes_nothing_and_looks_nothing_up() {
     assert_eq!(logged, Vec::<String>::new());
     assert!(!looked_up, "the aimed ref costs a ray pick");
 }
+
+#[test]
+fn physics_contact_events_obey_the_channel() {
+    use crate::diag::emit_event;
+    let line = "physics-player: step=1 feet=(0.00,0.00,0.00)";
+    {
+        let _guard = with_config(DiagnosticsConfig::default());
+        assert!(infos(|| emit_event(Channel::PhysicsContact, line)).is_empty());
+    }
+    let _guard = with_config(only(Channel::PhysicsContact));
+    assert_eq!(infos(|| emit_event(Channel::PhysicsContact, line)), [line]);
+}

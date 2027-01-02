@@ -50,6 +50,7 @@ pub(crate) fn only(channel: Channel) -> DiagnosticsConfig {
         Channel::Stages => config.stages = true,
         Channel::QuestSound => config.quest_sound = true,
         Channel::Activate => config.activate = true,
+        Channel::PhysicsContact => config.physics_contact = true,
     }
     config
 }

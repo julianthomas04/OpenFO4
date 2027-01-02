@@ -86,6 +86,7 @@ fn all_enables_every_channel_with_its_defaults() {
             stages: true,
             quest_sound: true,
             activate: true,
+            physics_contact: true,
         })
     );
     assert!(!default_native_set().is_empty());
@@ -156,6 +157,7 @@ fn the_banner_lists_every_resolved_setting_and_nothing_else() {
         "stages",
         "quest-sound",
         "activate",
+        "physics-contact",
     ];
     assert!(
         matches!(&all, Ok(text) if channels.iter().all(|channel| text.contains(channel))),
@@ -256,4 +258,15 @@ fn natives_plus_without_a_list_asks_for_one() {
         parse("natives+"),
         Err("\"natives+\" needs a list: natives+=Script.Function+Script.Function".to_owned())
     );
+}
+
+#[test]
+fn physics_contact_is_opt_in_and_plain() {
+    use crate::diag::Channel;
+    assert!(!DiagnosticsConfig::default().enabled(Channel::PhysicsContact));
+    let config = parse("PHYSICS-CONTACT").unwrap();
+    assert!(config.enabled(Channel::PhysicsContact));
+    assert_eq!(banner(&config), "diag: on: physics-contact");
+    assert!(parse("physics-contact=1").is_err());
+    assert!(parse("physics-contact:every=1").is_err());
 }
