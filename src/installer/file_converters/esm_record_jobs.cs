@@ -69,6 +69,22 @@ namespace AssetConverter
         }
     }
 
+    internal sealed class AnimatedObjectProcessor : BaseRecordProcessor<IAnimatedObjectGetter>
+    {
+        protected override async Task ProcessSpecificRecordAsync(IAnimatedObjectGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
+        {
+            const string sql = @"INSERT OR REPLACE INTO animated_objects (form_key, editor_id, model_path, unload_event)
+                VALUES (@FormKey, @EditorId, @ModelPath, @UnloadEvent)";
+            await conn.ExecuteAsync(sql, new
+            {
+                FormKey = formKey,
+                EditorId = record.EditorID,
+                ModelPath = record.Model?.File,
+                UnloadEvent = record.UnloadEvent
+            }, transaction);
+        }
+    }
+
     internal static class ModelPaths
     {
         // Lower-case like every model_path column (ModelPathNormalizer cannot reach columns it does not know by name); a blank path is none.
@@ -240,7 +256,7 @@ namespace AssetConverter
         ActorValueJob,
         Job<IAddonNodeGetter>("ADDN", ["addon_nodes"], f => f.AddonNodes, _ => new AddonNodeProcessor()),
         Simple<IAimModelGetter>("AMDL", "aim_models", f => f.AimModels),
-        Simple<IAnimatedObjectGetter>("ANIO", "animated_objects", f => f.AnimatedObjects),
+        Job<IAnimatedObjectGetter>("ANIO", ["animated_objects"], f => f.AnimatedObjects, _ => new AnimatedObjectProcessor()),
         Simple<IAnimationSoundTagSetGetter>("ASTS", "animation_sound_tag_sets", f => f.AnimationSoundTagSets),
         Job<IArmorAddonGetter>("ARMA", ["armor_addons"], f => f.ArmorAddons, _ => new ArmorAddonProcessor()),
         Simple<IArtObjectGetter>("ARTO", "art_objects", f => f.ArtObjects),
