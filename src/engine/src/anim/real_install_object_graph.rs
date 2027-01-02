@@ -234,6 +234,22 @@ fn real_install_object_graph_the_pickup_furniture_plays_its_take_and_rests_in_th
     assert_eq!(pickup.graph.state_path(), "AnimIdle02");
 }
 
+#[test]
+#[ignore = "needs the converted pickup furniture, its graph unit and the behavior graph index"]
+fn real_install_object_graph_the_pickup_graph_has_the_off_event_that_the_annotation_filter_looks_up()
+ {
+    let root = asset_root();
+    let (engaged, _) = engage_every_model(&root, PICKUP_PROJECT);
+
+    let [pickup] = engaged.as_slice() else {
+        panic!("one model engages the pickup graph")
+    };
+
+    assert!(pickup.graph.has_event("Off"));
+    assert!(pickup.graph.has_event("off"), "ASCII case does not matter");
+    assert!(!pickup.graph.has_event("NoSuchEventOfThePickupGraph"));
+}
+
 const PLAYER_POD_PROJECT: &str = "furniture/cryopod/cryopod01.hkx";
 const PLAYER_POD_MODEL: &str = "furniture/cryopod/cryopod01.nif";
 const POD_SCENE_MARKER_MODEL: &str = "markers/markercryopodscene.nif";

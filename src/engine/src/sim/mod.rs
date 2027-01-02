@@ -333,6 +333,9 @@ pub struct SimWorld {
     footsteps: Vec<FootstepEvent>,
     player_sounds: Vec<String>,
     graph_events: Vec<GraphEvent>,
+    /// The annotation texts the player's animation raised while the player occupied furniture,
+    /// each as a candidate graph event for that furniture.
+    furniture_annotations: Vec<GraphEvent>,
     inventory_events: Vec<InventoryEvent>,
     /// Why the latest refused grab was refused, until taken.
     grab_refusal: Option<GrabRefusal>,
@@ -377,6 +380,7 @@ impl SimWorld {
             footsteps: Vec::new(),
             player_sounds: Vec::new(),
             graph_events: Vec::new(),
+            furniture_annotations: Vec::new(),
             inventory_events: Vec::new(),
             grab_refusal: None,
             quests: quests::QuestSystem::default(),
@@ -413,6 +417,13 @@ impl SimWorld {
     /// The graph events sent since the last drain, in the order they were sent.
     pub fn drain_graph_events(&mut self) -> Vec<GraphEvent> {
         std::mem::take(&mut self.graph_events)
+    }
+
+    /// The annotation texts the player's animation raised since the last drain while the player
+    /// occupied furniture, in the order they were raised, each as a candidate graph event for
+    /// that furniture. The sim knows no graphs: the renderer decides which of them one takes.
+    pub fn drain_furniture_annotations(&mut self) -> Vec<GraphEvent> {
+        std::mem::take(&mut self.furniture_annotations)
     }
 
     /// Inventory events since the last drain, in the order they happened.

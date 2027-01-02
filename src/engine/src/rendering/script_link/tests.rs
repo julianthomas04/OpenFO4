@@ -7965,7 +7965,7 @@ mod animation_wait {
 
     use super::alias_activation::LinkLog;
     use super::*;
-    use crate::anim::object_graph::test_support::{POD_PROJECT, UNLISTED_PROJECT};
+    use crate::anim::object_graph::test_support::{CHIME_PROJECT, POD_PROJECT, UNLISTED_PROJECT};
     use crate::anim::object_graph::{IgnoredEvent, ObjectGraphs};
     use crate::papyrus::LatentToken;
     use crate::rendering::animated_objects::AnimatedObjectEvent;
@@ -7973,8 +7973,8 @@ mod animation_wait {
     use crate::rendering::animated_objects::GraphReply;
     use crate::rendering::animated_objects::MarkerReached;
     use crate::rendering::animated_objects::tests::graphs::{
-        break_the_pose_of, objects_whose_graph_stops, objects_with_a_failing_graph, placed_pod,
-        pod_objects_for, pods_without_their_unit,
+        break_the_pose_of, chime_objects, objects_whose_graph_stops, objects_with_a_failing_graph,
+        placed_pod, pod_objects_for, pods_without_their_unit,
     };
     use crate::rendering::script_link::animation_play::{
         AwaitedEvent, advance_animated_objects, forward_graph_events, hand_over, play_for_script,
@@ -9525,6 +9525,328 @@ mod animation_wait {
 
             assert_eq!(objects.take_markers(), []);
             assert_eq!(objects.graph_state_path(refr_entity_id(WAITER)), before);
+        }
+
+        const PICKUP: &str =
+            crate::rendering::script_link::furniture_annotations::FORWARD_TARGET_PROJECTS[0];
+        /// Past the annotation at 0.3 s of the one second seat clip.
+        const SEAT_SECONDS_PAST_THE_MARKER: f32 = 0.4;
+        const MARKER_SECONDS: f32 = 0.3;
+
+        /// A sim whose animated player sits in `reference`, its seat clip raising `text` at 0.3 s,
+        /// run for `seconds` of fixed steps.
+        fn player_seated_in(reference: &str, text: &str, seconds: f32) -> SimWorld {
+            use crate::anim::actor::tests::chime_animator_raising;
+            use crate::sim::mouse_look::tests::original_settings;
+            use crate::sim::player_anim::PlayerAnimation;
+            use crate::sim::test_world::{SPAWN_AT, spawned_at, tick};
+
+            let mut sim = spawned_at(flat_world(), SPAWN_AT);
+            sim.install_player_animation(Box::new(PlayerAnimation::new(
+                Box::new(chime_animator_raising(&[(MARKER_SECONDS, text)])),
+                HashMap::new(),
+                original_settings(),
+            )));
+            tick(&mut sim, 2);
+            sim.apply(SimCommand::SitInFurniture {
+                reference: reference.to_owned(),
+            });
+            sim.begin_furniture_animation(&[]);
+            tick(&mut sim, (seconds / crate::sim::FIXED_DT).round() as u32);
+            sim
+        }
+
+        /// One frame under a log; the lines it logged.
+        fn frame_logged(sim: &mut SimWorld, objects: &mut AnimatedObjects) -> Vec<String> {
+            let log = LinkLog::default();
+            let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+                tracing_subscriber::registry(),
+                log.clone(),
+            );
+            tracing::subscriber::with_default(subscriber, || {
+                frame(vec![], sim, objects, CAPPED_STEP);
+            });
+            log.lines()
+        }
+
+        fn raised_markers(objects: &mut AnimatedObjects) -> Vec<String> {
+            objects.take_markers().into_iter().map(|m| m.name).collect()
+        }
+
+        #[test]
+        fn an_annotation_of_the_seated_player_drives_the_pickup_graph_in_the_next_frame() {
+            let (_root, mut objects) = chime_objects(WAITER, Some(PICKUP));
+            let mut sim = player_seated_in(WAITER, "Ring", SEAT_SECONDS_PAST_THE_MARKER);
+
+            let log = frame_logged(&mut sim, &mut objects);
+
+            assert_eq!(raised_markers(&mut objects), ["SoundPlay.Chime"]);
+            assert_eq!(
+                objects.graph_state_path(refr_entity_id(WAITER)).as_deref(),
+                Some("Ringing")
+            );
+            assert!(
+                log.iter().any(|line| line.contains("took it")),
+                "the object's graph took the event: {log:?}"
+            );
+            assert_eq!(sim.drain_furniture_annotations(), [], "the queue was taken");
+        }
+
+        #[test]
+        fn an_annotation_of_a_graph_that_is_no_forward_target_moves_nothing() {
+            let (_root, mut objects) = chime_objects(WAITER, Some(CHIME_PROJECT));
+            let mut sim = player_seated_in(WAITER, "Ring", SEAT_SECONDS_PAST_THE_MARKER);
+            let before = objects.graph_state_path(refr_entity_id(WAITER));
+
+            frame_logged(&mut sim, &mut objects);
+
+            assert_eq!(raised_markers(&mut objects), Vec::<String>::new());
+            assert_eq!(objects.graph_state_path(refr_entity_id(WAITER)), before);
+        }
+
+        #[test]
+        fn an_annotation_that_is_no_event_of_the_pickup_graph_moves_nothing() {
+            let (_root, mut objects) = chime_objects(WAITER, Some(PICKUP));
+            let mut sim = player_seated_in(WAITER, "Nope", SEAT_SECONDS_PAST_THE_MARKER);
+            let before = objects.graph_state_path(refr_entity_id(WAITER));
+
+            let log = frame_logged(&mut sim, &mut objects);
+
+            assert_eq!(raised_markers(&mut objects), Vec::<String>::new());
+            assert_eq!(objects.graph_state_path(refr_entity_id(WAITER)), before);
+            assert!(
+                !log.iter().any(|line| line.contains("ignored the event")),
+                "the name is never sent to the graph: {log:?}"
+            );
+        }
+
+        #[test]
+        fn the_explicit_events_of_the_frame_reach_the_graph_before_the_annotations() {
+            let (_root, mut objects) = chime_objects(WAITER, Some(PICKUP));
+            let mut sim = player_seated_in(WAITER, "Settle", SEAT_SECONDS_PAST_THE_MARKER);
+            for event in from_the_player(WAITER, "Ring") {
+                sim.send_graph_event(event);
+            }
+
+            frame_logged(&mut sim, &mut objects);
+
+            assert_eq!(
+                objects.graph_state_path(refr_entity_id(WAITER)).as_deref(),
+                Some("Rung"),
+                "Ring first, then the annotation that settles"
+            );
+        }
+
+        #[test]
+        fn scripts_waiting_on_the_furniture_end_when_its_graph_takes_the_annotation() {
+            let (mut link, _, token) = waiting_for("Ring", "ChimeKey");
+            link.animation_wait_started(token, playing(5.3));
+            let (_root, mut objects) = chime_objects(WAITER, Some(PICKUP));
+            let mut sim = player_seated_in(WAITER, "Ring", SEAT_SECONDS_PAST_THE_MARKER);
+
+            advance_animated_objects(
+                vec![],
+                &mut sim,
+                &mut objects,
+                &mut link,
+                &mut AutoAnim::from_env(),
+                true,
+                whole_frame(CAPPED_STEP),
+                tick_by_the_world_step,
+            );
+
+            assert_eq!(run(&mut link), [message("False")]);
+        }
+
+        #[test]
+        fn the_graph_takes_the_event_before_its_own_tick_of_that_frame() {
+            let (mut link, _, _) = waiting_for("Ring", "ChimeKey");
+            let (_root, mut objects) = chime_objects(WAITER, Some(PICKUP));
+            let mut sim = player_seated_in(WAITER, "Ring", SEAT_SECONDS_PAST_THE_MARKER);
+
+            advance_animated_objects(
+                vec![],
+                &mut sim,
+                &mut objects,
+                &mut link,
+                &mut AutoAnim::from_env(),
+                true,
+                whole_frame(CAPPED_STEP),
+                |objects, _| (0..30).for_each(|_| objects.tick(0.1)),
+            );
+
+            assert_eq!(
+                raised_markers(&mut objects),
+                ["SoundPlay.Chime", "ChimeKey"],
+                "the frame's own tick ran the clip the event started to its end"
+            );
+        }
+
+        /// Notifies the name of each event it hears: `SoundPlay.Chime` of itself and `Ring` of the
+        /// player.
+        fn chime_order_watcher() -> ObjectBuilder {
+            script("ChimeOrderWatcher")
+                .parent("ObjectReference")
+                .function(
+                    func("OnInit")
+                        .local("player", "Actor")
+                        .global_call("Game", "GetPlayer", "player", vec![])
+                        .method(
+                            "RegisterForAnimationEvent",
+                            id("self"),
+                            "::nonevar",
+                            vec![id("self"), string("SoundPlay.Chime")],
+                        )
+                        .method(
+                            "RegisterForAnimationEvent",
+                            id("self"),
+                            "::nonevar",
+                            vec![id("player"), string("Ring")],
+                        ),
+                )
+                .function(
+                    func("OnAnimationEvent")
+                        .param("akSource", "ObjectReference")
+                        .param("asEventName", "String")
+                        .global_call(
+                            "Debug",
+                            "Notification",
+                            "::nonevar",
+                            vec![id("asEventName")],
+                        ),
+                )
+        }
+
+        #[test]
+        fn the_scripts_hear_the_graphs_marker_before_the_players_name_in_that_frame() {
+            let mut link = link_with(base_types().add(chime_order_watcher()));
+            load(
+                &mut link,
+                &cell(&[WAITER], &[(WAITER, "ChimeOrderWatcher")]),
+            );
+            run(&mut link);
+            let (_root, mut objects) = chime_objects(WAITER, Some(PICKUP));
+            let mut sim = player_seated_in(WAITER, "Ring", SEAT_SECONDS_PAST_THE_MARKER);
+
+            advance_animated_objects(
+                vec![],
+                &mut sim,
+                &mut objects,
+                &mut link,
+                &mut AutoAnim::from_env(),
+                true,
+                whole_frame(CAPPED_STEP),
+                tick_by_the_world_step,
+            );
+            let lost = objects.take_lost();
+            let markers = objects.take_markers();
+            link.link.follow_frame(&mut sim, lost, markers);
+
+            assert_eq!(
+                run(&mut link),
+                [message("SoundPlay.Chime"), message("Ring")]
+            );
+        }
+
+        /// What `graph_events_for` logged for `candidates`, called once per entry of `calls`.
+        fn filter_log(
+            objects: &AnimatedObjects,
+            calls: &[Vec<GraphEvent>],
+            level: tracing::Level,
+        ) -> Vec<String> {
+            use crate::rendering::script_link::furniture_annotations::graph_events_for;
+            let log = LinkLog::default();
+            let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+                tracing_subscriber::registry(),
+                log.clone(),
+            );
+            tracing::subscriber::with_default(subscriber, || {
+                for candidates in calls {
+                    graph_events_for(candidates.clone(), objects, &[PICKUP]);
+                }
+            });
+            log.lines_at(level)
+        }
+
+        #[test]
+        fn a_dropped_candidate_for_furniture_without_a_graph_is_said_once_per_reference() {
+            let (_root, objects) = chime_objects(WAITER, None);
+            let asked = from_the_player(WAITER, "Ring");
+
+            let lines = filter_log(&objects, &[asked.clone(), asked], tracing::Level::DEBUG);
+
+            let said: Vec<_> = lines
+                .iter()
+                .filter(|line| line.contains("runs no behavior graph"))
+                .collect();
+            assert_eq!(said.len(), 1, "{lines:?}");
+            assert!(said[0].contains(WAITER), "{said:?}");
+        }
+
+        #[test]
+        fn a_dropped_candidate_for_a_graph_that_is_no_forward_target_is_said_once_per_reference() {
+            let (_root, objects) = chime_objects(WAITER, Some(CHIME_PROJECT));
+            let asked = from_the_player(WAITER, "Ring");
+
+            let lines = filter_log(&objects, &[asked.clone(), asked], tracing::Level::INFO);
+
+            let said: Vec<_> = lines
+                .iter()
+                .filter(|line| line.contains("is no forward target"))
+                .collect();
+            assert_eq!(said.len(), 1, "{lines:?}");
+            assert!(said[0].contains(CHIME_PROJECT), "{said:?}");
+        }
+
+        #[test]
+        fn a_dropped_name_that_is_no_event_of_the_graph_is_said_once_per_reference_and_name() {
+            let (_root, objects) = chime_objects(WAITER, Some(PICKUP));
+
+            let lines = filter_log(
+                &objects,
+                &[
+                    from_the_player(WAITER, "Nope"),
+                    from_the_player(WAITER, "Nope"),
+                    from_the_player(WAITER, "Other"),
+                ],
+                tracing::Level::DEBUG,
+            );
+
+            let said: Vec<_> = lines
+                .iter()
+                .filter(|line| line.contains("is no event of its graph"))
+                .collect();
+            assert_eq!(said.len(), 2, "{lines:?}");
+            assert!(
+                said[0].contains("Nope") && said[1].contains("Other"),
+                "{said:?}"
+            );
+        }
+
+        /// 0.9 s of fixed steps: past the marker, inside the one second seat clip.
+        const STEPS_INSIDE_THE_SEAT_CLIP: usize = 54;
+
+        #[test]
+        fn a_marker_raised_once_reaches_the_furniture_graph_exactly_once() {
+            use crate::sim::test_world::tick;
+            let (_root, mut objects) = chime_objects(WAITER, Some(PICKUP));
+            let mut sim = player_seated_in(WAITER, "Ring", 0.0);
+
+            let mut log = Vec::new();
+            for _ in 0..STEPS_INSIDE_THE_SEAT_CLIP {
+                tick(&mut sim, 1);
+                log.extend(frame_logged(&mut sim, &mut objects));
+            }
+
+            let deliveries: Vec<_> = log
+                .iter()
+                .filter(|line| {
+                    line.contains("took the event 'Ring'")
+                        || line.contains("ignored the event 'Ring'")
+                })
+                .collect();
+            assert_eq!(deliveries.len(), 1, "{log:?}");
+            assert!(deliveries[0].contains("took"), "{deliveries:?}");
         }
 
         /// A frame longer than the simulation's cap of 4 fixed steps of 1/60 s.
