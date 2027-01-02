@@ -14,6 +14,8 @@ use super::state::QuestState;
 use super::{QuestSystem, WorldInputs};
 use crate::assets::db::quests::{LogEntry, Quest};
 use crate::conditions::evaluate_on;
+use crate::diag::events::stage_line;
+use crate::diag::{Channel, emit_event};
 use crate::utils::warn_once;
 
 /// Why a stage is set, which decides how a stage done before is treated.
@@ -166,6 +168,7 @@ impl QuestSystem {
             );
             return;
         }
+        emit_event(Channel::Stages, &stage_line(key, index, source));
         state.stages_done.insert(index);
         let entries = quest
             .stages

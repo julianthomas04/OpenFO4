@@ -29,5 +29,6 @@ mod real_first_quest;
 mod real_install;
 mod real_story;
 mod seam;
+mod stage_log;
 mod stages;
 mod story;

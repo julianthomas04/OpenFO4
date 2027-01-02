@@ -1318,3 +1318,92 @@ fn an_anti_aliased_edge_on_the_wrist_screen_blends_on_the_encoded_values() {
         "{red} against {expected}"
     );
 }
+
+mod close_log {
+    use winit::keyboard::KeyCode;
+
+    use super::*;
+    use crate::diag::Channel;
+    use crate::diag::test_support::{infos, only, with_config};
+
+    fn closing(
+        act: impl FnOnce(&mut PipBoyScreen, &PipBoySnapshot<'_>),
+    ) -> (Vec<String>, Vec<PipBoyAction>) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut screen = screen(dir.path());
+        let model = populated_model();
+        let snapshot = PipBoySnapshot {
+            model: &model,
+            clock: crate::sim::WorldClock::fixture().date(),
+            vitals: vitals(),
+        };
+        let logged = infos(|| act(&mut screen, &snapshot));
+        (logged, screen.take_actions())
+    }
+
+    #[test]
+    fn a_dispatched_close_logs_the_key_table_source() {
+        let _guard = with_config(only(Channel::PipboyClose));
+
+        let (logged, actions) =
+            closing(|screen, snapshot| screen.dispatch(ShellInput::Close, snapshot));
+
+        assert_eq!(logged, ["pipboy-close: source=key-table"]);
+        assert_eq!(actions, [PipBoyAction::Close]);
+    }
+
+    #[test]
+    fn request_close_logs_the_tab_release_source() {
+        let _guard = with_config(only(Channel::PipboyClose));
+
+        let (logged, actions) = closing(PipBoyScreen::request_close);
+
+        assert_eq!(logged, ["pipboy-close: source=tab-release"]);
+        assert_eq!(actions, [PipBoyAction::Close]);
+    }
+
+    #[test]
+    fn the_escape_key_logs_the_key_table_source() {
+        let _guard = with_config(only(Channel::PipboyClose));
+
+        let (logged, actions) =
+            closing(|screen, snapshot| screen.handle_key(KeyCode::Escape, true, snapshot));
+
+        assert_eq!(logged, ["pipboy-close: source=key-table"]);
+        assert_eq!(actions, [PipBoyAction::Close]);
+    }
+
+    #[test]
+    fn a_key_that_is_not_a_close_logs_nothing() {
+        let _guard = with_config(only(Channel::PipboyClose));
+
+        let (logged, actions) =
+            closing(|screen, snapshot| screen.handle_key(KeyCode::KeyA, true, snapshot));
+
+        assert_eq!(logged, Vec::<String>::new());
+        assert_eq!(actions, []);
+    }
+
+    #[test]
+    fn a_close_the_screen_takes_for_itself_logs_nothing_and_pushes_no_action() {
+        let _guard = with_config(only(Channel::PipboyClose));
+
+        let (logged, actions) = closing(|screen, snapshot| {
+            screen.show(Screen::PerkChart, None);
+            screen.dispatch(ShellInput::Close, snapshot);
+        });
+
+        assert_eq!(logged, Vec::<String>::new());
+        assert_eq!(actions, []);
+    }
+
+    #[test]
+    fn with_the_channel_off_the_close_still_happens_silently() {
+        let _guard = with_config(crate::diag::DiagnosticsConfig::default());
+
+        let (logged, actions) = closing(PipBoyScreen::request_close);
+
+        assert_eq!(logged, Vec::<String>::new());
+        assert_eq!(actions, [PipBoyAction::Close]);
+    }
+}

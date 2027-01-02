@@ -44,6 +44,8 @@ use self::tab::{InputResult, ShellRequest, Tab, TabContext};
 use self::world_map_texture::{WorldMapImage, WorldMapTextureError};
 use crate::assets::layout;
 use crate::assets::pipboy_art::{ArtLibrary, ArtManifestError};
+use crate::diag::events::{CloseSource, pipboy_close_line};
+use crate::diag::{Channel, emit_event};
 use crate::rendering::egui_pass::{EguiPass, EguiTarget};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
@@ -436,14 +438,14 @@ impl PipBoyScreen {
             None => self.input.translate(event, &fit),
         };
         for input in translated.inputs {
-            self.dispatch(input, snapshot);
+            self.dispatch_from(input, CloseSource::KeyTable, snapshot);
         }
         translated.consumed
     }
 
     pub fn handle_key(&mut self, code: KeyCode, pressed: bool, snapshot: &PipBoySnapshot<'_>) {
         if let Some(input) = input::translate_key(code, pressed, false) {
-            self.dispatch(input, snapshot);
+            self.dispatch_from(input, CloseSource::KeyTable, snapshot);
         }
     }
 
@@ -454,7 +456,23 @@ impl PipBoyScreen {
         }
     }
 
+    /// Dispatches an input the key table made, which is what drivers and tests replay.
     pub fn dispatch(&mut self, input: ShellInput, snapshot: &PipBoySnapshot<'_>) {
+        self.dispatch_from(input, CloseSource::KeyTable, snapshot);
+    }
+
+    /// The Pip-Boy key was released with the menu open: a close the tab may take first.
+    pub fn request_close(&mut self, snapshot: &PipBoySnapshot<'_>) {
+        self.dispatch_from(ShellInput::Close, CloseSource::TabRelease, snapshot);
+    }
+
+    /// `source` names what a `Close` came from, for the diagnostics.
+    fn dispatch_from(
+        &mut self,
+        input: ShellInput,
+        source: CloseSource,
+        snapshot: &PipBoySnapshot<'_>,
+    ) {
         let modal = self.active_tab_is_modal();
         match input {
             ShellInput::Nav(nav_input) => self.dispatch_nav(nav_input, modal, snapshot),
@@ -468,6 +486,7 @@ impl PipBoyScreen {
                         self.nav.close_perk_chart();
                     } else {
                         self.actions.push(PipBoyAction::Close);
+                        emit_event(Channel::PipboyClose, &pipboy_close_line(source));
                     }
                 }
             }
@@ -908,7 +927,7 @@ impl PipBoy {
     /// The Pip-Boy key was released with the menu open: offers it to the tab as its cancel key,
     /// and closes the menu when the tab ignores it.
     pub fn request_close(&mut self, snapshot: &PipBoySnapshot<'_>) {
-        self.screen.dispatch(ShellInput::Close, snapshot);
+        self.screen.request_close(snapshot);
     }
 
     /// Lets the Pip-Boy track window events it does not own while closed (the cursor).

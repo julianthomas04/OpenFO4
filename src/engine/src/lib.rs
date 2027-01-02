@@ -11,6 +11,7 @@ pub mod assets;
 pub mod audio;
 pub mod bethesda_space;
 pub mod conditions;
+pub(crate) mod diag;
 pub mod footsteps;
 pub mod game_flow;
 #[cfg(test)]

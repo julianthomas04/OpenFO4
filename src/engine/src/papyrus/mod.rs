@@ -28,6 +28,9 @@ mod library;
 mod link;
 mod machine;
 pub mod name;
+mod native_arg_trace;
+#[cfg(test)]
+mod native_arg_trace_tests;
 mod natives;
 mod object;
 pub mod opcode;

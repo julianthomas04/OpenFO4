@@ -6,14 +6,20 @@ use crate::sim::RayHit;
 
 pub(super) const AIM_TRACE_TARGET: &str = "openfo4::aim_trace";
 
-fn target_name(target: AimTarget) -> String {
+/// The kind of target the E key sees, `None` for nothing: the text after `aimed:` in the
+/// activate line.
+pub(super) fn aim_kind(target: AimTarget) -> Option<String> {
     match target {
-        AimTarget::Nothing => "Nothing".to_owned(),
-        AimTarget::Activatable => "Activatable".to_owned(),
-        AimTarget::Container(_) => "Container".to_owned(),
-        AimTarget::Grabbable(_) => "Grabbable".to_owned(),
-        AimTarget::Item { body, .. } => format!("Item({body:?})"),
+        AimTarget::Nothing => None,
+        AimTarget::Activatable => Some("Activatable".to_owned()),
+        AimTarget::Container(_) => Some("Container".to_owned()),
+        AimTarget::Grabbable(_) => Some("Grabbable".to_owned()),
+        AimTarget::Item { body, .. } => Some(format!("Item({body:?})")),
     }
+}
+
+fn target_name(target: AimTarget) -> String {
+    aim_kind(target).unwrap_or_else(|| "Nothing".to_owned())
 }
 
 fn aim_line(ref_id: Option<&str>, target: &str, dist: Option<f32>) -> String {
@@ -63,6 +69,24 @@ mod tests {
         entity: EntityId(5),
         body: ItemBody::Carriable,
     };
+
+    #[test]
+    fn aim_kind_names_every_target_but_nothing() {
+        assert_eq!(aim_kind(AimTarget::Nothing), None);
+        assert_eq!(
+            aim_kind(AimTarget::Activatable).as_deref(),
+            Some("Activatable")
+        );
+        assert_eq!(
+            aim_kind(AimTarget::Container(EntityId(5))).as_deref(),
+            Some("Container")
+        );
+        assert_eq!(
+            aim_kind(AimTarget::Grabbable(EntityId(5))).as_deref(),
+            Some("Grabbable")
+        );
+        assert_eq!(aim_kind(ITEM).as_deref(), Some("Item(Carriable)"));
+    }
 
     #[test]
     fn the_line_names_ref_target_kind_and_distance() {
