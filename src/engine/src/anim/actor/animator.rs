@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use glam::Vec3;
+
 use super::bindings::GraphBindings;
 use super::furniture::{
     EXIT_REQUEST_EVENT, FORCE_FIRST_PERSON, FurniturePhase, forces_first_person,
@@ -8,6 +10,7 @@ use super::furniture::{
 use super::furniture_entry::{
     EntryRefusal, FurnitureEntry, check_entered_clip, compile_furniture, entry_in,
 };
+use super::furniture_motion::furniture_displacement;
 use super::inputs::{ActorCommand, LocomotionSignals};
 use super::loadout::{
     DrawSync, FurnitureRequest, GraphState, Loadout, SlotAction, SwapFade, SwapRequest, SwapTarget,
@@ -17,8 +20,8 @@ use super::outputs::{self, ActorEvent, WeaponStance};
 use super::swap::{StartOrder, StartPass};
 use crate::anim::behavior::format::VariableType;
 use crate::anim::behavior::{
-    ActiveClip, AnimOutput, AnnotationFilter, BehaviorInstance, BehaviorResolver, CompiledBehavior,
-    EventId, NameTable, SwapBlend, SwapError, Value, VariableError, VariableId,
+    ActiveClip, AnimOutput, AnnotationFilter, BehaviorInstance, BehaviorResolver, ClipSource,
+    CompiledBehavior, EventId, NameTable, SwapBlend, SwapError, Value, VariableError, VariableId,
 };
 use crate::anim::skeleton::{Skeleton, Trs};
 use crate::anim::subgraphs::{
@@ -62,8 +65,10 @@ pub enum AnimatorError {
 /// for (unarmed, weapon, Pip-Boy) when the graphs allow it, and reports what the animation did as
 /// [`ActorEvent`]s. The pose is the last tick's.
 ///
-/// Root motion is not applied: the horizontal translation of every root joint stays at its rest
-/// value (the actor's collision body leads), the vertical part animates. Model space is Y-up.
+/// The pose's root joints keep their rest horizontal translation and only animate vertically: the
+/// actor's collision body leads. The one exception to the body leading is furniture: while it holds
+/// the swap slot, the root motion table of its clip moves the body, reported by
+/// [`Self::take_root_motion`] and never in the pose. Model space is Y-up.
 pub struct ActorAnimator {
     instance: BehaviorInstance,
     assets: AnimatorAssets,
@@ -75,6 +80,10 @@ pub struct ActorAnimator {
     /// Graphs whose load report was logged.
     reported_graphs: HashSet<String>,
     current_pose: Vec<Trs>,
+    /// What the furniture clip's root motion table asks of the body since it was last taken.
+    root_motion: Vec3,
+    /// The clip, by its name in the pack, that the furniture graph in the swap slot enters.
+    furniture_enter_clip: Option<Arc<str>>,
     /// Rest translation of every joint without a parent.
     roots: Vec<(usize, glam::Vec3)>,
     active_state_path: Vec<Arc<str>>,
@@ -120,6 +129,8 @@ impl ActorAnimator {
             draw_sync: None,
             reported_graphs: HashSet::new(),
             current_pose: rest,
+            root_motion: Vec3::ZERO,
+            furniture_enter_clip: None,
             roots: root_joints(&skeleton),
             active_state_path: Vec::new(),
             movement_types,
@@ -201,6 +212,11 @@ impl ActorAnimator {
             events,
         );
 
+        self.root_motion += furniture_displacement(
+            &output.root_motion,
+            self.loadout.furniture_slot_phase(),
+            self.furniture_enter_clip.as_deref(),
+        );
         self.current_pose.clone_from(&output.local_pose);
         for &(joint, rest) in &self.roots {
             let translation = &mut self.current_pose[joint].translation;
@@ -226,6 +242,20 @@ impl ActorAnimator {
             .annotations
             .iter()
             .map(|annotation| annotation.text.as_str())
+    }
+
+    /// How far the root motion table of the furniture's clip asks the body to move since the last
+    /// call, as (x, up, z) in engine units along the model's right, up and backward axes; zero
+    /// unless furniture holds the slot. Ticks that nobody took the displacement after add up.
+    pub fn take_root_motion(&mut self) -> Vec3 {
+        std::mem::take(&mut self.root_motion)
+    }
+
+    /// The clip the furniture graph in the swap slot enters, by its name in the pack: the
+    /// single-play clip its entry rule names, where it binds.
+    #[cfg(test)]
+    pub fn furniture_enter_clip(&self) -> Option<&str> {
+        self.furniture_enter_clip.as_deref()
     }
 
     /// The local pose of the last tick.
@@ -370,9 +400,13 @@ impl ActorAnimator {
         request: &SwapRequest,
     ) -> Result<Option<Arc<str>>, AnimatorError> {
         let chosen = self.choose_graph(&request.target)?;
-        let then_send = match &request.target {
-            SwapTarget::Furniture(_) => Some(self.furniture_entry_event(&chosen.graph)?),
-            _ => request.then_send.map(Arc::from),
+        let (then_send, enter_clip) = match &request.target {
+            SwapTarget::Furniture(_) => {
+                let entry = self.furniture_entry_for_swap(&chosen.graph)?;
+                let enter_clip = self.entered_clip_name(&chosen, entry.entered_clip.as_deref());
+                (Some(entry.event), enter_clip)
+            }
+            _ => (request.then_send.map(Arc::from), None),
         };
         let blend = match (request.fade, &then_send) {
             (SwapFade::EntryTransition, Some(event)) => SwapBlend::EntryTransition(event),
@@ -380,6 +414,7 @@ impl ActorAnimator {
             (SwapFade::Linear(seconds), _) => SwapBlend::Linear(seconds),
         };
         self.swap_in_chosen(&chosen, blend)?;
+        self.furniture_enter_clip = enter_clip;
         if let (SwapTarget::Furniture(_), Some(event)) = (&request.target, &then_send) {
             tracing::debug!(
                 "sim: furniture graph {}: entered by '{event}'",
@@ -430,14 +465,27 @@ impl ActorAnimator {
         )
     }
 
-    /// The event that enters the furniture graph `graph`.
-    fn furniture_entry_event(&mut self, graph: &str) -> Result<Arc<str>, AnimatorError> {
+    /// What the entry rule derives from the furniture graph `graph`, refused the way the swap
+    /// refuses it.
+    fn furniture_entry_for_swap(&mut self, graph: &str) -> Result<FurnitureEntry, AnimatorError> {
         self.furniture_entry_in(graph)
-            .map(|entry| entry.event)
             .map_err(|refusal| AnimatorError::FurnitureEntryRefused {
                 graph: graph.to_owned(),
                 refusal,
             })
+    }
+
+    /// The name in the pack of the clip the raw animation name `entered` binds to in the graph
+    /// `chosen`, bound the way the graph's clip generators bind it; `None` where the entry plays
+    /// no clip, or none that binds.
+    fn entered_clip_name(
+        &mut self,
+        chosen: &ChosenGraph,
+        entered: Option<&str>,
+    ) -> Option<Arc<str>> {
+        let bound =
+            SubgraphClips::new(self.assets.clips.as_mut(), &chosen.anim_paths).clip(entered?)?;
+        Some(Arc::from(bound.clip.name()))
     }
 
     fn swap_in(&mut self, target: &SwapTarget, blend: SwapBlend<'_>) -> Result<(), AnimatorError> {

@@ -448,6 +448,18 @@ impl Loadout {
         self.slot = overlay;
     }
 
+    /// The furniture phase while the furniture's graph is the one in the swap slot, which is when
+    /// its clips are the ones that play there; [`FurniturePhase::Inactive`] while another graph
+    /// holds the slot, even if furniture is already asked for. The furniture's entry transition
+    /// takes no time (see `furniture_entry`), so its graph shows at full weight from the swap on.
+    pub fn furniture_slot_phase(&self) -> FurniturePhase {
+        if self.slot == Slot::Furniture {
+            self.furniture.phase()
+        } else {
+            FurniturePhase::Inactive
+        }
+    }
+
     pub fn furniture_phase(&self) -> FurniturePhase {
         match (self.furniture, &self.furniture_wanted) {
             (FurnitureProgress::Inactive, Some(_)) => FurniturePhase::Starting,

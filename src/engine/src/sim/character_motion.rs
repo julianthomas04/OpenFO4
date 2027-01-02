@@ -23,6 +23,9 @@ pub(super) const GRAVITY_FALL: f32 = 126.89;
 /// Terminal velocity: engine safety net, no vanilla equivalent found (~29 m/s, reached after
 /// ~1.6 s of free fall).
 pub(super) const MAX_FALL_SPEED: f32 = 200.0;
+/// The controller's `normal_nudge_factor`: the nudge along the normal of a surface the character
+/// touches, which lifts a character resting on the ground on every move.
+pub(super) const NORMAL_NUDGE_FACTOR: f32 = 1.0e-4;
 
 /// The collision capsule of a character, the same in every posture. It lies in the frame of the
 /// body position: the straight segment between the rounded ends, as it stands at yaw 0 (the body
@@ -263,6 +266,8 @@ pub(super) struct Movement {
     pub effective: EffectiveCharacterMovement,
     /// The colliders of NPC bodies the movement ran into, each as often as the controller met it.
     pub npc_body_hits: Vec<ColliderHandle>,
+    /// All colliders the movement ran into, each as often as the controller met it.
+    pub touched: Vec<ColliderHandle>,
 }
 
 /// A point the capsule rests on.
@@ -299,7 +304,7 @@ impl CharacterMotion {
                 max_slope_climb_angle: limits.max_slope_climb,
                 min_slope_slide_angle: limits.min_slope_slide,
                 snap_to_ground: Some(CharacterLength::Absolute(limits.snap_len)),
-                normal_nudge_factor: 1.0e-4,
+                normal_nudge_factor: NORMAL_NUDGE_FACTOR,
             },
         }
     }
@@ -484,6 +489,11 @@ impl CharacterMotion {
                 max_height: CharacterLength::Absolute(self.limits.step_up + soles_sag),
                 ..autostep
             }),
+            snap_to_ground: if self.occupies_furniture() {
+                None
+            } else {
+                self.controller.snap_to_ground
+            },
             ..self.controller
         };
         let movement = self.move_capsule(&controller, scene, start, desired, dt);
@@ -515,6 +525,35 @@ impl CharacterMotion {
         self.move_capsule(&free, scene, start, delta, dt)
     }
 
+    #[cfg(test)]
+    pub(super) fn clip_step_is_free(&self, scene: &MoverScene, start: Vec3, end: Vec3) -> bool {
+        let delta = end - start;
+        let length = delta.length();
+        length <= super::mover_scene::ZERO_DESIRED
+            || scene.queries(|queries| {
+                queries
+                    .cast_shape(
+                        &self.pose(start),
+                        delta / length,
+                        &self.capsule,
+                        ShapeCastOptions {
+                            target_distance: self.limits.offset,
+                            stop_at_penetration: false,
+                            max_time_of_impact: length,
+                            compute_impact_geometry_on_penetration: true,
+                        },
+                    )
+                    .is_none()
+            })
+    }
+
+    #[cfg(test)]
+    pub(super) fn clip_floor_height(scene: &MoverScene, center: Vec3) -> Option<f32> {
+        let ray = Ray::new(center, Vec3::NEG_Y);
+        let (_, distance) = scene.queries(|queries| queries.cast_ray(&ray, f32::MAX, false))?;
+        Some(center.y - distance)
+    }
+
     /// One collide-and-slide of the capsule from `start` through `scene`. Every move of a
     /// character goes through here.
     fn move_capsule(
@@ -526,6 +565,7 @@ impl CharacterMotion {
         dt: f32,
     ) -> Movement {
         let mut npc_body_hits = Vec::new();
+        let mut touched = Vec::new();
         let effective = scene.queries(|queries| {
             controller.move_shape(
                 dt,
@@ -534,6 +574,7 @@ impl CharacterMotion {
                 &self.pose(start),
                 desired,
                 |collision| {
+                    touched.push(collision.handle);
                     if scene.physics().is_npc_body_collider(collision.handle) {
                         npc_body_hits.push(collision.handle);
                     }
@@ -543,6 +584,7 @@ impl CharacterMotion {
         Movement {
             effective,
             npc_body_hits,
+            touched,
         }
     }
 
@@ -1036,6 +1078,83 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A little above its rest on the ground, within the window the controller snaps from.
+    const FLOATING_ABOVE_REST: f32 = 0.04;
+
+    fn floating_above_the_ground() -> Vec3 {
+        let rest = center_above_feet(12.6, limits().offset);
+        Vec3::new(FACE_X - 50.0, rest + FLOATING_ABOVE_REST, Z)
+    }
+
+    #[test]
+    fn a_standing_character_that_floats_a_little_above_the_ground_is_snapped_onto_it() {
+        let physics = world_with_block(1.0);
+        let movement = motion(2.5, 12.6).move_within_step_limit(
+            &physics,
+            floating_above_the_ground(),
+            Vec3::ZERO,
+            FIXED_DT,
+            true,
+            0.0,
+        );
+
+        assert!(
+            (movement.effective.translation.y + FLOATING_ABOVE_REST).abs() < 0.01,
+            "{}",
+            movement.effective.translation
+        );
+    }
+
+    #[test]
+    fn a_character_that_occupies_furniture_is_not_snapped_onto_the_ground() {
+        let physics = world_with_block(1.0);
+        let mut seated = motion(2.5, 12.6);
+        seated.occupy_furniture(Some(OccupiedFurniture { colliders: None }));
+
+        let movement = seated.move_within_step_limit(
+            &physics,
+            floating_above_the_ground(),
+            Vec3::ZERO,
+            FIXED_DT,
+            true,
+            0.0,
+        );
+
+        assert_eq!(movement.effective.translation, Vec3::ZERO);
+    }
+
+    /// The nudge of the controller's defaults, the value the character's controller is meant to
+    /// keep.
+    const CONTROLLER_DEFAULT_NUDGE: f32 = 1.0e-4;
+    const NUDGE_TOLERANCE: f32 = 1.0e-5;
+
+    #[test]
+    fn a_character_pressed_into_the_ground_is_lifted_by_the_controllers_nudge_and_by_nothing_else()
+    {
+        let physics = world_with_block(1.0);
+        let press = |nudge: Option<f32>| {
+            let mut seated = motion(2.5, 12.6);
+            seated.occupy_furniture(Some(OccupiedFurniture { colliders: None }));
+            if let Some(nudge) = nudge {
+                seated.controller.normal_nudge_factor = nudge;
+            }
+            let rest = Vec3::new(FACE_X - 50.0, center_above_feet(12.6, limits().offset), Z);
+            let into_the_ground = Vec3::new(0.0, -0.5, 0.0);
+            seated
+                .move_within_step_limit(&physics, rest, into_the_ground, FIXED_DT, true, 0.0)
+                .effective
+                .translation
+                .y
+        };
+
+        let lift = press(None) - press(Some(0.0));
+
+        assert!(
+            (lift - CONTROLLER_DEFAULT_NUDGE).abs() < NUDGE_TOLERANCE,
+            "the nudge lifted the body by {lift}"
+        );
     }
 
     #[test]

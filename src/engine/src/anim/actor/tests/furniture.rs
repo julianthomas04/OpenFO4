@@ -13,12 +13,12 @@ use super::furniture_entry::{
 use super::{
     Actor, ActorAnimator, AnimatorAssets, DT, FIRST_PERSON_BINDINGS, FURNITURE,
     FURNITURE_EXIT_POSE, FURNITURE_EXIT_REQUEST, FURNITURE_EXIT_SECONDS, FURNITURE_MIDPOINT,
-    FURNITURE_POSE, FURNITURE_SEAT_POSE, FURNITURE_SECONDS, FURNITURE_START_AT_ONCE, GUN,
-    GUN_READY, PIPBOY, PIPBOY_UP, UNARMED, UNARMED_ENTRY_SECONDS, UNARMED_IDLE,
-    WEAPON_ENTRY_SECONDS, WeaponDraws, actor_of, actor_with, actor_with_furniture_graph, arm_clip,
-    assert_arm, compiled, count, equip, furniture_clip, furniture_graph,
-    furniture_graph_entered_on, gun_graph, pipboy_graph, root_graph, seat_actor, selector_of,
-    standing, unarmed_graph, unarmed_idle_clip,
+    FURNITURE_POSE, FURNITURE_SEAT_POSE, FURNITURE_SECONDS, FURNITURE_START_AT_ONCE,
+    FURNITURE_TABLE_UP, FURNITURE_TABLE_X, FURNITURE_TABLE_Z, GUN, GUN_READY, PIPBOY, PIPBOY_UP,
+    UNARMED, UNARMED_ENTRY_SECONDS, UNARMED_IDLE, WEAPON_ENTRY_SECONDS, WeaponDraws, actor_of,
+    actor_whose_furniture_clip_lasts, actor_with, actor_with_furniture_graph, arm_clip, assert_arm,
+    compiled, count, equip, furniture_clip, furniture_graph, furniture_graph_entered_on, gun_graph,
+    pipboy_graph, root_graph, seat_actor, selector_of, standing, unarmed_graph, unarmed_idle_clip,
 };
 use crate::anim::actor::furniture_entry::{ClipBindFault, EntryRefusal};
 use crate::anim::actor::{
@@ -78,6 +78,147 @@ fn names_per_tick(actor: &mut Actor, seconds: f32, commands: &[ActorCommand]) ->
 
 fn names(ticks: &[Vec<String>]) -> Vec<&str> {
     ticks.iter().flatten().map(String::as_str).collect()
+}
+
+/// What the table of the furniture clip asked of the body in one tick.
+fn moved_by(actor: &mut Actor, commands: &[ActorCommand]) -> Vec3 {
+    actor.idle(DT, commands);
+    actor.animator.take_root_motion()
+}
+
+#[test]
+fn the_furniture_clip_moves_the_actor_by_its_table_only_while_the_furniture_holds_the_slot() {
+    let mut actor = furniture_actor();
+    assert_eq!(
+        moved_by(&mut actor, &[]),
+        Vec3::ZERO,
+        "before the furniture"
+    );
+
+    let mut total = moved_by(&mut actor, &[enter()]);
+    while phase(&actor) != FurniturePhase::Ended {
+        total += moved_by(&mut actor, &[]);
+        assert!(
+            total.length() < 10.0,
+            "the table moved the body past its end: {total}"
+        );
+    }
+    let table_end = Vec3::new(FURNITURE_TABLE_X, FURNITURE_TABLE_UP, FURNITURE_TABLE_Z);
+    assert!(
+        total.abs_diff_eq(table_end, 1e-4),
+        "{total} against {table_end}"
+    );
+    assert_eq!(
+        moved_by(&mut actor, &[]),
+        Vec3::ZERO,
+        "the clip holds its end"
+    );
+
+    moved_by(&mut actor, &[ActorCommand::LeaveFurniture]);
+    actor.idle_until("the furniture graph to leave the slot", |actor| {
+        phase(actor) == FurniturePhase::Inactive
+    });
+    assert_eq!(moved_by(&mut actor, &[]), Vec3::ZERO, "after the furniture");
+}
+
+#[test]
+fn the_table_of_a_clip_another_graph_plays_while_the_furniture_waits_for_the_slot_moves_nothing() {
+    let mut actor = furniture_actor();
+    actor.idle(1.5, &[ActorCommand::PipboyOpen]);
+    let mut total = moved_by(&mut actor, &[ActorCommand::PipboyClose, enter()]);
+    let mut waited_for_the_lowering = false;
+    while phase(&actor) != FurniturePhase::Ended {
+        let lowering = actor
+            .animator
+            .active_clip_states()
+            .iter()
+            .any(|clip| clip.name.as_deref() == Some("Down"));
+        waited_for_the_lowering |= lowering && phase(&actor) == FurniturePhase::Starting;
+        total += moved_by(&mut actor, &[]);
+        assert!(
+            total.length() < 10.0,
+            "a table moved the body past the furniture's: {total}"
+        );
+    }
+
+    assert!(
+        waited_for_the_lowering,
+        "the Pip-Boy's lowering clip played while the furniture waited"
+    );
+    let table_end = Vec3::new(FURNITURE_TABLE_X, FURNITURE_TABLE_UP, FURNITURE_TABLE_Z);
+    assert!(
+        total.abs_diff_eq(table_end, 1e-4),
+        "{total} against {table_end}"
+    );
+}
+
+#[test]
+fn the_clip_the_furniture_entry_plays_is_named_while_the_furniture_holds_the_slot_and_not_after() {
+    let mut actor = furniture_actor();
+    actor.idle(DT, &[]);
+    assert_eq!(actor.animator.furniture_enter_clip(), None, "before");
+
+    actor.idle(DT, &[enter()]);
+    assert_eq!(
+        actor.animator.furniture_enter_clip(),
+        Some("Furniture"),
+        "the single-play clip of the entered state"
+    );
+
+    actor.idle_until("the furniture clip to end", |actor| {
+        phase(actor) == FurniturePhase::Ended
+    });
+    actor.idle(DT, &[ActorCommand::LeaveFurniture]);
+    actor.idle_until("the furniture graph to leave the slot", |actor| {
+        phase(actor) == FurniturePhase::Inactive
+    });
+    assert_eq!(actor.animator.furniture_enter_clip(), None, "after");
+}
+
+#[test]
+fn a_furniture_that_seats_in_a_loop_has_no_enter_clip() {
+    let mut actor = seat_actor();
+    actor.idle(DT, &[enter()]);
+    actor.idle(0.5, &[]);
+
+    assert_eq!(actor.animator.furniture_enter_clip(), None);
+}
+
+#[test]
+fn the_tick_that_reaches_the_end_of_a_clip_between_two_ticks_still_moves_the_actor() {
+    let mut actor = actor_whose_furniture_clip_lasts(FURNITURE_SECONDS + 0.5 * DT);
+
+    let mut total = moved_by(&mut actor, &[enter()]);
+    while phase(&actor) != FurniturePhase::Ended {
+        total += moved_by(&mut actor, &[]);
+        assert!(
+            total.length() < 10.0,
+            "the table moved the body past its end: {total}"
+        );
+    }
+
+    let table_end = Vec3::new(FURNITURE_TABLE_X, FURNITURE_TABLE_UP, FURNITURE_TABLE_Z);
+    assert!(
+        total.abs_diff_eq(table_end, 1e-4),
+        "{total} against {table_end}"
+    );
+}
+
+#[test]
+fn what_nobody_took_adds_up_over_the_ticks() {
+    let mut actor = furniture_actor();
+
+    actor.idle(DT, &[enter()]);
+    actor.idle_until("the furniture clip to end", |actor| {
+        phase(actor) == FurniturePhase::Ended
+    });
+
+    let table_end = Vec3::new(FURNITURE_TABLE_X, FURNITURE_TABLE_UP, FURNITURE_TABLE_Z);
+    let total = actor.animator.take_root_motion();
+    assert!(
+        total.abs_diff_eq(table_end, 1e-4),
+        "{total} against {table_end}"
+    );
 }
 
 #[test]

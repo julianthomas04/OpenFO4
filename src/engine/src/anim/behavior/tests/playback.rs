@@ -174,6 +174,59 @@ fn a_bone_switch_overlays_each_child_on_its_bones() {
     assert_close(arm_x(&output), 9.0);
 }
 
+/// A bone switch over a default that moves `Root` at one unit per second and a child on `Arm`
+/// that moves it at two.
+fn bone_switch_of_two_ramps() -> (BehaviorFile, TestClips) {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let body_clip = graph.clip("BodyClip", "Body.hkx", "looping");
+    let arm_clip = graph.clip("ArmClip", "Arm.hkx", "looping");
+    let arm_only = graph.node(
+        "hkbBoneWeightArray",
+        None,
+        json!({ "boneWeights": { "Arm": 1.0 } }),
+    );
+    let arm_data = graph.node(
+        "BSBoneSwitchGeneratorBoneData",
+        None,
+        json!({ "generator": arm_clip, "boneWeights": arm_only }),
+    );
+    let switch = graph.node(
+        "BSBoneSwitchGenerator",
+        Some("Switch"),
+        json!({ "defaultGenerator": body_clip, "children": [arm_data] }),
+    );
+    let arm_ramp = Clip::new(
+        "Arm".to_owned(),
+        1.0,
+        Cycle::Loop,
+        vec![x_track("Arm", vec![0.0, 1.0], vec![0.0, 2.0])],
+        vec![],
+    )
+    .unwrap();
+    (
+        graph.file(switch),
+        TestClips::default()
+            .with("Body.hkx", ramp_clip("Body", 1.0))
+            .with("Arm.hkx", arm_ramp),
+    )
+}
+
+#[test]
+fn a_bone_switch_plays_its_default_generator_on() {
+    let (file, mut clips) = bone_switch_of_two_ramps();
+    let mut instance = instance(&file, &mut clips);
+    tick(&mut instance, 0.1);
+    assert_close(root_x(&tick(&mut instance, 0.2)), 0.3);
+}
+
+#[test]
+fn a_bone_switch_plays_the_generator_of_each_child_on() {
+    let (file, mut clips) = bone_switch_of_two_ramps();
+    let mut instance = instance(&file, &mut clips);
+    tick(&mut instance, 0.1);
+    assert_close(arm_x(&tick(&mut instance, 0.2)), 0.6);
+}
+
 #[test]
 fn the_raised_names_list_the_graph_events_before_the_annotations() {
     let mut graph = Graph::new("Behaviors/Test.hkx");

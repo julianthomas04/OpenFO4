@@ -422,3 +422,63 @@ fn the_placement_in_furniture_logs_an_empty_list_and_furniture_without_loaded_co
     assert!(lines[0].contains("as well: []"), "{lines:?}");
     assert!(lines[0].contains("colliders: None"), "{lines:?}");
 }
+
+#[test]
+fn tiny_furniture_clip_steps_do_not_push_out_of_a_foreign_slab() {
+    let limit = super::mover_scene::ZERO_DESIRED;
+    let at_limit = Vec3::X * limit;
+    assert_eq!(at_limit.length(), limit);
+    let mut boundary = seated(&[slab_over_the_seat(), far_away()], Some(1), SEAT);
+    tick(&mut boundary, 2);
+    let start = boundary.player.pos;
+    boundary
+        .player
+        .slide_by(&mut boundary.physics, at_limit, super::FIXED_DT);
+    assert_eq!(
+        boundary.player.pos.to_array().map(f32::to_bits),
+        start.to_array().map(f32::to_bits)
+    );
+
+    let mut free = seated(&[far_away()], Some(0), SEAT + Vec3::Y * 20.0);
+    tick(&mut free, 2);
+    let start = free.player.pos;
+    free.player
+        .slide_by(&mut free.physics, Vec3::Y * limit * 2.0, super::FIXED_DT);
+    assert!(free.player.pos.y > start.y);
+
+    let mut failures = Vec::new();
+    for size in [1.0e-5, 1.0e-7] {
+        for direction in [Vec3::Y, -Vec3::Y, Vec3::X] {
+            let mut sim = seated(&[slab_over_the_seat(), far_away()], Some(1), SEAT);
+            tick(&mut sim, 2);
+            let start = sim.player.pos;
+            let delta = direction * size;
+            for _ in 0..60 {
+                sim.player
+                    .slide_by(&mut sim.physics, delta, super::FIXED_DT);
+            }
+            let moved = sim.player.pos - start;
+            if moved.length() > (delta * 60.0).length() {
+                failures.push((size, direction, moved));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "clip steps exceeded: {failures:?}");
+}
+
+#[test]
+fn furniture_clip_step_above_controller_limit_still_moves() {
+    let mut sim = seated(&[far_away()], Some(0), SEAT + Vec3::Y * 20.0);
+    tick(&mut sim, 2);
+    let start = sim.player.pos;
+    for _ in 0..60 {
+        sim.player
+            .slide_by(&mut sim.physics, Vec3::Y * 1.1e-5, super::FIXED_DT);
+    }
+    let distance = sim.player.pos.y - start.y;
+    // At this height the spacing is 2^-19; each addition rounds by at most half a ULP.
+    let tolerance = 60.0 * f32::EPSILON * 16.0 / 2.0;
+    assert!((distance - 60.0 * 1.1e-5).abs() <= tolerance, "{distance}");
+    assert_eq!(sim.player.pos.x, start.x);
+    assert_eq!(sim.player.pos.z, start.z);
+}
