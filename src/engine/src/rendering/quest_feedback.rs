@@ -8,6 +8,8 @@ use super::game_text::non_blank;
 use super::quest_sounds;
 use crate::assets::db::DbClient;
 use crate::audio::{AudioBackend, AudioSystem, HudSoundEvent};
+use crate::diag::events::quest_sound_line;
+use crate::diag::{Channel, emit_event};
 use crate::sim::{ObjectiveFlags, QuestKey, QuestNotice, SimWorld};
 use crate::utils::warn_once;
 
@@ -182,6 +184,9 @@ impl QuestFeedback {
             .into_iter()
             .for_each(show_line);
         let released = self.release_sounds(produced.sounds, world_shown);
+        for event in &released {
+            emit_event(Channel::QuestSound, &quest_sound_line(event));
+        }
         if let Some(audio) = audio {
             for event in released {
                 audio.play_hud_event(event);
@@ -820,6 +825,72 @@ mod tests {
             as_text(&feedback.release(vec![arc("second")], true)),
             ["second"]
         );
+    }
+
+    mod sound_log {
+        use kira::backend::mock::MockBackend;
+
+        use super::*;
+        use crate::diag::test_support::{infos, only, with_config};
+        use crate::diag::{Channel, DiagnosticsConfig};
+
+        fn dispatch_without_audio(
+            feedback: &mut QuestFeedback,
+            notices: &[QuestNotice],
+            world_shown: bool,
+        ) {
+            feedback.dispatch::<MockBackend>(notices, &visible_fake(), world_shown, |_| {}, None);
+        }
+
+        #[test]
+        fn released_sounds_are_logged_in_order_without_audio() {
+            let _guard = with_config(only(Channel::QuestSound));
+            let mut feedback = QuestFeedback::new(texts());
+
+            let logged = infos(|| {
+                dispatch_without_audio(&mut feedback, &[started(), log_updated()], true);
+            });
+
+            assert_eq!(
+                logged,
+                [
+                    "quest-sound: event=QuestStarted",
+                    "quest-sound: event=QuestUpdated"
+                ]
+            );
+        }
+
+        #[test]
+        fn held_sounds_log_when_released_not_when_produced() {
+            let _guard = with_config(only(Channel::QuestSound));
+            let mut feedback = QuestFeedback::new(texts());
+
+            let hidden = infos(|| {
+                dispatch_without_audio(&mut feedback, &[started(), log_updated()], false);
+            });
+            let shown = infos(|| dispatch_without_audio(&mut feedback, &[], true));
+
+            assert_eq!(hidden, Vec::<String>::new());
+            assert_eq!(
+                shown,
+                [
+                    "quest-sound: event=QuestStarted",
+                    "quest-sound: event=QuestUpdated"
+                ]
+            );
+        }
+
+        #[test]
+        fn with_the_channel_off_no_sound_line() {
+            let _guard = with_config(DiagnosticsConfig::default());
+            let mut feedback = QuestFeedback::new(texts());
+
+            let logged = infos(|| {
+                dispatch_without_audio(&mut feedback, &[started(), log_updated()], true);
+            });
+
+            assert_eq!(logged, Vec::<String>::new());
+        }
     }
 }
 

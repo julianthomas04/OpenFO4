@@ -14,6 +14,7 @@ use super::code::{Arith, Comparison, Dest, Instr, Operand, Place, Search};
 use super::events::Delivery;
 use super::machine::{ErrorKind, Machine};
 use super::name::Name;
+use super::native_arg_trace::CallSummary;
 use super::natives::{CallRequest, CallTarget, NativeCall, NativeOutcome};
 use super::object::{FormHandle, Instance, InstanceId};
 use super::scheduler::{Fatal, Frame, LatentToken, RunContext, Stack, StackState, Step};
@@ -694,16 +695,7 @@ impl Machine {
     /// debug level when the native is bound, else at warn level only, marked unbound. Only with
     /// `OPENFO4_PAPYRUS_TRACE_CALLS`; the lines carry the log's own timestamp.
     fn trace_native_call(&self, stack: &Stack, native: &FunctionDef, bound: bool) {
-        let (caller, host) = stack.frames.last().map_or_else(
-            || (String::from("?"), String::from("?")),
-            |frame| {
-                let host = match &frame.self_value {
-                    Value::Object(object) => self.world.forms.get(object.form).identity.key.clone(),
-                    _ => String::from("-"),
-                };
-                (frame.function.qualified_name(), host)
-            },
-        );
+        let (caller, host) = self.caller_and_host(stack);
         if bound {
             tracing::debug!(
                 target: super::LOG_TARGET,
@@ -721,6 +713,48 @@ impl Machine {
         }
     }
 
+    /// The function making the call as `Script.Function` and the key of the form its script is
+    /// on, `?` when no function is running and `-` when the script is on no form.
+    fn caller_and_host(&self, stack: &Stack) -> (String, String) {
+        stack.frames.last().map_or_else(
+            || (String::from("?"), String::from("?")),
+            |frame| {
+                let host = match &frame.self_value {
+                    Value::Object(object) => self.form_key(*object),
+                    _ => String::from("-"),
+                };
+                (frame.function.qualified_name(), host)
+            },
+        )
+    }
+
+    fn form_key(&self, object: ObjectValue) -> String {
+        self.world.forms.get(object.form).identity.key.clone()
+    }
+
+    /// Logs the arguments of a watched native call (`natives` of `OPENFO4_DIAG`).
+    fn trace_native_arguments(&self, stack: &Stack, callee: &Callee, args: &[Value], bound: bool) {
+        let Some(_) = self
+            .arg_trace
+            .as_ref()
+            .filter(|trace| trace.watches(&callee.function))
+        else {
+            return;
+        };
+        let (caller, host) = self.caller_and_host(stack);
+        let line = super::native_arg_trace::NativeArgTrace::line(
+            &CallSummary {
+                native: &callee.function,
+                bound,
+                caller: &caller,
+                host: &host,
+                self_value: &callee.self_value,
+                args,
+            },
+            &|object| self.form_key(object),
+        );
+        crate::diag::emit_event(crate::diag::Channel::Natives, &line);
+    }
     fn call_native(
         &mut self,
         stack: &mut Stack,
@@ -734,6 +768,7 @@ impl Machine {
         if self.trace_calls {
             self.trace_native_call(stack, function, native.is_some());
         }
+        self.trace_native_arguments(stack, callee, args, native.is_some());
         let Some(native) = native else {
             self.record_unbound(&function.script, &function.name);
             self.write(stack, dest, function.return_type.default_value())?;

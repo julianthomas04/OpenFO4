@@ -37,6 +37,7 @@ mod flow_input;
 pub mod foot_surface;
 pub mod fps;
 pub mod frame_capture;
+mod frame_diagnostics;
 pub mod free_list;
 pub mod frustum;
 mod furniture_seat;
@@ -168,6 +169,8 @@ use crate::audio::{
 };
 use crate::bethesda_space::UNITS_FROM_ENGINE;
 use crate::conditions::GameTime;
+use crate::diag::events::{ActivateOutcome, KeyPress, Synthetic};
+use crate::diag::frame::FrameTrace;
 use crate::game_flow::{GameFlow, Phase, SpawnLocation, SpawnPlace, StartMode};
 use crate::rendering::first_person::player::FirstPersonPlayer;
 use crate::rendering::water::ssr::constants::Surroundings;
@@ -868,6 +871,8 @@ pub struct State {
     /// The prompt of the item or locked container aimed at, built once per aimed entity.
     prompt_cache: AimPromptCache,
     aim_trace: aim_log::AimTrace,
+    /// The per-frame channels of `OPENFO4_DIAG`.
+    frame_trace: FrameTrace,
     /// The entrances of the walk-in (automatic) load doors; their sources are keys of
     /// `teleports`.
     walk_in: WalkInTriggers,
@@ -1538,14 +1543,21 @@ impl State {
 
     /// E went down or up in walk mode: activates the aimed door, or grabs or drops a body.
     fn handle_activate_key(&mut self, is_pressed: bool, is_repeat: bool, is_synthetic: bool) {
+        let press = KeyPress {
+            pressed: is_pressed,
+            repeat: is_repeat,
+        };
         if !script_controls::activating_allowed(self.disabled_controls) {
+            self.trace_press(true, press, &ActivateOutcome::ScriptDisabled);
             return;
         }
         if !carry_key_counts(self.carry_controls_live(), is_repeat, is_synthetic) {
+            self.trace_dropped_activate(press, Synthetic(is_synthetic));
             return;
         }
         let carrying = self.sim.carried().is_some();
         let aim = self.aim_target();
+        self.trace_aim_press(press, carrying, aim);
         let action = self.grab_input.activate_key(is_pressed, carrying, aim);
         self.apply_grab_action(action);
     }
@@ -2719,6 +2731,7 @@ impl State {
             pipboy_catalog,
             prompt_cache: AimPromptCache::default(),
             aim_trace: aim_log::AimTrace::default(),
+            frame_trace: FrameTrace::from_config(&crate::diag::config()),
             walk_in,
             pending_teleport: spawn_target,
             auto_activate: AutoActivate::from_env(AUTO_ACTIVATE_COOLDOWN_FRAMES),
@@ -4867,6 +4880,7 @@ impl State {
         self.advance_fov_adjust(dt);
         self.follow_pipboy_wrist(followed);
         self.follow_carry_outcome();
+        self.trace_frame_diagnostics(dt, world_dt);
         // After the camera follows the player: placement needs this frame's eye and look direction.
         self.auto_characters.tick(
             || self.sim.player_eye().is_some(),
@@ -5657,12 +5671,18 @@ impl State {
         is_repeat: bool,
         is_synthetic: bool,
     ) {
+        let press = KeyPress {
+            pressed: is_pressed,
+            repeat: is_repeat,
+        };
         if self.loading_screen_preview_open() {
             self.handle_preview_key(code, is_pressed, is_repeat);
+            self.trace_key_press(code, press, &ActivateOutcome::Preview);
             return;
         }
         if !self.flow.gameplay_input_enabled() {
             self.handle_menu_key(code, is_pressed, is_repeat);
+            self.trace_key_press(code, press, &ActivateOutcome::InputOff);
             return;
         }
         let pipboy_key = pipboy::input::open_key_press(code, is_pressed, is_repeat);
@@ -5680,6 +5700,7 @@ impl State {
                 };
                 let feedback = self.container_menu.handle_key(event, &mut world);
                 self.take_container_menu_feedback(feedback);
+                self.trace_key_press(code, press, &ActivateOutcome::ContainerScreen);
                 return;
             }
             Some(key_routes::MenuRoute::OpenPipBoy(open)) => {

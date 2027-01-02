@@ -9,6 +9,7 @@ use crate::random::RandomSource;
 use super::events::Delivery;
 use super::library::{Library, LoadError};
 use super::name::Name;
+use super::native_arg_trace::NativeArgTrace;
 use super::natives::NativeTable;
 use super::object::{FormHandle, Instance, InstanceId, World};
 use super::properties::{self, PropertyInput};
@@ -37,6 +38,9 @@ pub(crate) struct Machine {
     /// Whether every native call is logged (`OPENFO4_PAPYRUS_TRACE_CALLS`, read when the machine
     /// is built); see `Machine::trace_native_call`.
     pub trace_calls: bool,
+    /// The natives whose arguments are logged (`natives` of `OPENFO4_DIAG`, read when the machine
+    /// is built); see `Machine::call_native`.
+    pub arg_trace: Option<NativeArgTrace>,
     pub random: Box<dyn RandomSource>,
     pub diagnostics: Diagnostics,
 }
@@ -257,6 +261,7 @@ impl Machine {
             clock_scope: None,
             finished: Vec::new(),
             trace_calls: crate::utils::env_flag("OPENFO4_PAPYRUS_TRACE_CALLS", false),
+            arg_trace: NativeArgTrace::from_config(&crate::diag::config()),
             random,
             diagnostics: Diagnostics::default(),
         }
