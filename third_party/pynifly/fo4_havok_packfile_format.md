@@ -147,7 +147,7 @@ Six `hkArray` slots (16 bytes each) plus 16 bytes padding:
 | 0x20 | motion properties | 0x40 | 1 per motion entry (dynamic only) |
 | 0x30 | motion cinfo | 0x70 | 1 per motion entry (dynamic only) |
 | 0x40 | BodyCInfo | 0x60 | num_bodies |
-| 0x50 | constraint cinfo | 0x18 | num_constraints (0 unless ragdoll) |
+| 0x50 | constraint cinfo | 0x18 | num_constraints (0 without constraints) |
 | 0x60 | shape refs (ShapeEntry) | 0x10 | num_bodies |
 | 0x70 | (padding) | - | - |
 
@@ -157,8 +157,8 @@ motion properties (0x20) and motion cinfo (0x30) entries. Per entry, motion prop
 hold `linearDamping` at +0x18 and `angularDamping` at +0x1C (f32); motion cinfo holds the
 motion-properties index (u16 at +0x00) and `inverseMass` (f32 at +0x04). BodyCInfo holds
 the motion index at +0x0C; an index past the motion array means a fixed body. Constraint
-cinfo: data pointer at +0x00 (global fixup to an `hkpRagdollConstraintData` or
-`hkpLimitedHingeConstraintData`, ...), body A (child) at +0x08, body B (parent) at +0x0C.
+cinfo: data pointer at +0x00 (global fixup to an `hkpRagdollConstraintData`,
+`hkpLimitedHingeConstraintData` or `hkpHingeConstraintData`, ...), body A (child) at +0x08, body B (parent) at +0x0C.
 
 Each `hkArray` is 16 bytes:
 

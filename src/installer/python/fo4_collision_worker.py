@@ -1041,7 +1041,7 @@ def process_nif(nif_path: Path, out_path: Path) -> Optional[SidecarResult]:
             built = _build_ragdoll(nif_path, blocks, parent_of, body_owners, pid, hk, body_shapes, len(bodies))
         except DECODE_ERRORS as e:
             _report_problem(f"{nif_path}: ragdoll bodies of physics system {pid} undecodable", e)
-            complete = False
+            complete = complete and not names_supported_class
             continue
         if built is None:
             continue

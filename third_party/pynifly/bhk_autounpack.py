@@ -1600,8 +1600,8 @@ def parse_physics_system_bodies(data: bytes) -> Optional[PhysicsSystemBodies]:
             constraints.append(_read_constraint(data, class_name, data_start + gf[1], child, parent))
         except (ValueError, struct.error) as e:
             problems.append(f"constraint {i} ({class_name}): {e}")
-    problems.extend(f"{_count_phrase(count)}: unsupported type {class_name}"
-                    for class_name, count in unsupported.items())
+    problems[:0] = [f"{_count_phrase(count)}: unsupported type {class_name}"
+                    for class_name, count in unsupported.items()]
     problems.extend(f"{_count_phrase(count)} ({class_name}): attached to the world, not representable"
                     for class_name, count in world_attached.items())
     body_arr_rel = fixups[psd_rel + PSD_BODY_CINFO]
