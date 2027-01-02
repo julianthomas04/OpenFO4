@@ -481,7 +481,7 @@ impl RagdollManager {
                         .get(index)
                         .and_then(|handle| world.bodies.get(*handle))
                         .map(|body| *body.position())
-                        .filter(|pose| finite(pose))
+                        .filter(finite)
                 };
                 let parent = pose(joint.parent);
                 let child = pose(joint.child);

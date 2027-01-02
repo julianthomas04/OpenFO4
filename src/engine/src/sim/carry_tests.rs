@@ -2,7 +2,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use super::carry::{View, throw_speed};
 use super::physics::test_support::box_shape;
