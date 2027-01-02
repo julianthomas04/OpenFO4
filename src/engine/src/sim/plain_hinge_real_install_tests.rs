@@ -1,6 +1,6 @@
-//! The plain hinge models of an installation become the bodies
-//! and joints of their sidecars in the sim, and a player running at the default pace gets through the
-//! two-leaf gate. Ignored by default: they need the conversion with extractor version 5.
+//! The plain hinge models of an installation become the bodies and joints of their sidecars in the
+//! sim, and a player running at the default pace gets through the two-leaf gate. Ignored by default:
+//! they need the conversion with extractor version 5.
 //!
 //! The models, the base objects placing them and the cells holding those are found at run time;
 //! the route walk selects its gate by reference.
@@ -123,16 +123,16 @@ fn plain_hinge_models_placed_in_interiors_build_the_bodies_and_hinges_of_their_s
 
 const GATE_REFERENCE: &str = "02FE24:Fallout4.esm";
 const CENTER_LINE_FRACTION: f32 = 0.5;
-const FLANK_LINE_OFFSET: f32 = 0.15;
+const FLANK_LINE_DISTANCE_FROM_CENTER_FRACTION: f32 = 0.15;
 const LINES_ACROSS_OPENING: [f32; 3] = [
-    CENTER_LINE_FRACTION - FLANK_LINE_OFFSET,
+    CENTER_LINE_FRACTION - FLANK_LINE_DISTANCE_FROM_CENTER_FRACTION,
     CENTER_LINE_FRACTION,
-    CENTER_LINE_FRACTION + FLANK_LINE_OFFSET,
+    CENTER_LINE_FRACTION + FLANK_LINE_DISTANCE_FROM_CENTER_FRACTION,
 ];
-const START_LEAF_LENGTHS: f32 = 2.0;
-const BEYOND_PLANE_LEAF_LENGTHS: f32 = 2.0;
-const HOLD_SETTLING_MARGIN_SECONDS: f32 = 1.0;
-const REST_SETTLING_SECONDS: f32 = 7.0;
+const START_DISTANCE_FOR_ACCELERATION_IN_LEAF_LENGTHS: f32 = 2.0;
+const WALK_DISTANCE_BEYOND_GATE_IN_LEAF_LENGTHS: f32 = 2.0;
+const WALK_TIME_MARGIN_FOR_ACCELERATION_SECONDS: f32 = 1.0;
+const REST_TIME_FOR_SETTLING_SECONDS: f32 = 7.0;
 
 fn ticks_of(seconds: f32) -> u32 {
     (seconds / FIXED_DT).ceil() as u32
@@ -242,6 +242,7 @@ struct RestContact {
     normal: Vec3,
     model: String,
     reference: String,
+    static_pass: bool,
 }
 
 fn contacts_in_direction(
@@ -256,9 +257,9 @@ fn contacts_in_direction(
     let mut contacts = Vec::new();
     for (handle, _) in world.colliders.iter() {
         let only_this = |candidate: ColliderHandle, _: &_| candidate == handle;
-        for mut filter in [
-            mover_scene_query_filter(true, true),
-            sim.physics.player_dynamic_filter(),
+        for (mut filter, static_pass) in [
+            (mover_scene_query_filter(true, true), true),
+            (sim.physics.player_dynamic_filter(), false),
         ] {
             filter.predicate = Some(&only_this);
             let Some((collider, hit)) = world.query_pipeline_with_filter(filter).cast_shape(
@@ -283,6 +284,7 @@ fn contacts_in_direction(
                 normal: hit.normal1,
                 model,
                 reference: reference.unwrap_or_else(|| "none".to_owned()),
+                static_pass,
             });
         }
     }
@@ -374,7 +376,8 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
                 .map(|fraction| {
                     free_floor(
                         &geometry,
-                        line_point(fraction) + side * length * START_LEAF_LENGTHS,
+                        line_point(fraction)
+                            + side * length * START_DISTANCE_FOR_ACCELERATION_IN_LEAF_LENGTHS,
                         search_height,
                     )
                 })
@@ -383,9 +386,9 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
                     starts.iter().all(|spawn| {
                         contacts_in_direction(
                             &geometry,
-                            *spawn + Vec3::Y * CENTER_ABOVE_FEET,
+                            *spawn + Vec3::Y * (CENTER_ABOVE_FEET + WALKING_LIMITS.step_up),
                             -side,
-                            length * START_LEAF_LENGTHS,
+                            length * START_DISTANCE_FOR_ACCELERATION_IN_LEAF_LENGTHS,
                         )
                         .iter()
                         .all(|contact| {
@@ -405,10 +408,14 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
     for (approach, starts) in sides {
         let direction = -approach;
         let yaw = direction.z.atan2(direction.x);
-        let run_seconds = length * (START_LEAF_LENGTHS + BEYOND_PLANE_LEAF_LENGTHS)
+        let run_seconds = length
+            * (START_DISTANCE_FOR_ACCELERATION_IN_LEAF_LENGTHS
+                + WALK_DISTANCE_BEYOND_GATE_IN_LEAF_LENGTHS)
             / PlayerMovement::default().standing.run.forward
-            + HOLD_SETTLING_MARGIN_SECONDS;
-        for (fraction, spawn) in LINES_ACROSS_OPENING.into_iter().zip(starts) {
+            + WALK_TIME_MARGIN_FOR_ACCELERATION_SECONDS;
+        for (line_index, (fraction, spawn)) in
+            LINES_ACROSS_OPENING.into_iter().zip(starts).enumerate()
+        {
             let mut sim = route_sim(&cell);
             let hinges = gate_hinges(&sim);
             let requirements = leaf_turn_requirements(
@@ -417,7 +424,19 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
                 spawn,
                 direction,
                 axis,
-                length * (START_LEAF_LENGTHS + BEYOND_PLANE_LEAF_LENGTHS),
+                length
+                    * (START_DISTANCE_FOR_ACCELERATION_IN_LEAF_LENGTHS
+                        + WALK_DISTANCE_BEYOND_GATE_IN_LEAF_LENGTHS),
+            );
+            let required_leaf_count = if line_index == LINES_ACROSS_OPENING.len() / 2 {
+                hinges.len()
+            } else {
+                1
+            };
+            assert!(
+                requirements.len() >= required_leaf_count,
+                "line {fraction}, approach {approach}: {} leaves overlap the closed path; need {required_leaf_count}",
+                requirements.len()
             );
             let mut turns: Vec<_> = requirements
                 .into_iter()
@@ -456,7 +475,7 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
                 );
             }
             hold(&mut sim, PlayerInput::default());
-            tick(&mut sim, ticks_of(REST_SETTLING_SECONDS));
+            tick(&mut sim, ticks_of(REST_TIME_FOR_SETTLING_SECONDS));
             let rest = position(&sim);
             tick(&mut sim, 1);
             let displacement = position(&sim).distance(rest);
@@ -468,19 +487,28 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
                 displacement <= WALKING_LIMITS.offset,
                 "line {fraction}: player did not rest at {rest}, displacement {displacement}"
             );
-            let contacts = contacts_in_direction(&sim, rest, direction, WALKING_LIMITS.offset);
+            let contact_band_including_controller_gap_variation =
+                WALKING_LIMITS.offset + WALKING_LIMITS.offset;
+            let minimum_facing_dot_for_non_sliding_surface = WALKING_LIMITS.min_slope_slide.sin();
+            let contacts = contacts_in_direction(
+                &sim,
+                rest,
+                direction,
+                contact_band_including_controller_gap_variation,
+            );
             let blocking = contacts.iter().filter(|contact| {
-                contact.normal.dot(-direction) > 0.0
+                contact.normal.dot(-direction) >= minimum_facing_dot_for_non_sliding_surface
                     && contact.normal.y.abs() < WALKING_LIMITS.max_slope_climb.cos()
             });
             let closest = blocking.clone().min_by(|a, b| a.gap.total_cmp(&b.gap));
             let other = blocking
-                .filter(|contact| contact.reference != GATE_REFERENCE)
+                .filter(|contact| contact.static_pass && contact.reference != GATE_REFERENCE)
                 .min_by(|a, b| a.gap.total_cmp(&b.gap));
             assert!(
                 other.is_some(),
-                "line {fraction}, approach {approach}: no non-gate blocking contact within {}, closest {:?}, rest {rest}",
-                WALKING_LIMITS.offset,
+                "line {fraction}, approach {approach}: no static non-gate blocking contact within {}, minimum facing dot {}, closest {:?}, rest {rest}",
+                contact_band_including_controller_gap_variation,
+                minimum_facing_dot_for_non_sliding_surface,
                 closest.map(|c| (&c.model, &c.reference, c.gap, c.normal))
             );
         }
