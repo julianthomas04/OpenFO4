@@ -608,11 +608,12 @@ fn log_furniture_placement(state: &PlayerState, physics: &PhysicsContext, marker
     );
 }
 
-pub(crate) fn step_player(
+pub(super) fn step_player(
     state: &mut PlayerState,
     input: &PlayerInput,
     physics: &mut PhysicsContext,
     dt: f32,
+    diagnostics: Option<&mut dynamic_contact::ContactTrace>,
 ) {
     state.launched = false;
     // 1. Pending spawn/teleport: wait for the destination cell's collision,
@@ -802,7 +803,14 @@ pub(crate) fn step_player(
     let allowed = {
         let _span = tracing::info_span!("sim_char_shove").entered();
         let shove_start = walk_start + Vec3::Y * movement.translation.y.max(0.0);
-        dynamic_contact::shove_and_slide(physics, &character, shove_start, horizontal, dt)
+        dynamic_contact::shove_and_slide(
+            physics,
+            &character,
+            shove_start,
+            horizontal,
+            dt,
+            diagnostics,
+        )
     };
 
     state.begin_step();
@@ -2251,7 +2259,7 @@ mod tests {
             } else {
                 PlayerInput::default()
             };
-            step_player(&mut sim.player, &input, &mut sim.physics, dt);
+            step_player(&mut sim.player, &input, &mut sim.physics, dt, None);
             if sim.player.launched {
                 launched_from = Some(before);
             }

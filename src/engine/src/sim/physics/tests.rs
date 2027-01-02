@@ -1080,6 +1080,18 @@ mod ragdoll {
     }
 
     #[test]
+    fn a_live_leaf_collider_is_attributed_to_its_reference_and_bone() {
+        let mut scene = Scene::with_sidecar(false, &two_leaves_on_plain_hinges());
+        run_ticks(&mut scene.context, 10);
+        let leaf = body_handle_at(&scene, -LEAF_SPACING, LEAF_HEIGHT);
+        let handle = scene.context.world.bodies[leaf].colliders()[0];
+        let collider = &scene.context.world.colliders[handle];
+        let (reference, bone) = scene.context.contact_identity(collider);
+        assert_eq!(reference.as_deref(), Some(SKELETON_REF));
+        assert_eq!(bone.as_deref(), Some("LeafA"));
+    }
+
+    #[test]
     fn restored_leaf_keeps_its_angle_relative_to_baked_rest() {
         let mut scene = Scene::with_sidecar(false, &two_leaves_on_plain_hinges());
         run_ticks(&mut scene.context, 10);

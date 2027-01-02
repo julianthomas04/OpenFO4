@@ -1000,6 +1000,9 @@ impl SimWorld {
             }
             let hinge_lines = crate::diag::enabled(crate::diag::Channel::PhysicsContact)
                 .then(|| self.physics.hinge_diagnostic_lines(self.physics_diag_step));
+            let mut contact_trace = hinge_lines
+                .as_ref()
+                .map(|_| dynamic_contact::ContactTrace::new(self.physics_diag_step));
             {
                 let _span = tracing::trace_span!("sim_player_step").entered();
                 self.player
@@ -1008,7 +1011,13 @@ impl SimWorld {
                             colliders: self.physics.packed_ref_key(reference),
                         }
                     }));
-                player::step_player(&mut self.player, &input, &mut self.physics, FIXED_DT);
+                player::step_player(
+                    &mut self.player,
+                    &input,
+                    &mut self.physics,
+                    FIXED_DT,
+                    contact_trace.as_mut(),
+                );
             }
             if let Some(hinge_lines) = hinge_lines {
                 use crate::diag::{Channel, emit_event, physics_contact::player_line};
@@ -1018,6 +1027,11 @@ impl SimWorld {
                 );
                 for line in hinge_lines {
                     emit_event(Channel::PhysicsContact, &line);
+                }
+                if let Some(trace) = contact_trace {
+                    for line in trace.lines {
+                        emit_event(Channel::PhysicsContact, &line);
+                    }
                 }
             }
             launched |= self.player.launched;

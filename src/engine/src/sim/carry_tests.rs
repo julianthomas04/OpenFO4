@@ -335,7 +335,14 @@ fn physics_diagnostics_do_not_change_player_or_body_state() {
         }
         {
             let _guard = with_config(only(Channel::PhysicsContact));
-            assert_eq!(infos(|| on.tick(super::FIXED_DT)).len(), 1);
+            let lines = infos(|| on.tick(super::FIXED_DT));
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line.starts_with("physics-player:"))
+                    .count(),
+                1
+            );
         }
         assert_eq!(off.player.pos, on.player.pos);
         assert_eq!(off.player.horizontal_vel, on.player.horizontal_vel);

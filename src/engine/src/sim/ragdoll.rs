@@ -444,6 +444,17 @@ pub(crate) struct RagdollManager {
 }
 
 impl RagdollManager {
+    pub(super) fn bone_for_body(&self, handle: RigidBodyHandle) -> Option<&str> {
+        self.live.values().find_map(|live| {
+            let index = live.bodies.iter().position(|body| *body == handle)?;
+            live.baked
+                .spec
+                .bodies
+                .get(index)
+                .map(|body| body.node.as_str())
+        })
+    }
+
     pub(super) fn hinge_diagnostic_lines(&self, world: &PhysicsWorld, step: u64) -> Vec<String> {
         use crate::diag::physics_contact::{hinge_angle, hinge_line};
 

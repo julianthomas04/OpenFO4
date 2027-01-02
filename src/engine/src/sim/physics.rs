@@ -429,6 +429,15 @@ fn touching_pairs<'a>(
 }
 
 impl PhysicsContext {
+    pub(super) fn contact_identity(&self, collider: &Collider) -> (Option<String>, Option<String>) {
+        let reference = self.ref_id_of(collider.user_data);
+        let bone = collider
+            .parent()
+            .and_then(|body| self.ragdolls.bone_for_body(body))
+            .map(str::to_owned);
+        (reference, bone)
+    }
+
     pub(super) fn hinge_diagnostic_lines(&self, step: u64) -> Vec<String> {
         self.ragdolls.hinge_diagnostic_lines(&self.world, step)
     }
