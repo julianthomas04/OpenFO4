@@ -322,6 +322,7 @@ fn physics_diagnostics_do_not_change_player_or_body_state() {
     use crate::diag::{Channel, DiagnosticsConfig};
     let make = || spawned_at(world_with(&[crate_prop(CRATE_AT, LIGHT_MASS)]), SPAWN_AT);
     let (mut off, mut on) = (make(), make());
+    let mut saw_contact = false;
     for step in 0..60 {
         let input = PlayerInput {
             move_dir: if step < 20 { Vec2::Y } else { Vec2::ZERO },
@@ -336,6 +337,9 @@ fn physics_diagnostics_do_not_change_player_or_body_state() {
         {
             let _guard = with_config(only(Channel::PhysicsContact));
             let lines = infos(|| on.tick(super::FIXED_DT));
+            saw_contact |= lines
+                .iter()
+                .any(|line| line.starts_with("physics-contact:"));
             assert_eq!(
                 lines
                     .iter()
@@ -354,6 +358,7 @@ fn physics_diagnostics_do_not_change_player_or_body_state() {
         assert_eq!(a.angvel, b.angvel);
         assert_eq!(a.sleeping, b.sleeping);
     }
+    assert!(saw_contact);
 }
 
 #[test]

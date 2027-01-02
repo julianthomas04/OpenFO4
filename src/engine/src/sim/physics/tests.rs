@@ -1113,7 +1113,7 @@ mod ragdoll {
             .unwrap()
             .parse()
             .unwrap();
-        assert!(angle.abs() > 0.1);
+        assert!(angle < -0.1);
         scene.context.remove_cell(NEIGHBOUR_CELL);
         scene
             .context

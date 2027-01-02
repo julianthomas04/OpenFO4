@@ -2,6 +2,7 @@ use glam::{Quat, Vec3};
 
 use crate::bethesda_space::{axes_from_engine, position_from_engine};
 
+#[derive(Clone, Copy)]
 pub(crate) enum ContactSource {
     Near,
     Sweep,
