@@ -224,6 +224,18 @@ class PlainHingeReaderTests(unittest.TestCase):
         self.assertEqual(system.problems, [f"constraint 0 ({HINGE}): frame columns are not orthonormal"])
 
 
+class ConstraintLimitDefectTests(unittest.TestCase):
+    def test_nan_friction_is_reported_as_a_limit_defect(self):
+        constraint = SimpleNamespace(child=1, parent=0, friction=math.nan, twist=None, plane=None,
+                                     hinge=None, cone_max=None)
+        self.assertEqual(worker._constraint_limit_defect(constraint), "constraint 1->0 has a NaN friction limit")
+
+    def test_missing_friction_on_a_plain_hinge_is_not_a_defect(self):
+        constraint = SimpleNamespace(child=1, parent=0, friction=None, twist=None, plane=None,
+                                     hinge=None, cone_max=None)
+        self.assertIsNone(worker._constraint_limit_defect(constraint))
+
+
 class ConstraintPreCheckTests(unittest.TestCase):
     def test_a_packfile_naming_any_constraint_class_is_looked_at(self):
         for class_name in (HINGE, LIMITED_HINGE, RAGDOLL, BALL_AND_SOCKET, PRISMATIC):

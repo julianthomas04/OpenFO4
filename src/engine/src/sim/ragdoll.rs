@@ -1701,9 +1701,37 @@ mod tests {
 
     #[test]
     fn joint_frames_are_scaled_with_the_placement() {
-        let mut moved = constraint(JointKind::LimitedHinge { range: [-1.0, 1.0] }, 0.0);
-        moved.frame_parent.translation = Vec3::new(0.0, 1.5, 0.0);
-        let joint = joint_for(&moved, 2.0);
-        assert_eq!(joint.local_frame1.translation, Vec3::new(0.0, 3.0, 0.0));
+        for kind in [
+            JointKind::Hinge,
+            JointKind::LimitedHinge { range: [-1.0, 1.0] },
+            JointKind::Ragdoll {
+                twist: [-0.5, 0.5],
+                plane: [-0.5, 0.5],
+                cone: None,
+            },
+        ] {
+            let mut moved = constraint(kind, 0.0);
+            moved.frame_parent = RigidFrame {
+                translation: Vec3::new(1.0, 2.0, 3.0),
+                rotation: Quat::from_rotation_x(0.3),
+            };
+            moved.frame_child = RigidFrame {
+                translation: Vec3::new(-4.0, 5.0, -6.0),
+                rotation: Quat::from_rotation_y(0.7),
+            };
+            let joint = joint_for(&moved, 2.0);
+            assert_eq!(joint.local_frame1, frame_pose(&moved.frame_parent, 2.0));
+            assert_eq!(joint.local_frame2, frame_pose(&moved.frame_child, 2.0));
+            assert_eq!(joint.local_frame1.translation, Vec3::new(2.0, 4.0, 6.0));
+            assert_eq!(joint.local_frame1.rotation, moved.frame_parent.rotation);
+            assert_eq!(joint.local_frame2.translation, Vec3::new(-8.0, 10.0, -12.0));
+            assert_eq!(joint.local_frame2.rotation, moved.frame_child.rotation);
+        }
+    }
+
+    #[test]
+    fn a_plain_hinge_disables_contacts_between_joined_bodies() {
+        let joint = joint_for(&constraint(JointKind::Hinge, 0.0), 1.0);
+        assert!(!joint.contacts_enabled);
     }
 }
