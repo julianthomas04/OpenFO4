@@ -122,6 +122,29 @@ pub struct CreatureRig {
 }
 
 impl CreatureRig {
+    pub fn skinned_attachment(
+        carrier: &CreatureRig,
+        path: &str,
+        gpu: &mut CharacterGpuContext,
+    ) -> Result<Self, CreatureLoadError> {
+        let body = read_skinned_attachment(path, &carrier.skeleton)?;
+        let mesh =
+            GpuSkinnedMesh::upload(&body, PartPolicy::Attachment(&[]), gpu).map_err(|source| {
+                CreatureLoadError::Body {
+                    path: path.to_owned(),
+                    source,
+                }
+            })?;
+        Ok(Self::assemble(
+            path.to_owned(),
+            carrier.skeleton.clone(),
+            carrier.rest_model_pose.clone(),
+            vec![mesh],
+            String::new(),
+            Vec::new(),
+        ))
+    }
+
     pub fn load(
         def: &CreatureDef,
         asset_root: &str,
@@ -383,6 +406,16 @@ impl CreatureRig {
     }
 }
 
+pub(crate) fn read_skinned_attachment(
+    path: &str,
+    skeleton: &Skeleton,
+) -> Result<SkinnedMesh, CreatureLoadError> {
+    SkinnedMesh::load(path, skeleton).map_err(|source| CreatureLoadError::Body {
+        path: path.to_owned(),
+        source,
+    })
+}
+
 fn release_mesh_textures(meshes: &[GpuSkinnedMesh], gpu: &mut CharacterGpuContext) {
     let references: Vec<_> = meshes
         .iter()
@@ -516,7 +549,65 @@ impl PropModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rendering::skinning::test_fixtures::{skeleton_glb, skinned_glb, write};
+    use crate::rendering::skinning::test_fixtures::{
+        skeleton_glb, skinned_glb, skinned_glb_with_binds, write,
+    };
+
+    #[test]
+    fn loaded_attachment_palette_tracks_live_pose() {
+        let dir = tempfile::tempdir().unwrap();
+        let nodes = r#"{"name":"Root","children":[1]},{"name":"JointB"}"#;
+        let skeleton_path = write(&dir, "skeleton.glb", &skeleton_glb(nodes));
+        let skeleton = load_skeleton(&skeleton_path).unwrap();
+        let binds = [
+            Mat4::from_translation(Vec3::X),
+            Mat4::from_translation(Vec3::Y * 2.0),
+        ];
+        let path = write(
+            &dir,
+            "attachment.glb",
+            &skinned_glb_with_binds(nodes, &[0, 1], &binds),
+        );
+        let mesh = read_skinned_attachment(&path, &skeleton).unwrap();
+        let gpu_mesh = GpuSkinnedMesh {
+            parts: Vec::new(),
+            inverse_binds: mesh.inverse_binds.clone(),
+            joint_reaches: vec![0.0; 2],
+        };
+        let rig = CreatureRig::assemble(
+            path,
+            skeleton,
+            vec![Mat4::IDENTITY; 2],
+            vec![gpu_mesh],
+            String::new(),
+            Vec::new(),
+        );
+        let poses = [
+            [
+                Mat4::from_translation(Vec3::Z),
+                Mat4::from_translation(Vec3::X * 3.0),
+            ],
+            [
+                Mat4::from_translation(Vec3::Y * 4.0),
+                Mat4::from_translation(Vec3::Z * 5.0),
+            ],
+        ];
+        for pose in poses {
+            let mut palette = Vec::new();
+            rig.write_palette(&pose, &mut palette);
+            for joint in 0..2 {
+                assert!(palette[joint].abs_diff_eq(pose[joint] * binds[joint], 1e-6));
+                let vertex = &mesh.parts[0].vertices[joint];
+                let skin = &mesh.parts[0].skin_vertices[joint];
+                let actual = palette[skin.joints[0] as usize]
+                    .transform_point3(Vec3::from_array(vertex.position));
+                let expected = (pose[joint] * binds[joint])
+                    .transform_point3(Vec3::from_array(vertex.position));
+                assert!(actual.abs_diff_eq(expected, 1e-6));
+                assert!((skin.weights[0] - 1.0).abs() < 1e-6);
+            }
+        }
+    }
 
     const PLAYER_NODES: &str =
         r#"{"name":"Root","children":[1]},{"name":"LArm_Hand","translation":[1,0,0]}"#;

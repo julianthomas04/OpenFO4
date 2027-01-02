@@ -1,5 +1,5 @@
-//! Keeps the weapon in the hand out of sight until its textures are ready, so the draw clip never
-//! shows it in stand-in textures.
+//! Keeps a model on the first-person body out of sight until its textures are ready, so it is never
+//! seen in stand-in textures.
 
 use std::time::Instant;
 
@@ -18,15 +18,16 @@ pub struct HeldTextures {
 }
 
 impl HeldTextures {
-    /// Whether the weapon whose textures are `handles` may be drawn at `now`. A weapon whose
-    /// textures are not ready after `TEXTURE_READY_DEADLINE` is reported to `residency` as broken,
-    /// as the world does for the cells it stages.
+    /// Whether the model whose textures are `handles` may be drawn at `now`. Textures that are not
+    /// ready after `TEXTURE_READY_DEADLINE` are reported to `residency` once, as the broken asset
+    /// `overdue` builds.
     pub fn may_draw(
         &mut self,
         handles: &[TextureHandle],
         residency: &mut TextureResidency,
         binding: &ViewBinding,
         now: Instant,
+        overdue: impl FnOnce(std::time::Duration, Vec<String>) -> BrokenAsset,
     ) -> bool {
         let readiness = handles
             .iter()
@@ -38,10 +39,7 @@ impl HeldTextures {
             FirstShow::Overdue => {
                 self.overdue_reported = true;
                 let waiting = unready_textures(residency, binding, handles.iter().copied());
-                residency.report_broken(BrokenAsset::HeldWeaponTexturesOverdue {
-                    waited: self.first_show.waited(),
-                    waiting,
-                });
+                residency.report_broken(overdue(self.first_show.waited(), waiting));
                 false
             }
         }
@@ -53,6 +51,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::rendering::first_person::weapon::weapon_textures_overdue;
     use crate::rendering::gpu_driven::MAX_TEXTURES;
     use crate::rendering::texture_streaming::ResidencyPolicy;
     use crate::rendering::texture_streaming::readiness::{MAX_WAIT_STEP, TEXTURE_READY_DEADLINE};
@@ -103,6 +102,7 @@ mod tests {
                 &mut self.residency,
                 &self.binding,
                 self.now,
+                weapon_textures_overdue,
             )
         }
 
@@ -144,10 +144,13 @@ mod tests {
     #[test]
     fn a_weapon_without_textures_may_be_drawn_at_once() {
         let mut rig = Rig::new();
-        assert!(
-            rig.held
-                .may_draw(&[], &mut rig.residency, &rig.binding, rig.now)
-        );
+        assert!(rig.held.may_draw(
+            &[],
+            &mut rig.residency,
+            &rig.binding,
+            rig.now,
+            weapon_textures_overdue
+        ));
     }
 
     #[test]
