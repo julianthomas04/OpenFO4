@@ -371,6 +371,14 @@ class UnsupportedClassReportTests(unittest.TestCase):
         self.assertEqual(result.stderr.count("\n"), 1)
         self.assertIn(f"1 constraint: unsupported type {PRISMATIC}", result.stderr)
 
+    def test_world_attached_class_is_reported_despite_many_other_constraint_problems(self):
+        skewed = Frame(columns=((2.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))
+        constraints = [hinge(1, 0, skewed, Frame())] * 6 + [ConstraintData(HINGE, 1, bhk.WORLD_BODY_ID)] * 2
+        result = process_system(anchor_and_leaf(), [Pose(), Pose()], constraints)
+        self.assertEqual(result.problems, 1)
+        self.assertEqual(result.stderr.count("\n"), 1)
+        self.assertIn(f"2 constraints ({HINGE}): attached to the world, not representable", result.stderr)
+
     def test_a_system_with_a_supported_class_and_a_defect_keeps_the_whole_nif_legacy(self):
         hinged = System(anchor_and_leaf(), [Pose(), Pose()], [ConstraintData(HINGE, 1, 0)])
         mixed = System(anchor_and_leaf(), [Pose(), Pose()],
