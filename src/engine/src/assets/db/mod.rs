@@ -1,5 +1,6 @@
 pub mod activators;
 pub mod addon_nodes;
+pub mod animated_objects;
 pub mod animation_sounds;
 pub mod armor_addons;
 pub mod cells;
@@ -152,6 +153,14 @@ impl DbClient {
             path: self.path.clone(),
             schema: self.schema,
         })
+    }
+
+    /// Returns the model path for an animated object's editor ID.
+    pub fn get_animated_object_model_path(
+        &self,
+        editor_id: &str,
+    ) -> Result<String, animated_objects::AnimatedObjectError> {
+        animated_objects::model_path(&self.conn, editor_id)
     }
 
     /// The loading screens with their location data, or `None` for a database converted before
