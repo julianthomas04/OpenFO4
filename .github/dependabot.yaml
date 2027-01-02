@@ -19,3 +19,5 @@ updates:
     target-branch: "development"
     schedule:
       interval: "weekly"
+    ignore:
+      - dependency-name: "dtolnay/rust-toolchain"
