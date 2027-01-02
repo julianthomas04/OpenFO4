@@ -258,35 +258,30 @@ Data for the PSD +0x30 array. Per-body mass and inertia tensor.
 | 0x24 | 4 | inertia_yy (float32) |
 | 0x28 | 4 | inertia_zz (float32) |
 
-## Constraint data objects
+## Plain hinge constraint data (hkpHingeConstraintData)
 
-Each constraint cinfo entry points at a constraint data object whose class name names
-the kind (`hkpRagdollConstraintData`, `hkpLimitedHingeConstraintData`,
-`hkpHingeConstraintData`, ...). The supported kinds start with the same two frames:
+A plain hinge constraint data object contains two frames:
 
 | Offset | Size | Field |
 |--------|------|-------|
 | 0x30 | 0x40 | child frame |
 | 0x70 | 0x40 | parent frame |
 
-A frame is three column vec4s (the columns of its rotation; column 0 is the twist or
-hinge axis) followed by a translation vec4, the pivot in the owning body's local space
-in metres. The columns are orthonormal with determinant +1.
+A frame is three column vec4s (the columns of its rotation; column 0 is the hinge axis)
+followed by a translation vec4, the pivot in the owning body's local space in metres.
+The columns are orthonormal with determinant +1.
 
-What follows the frames depends on the class:
+The object is 0xE0 bytes and holds nothing after the frames, so it has no friction and
+no limits.
 
-| Class | After the frames |
-|-------|------------------|
-| `hkpRagdollConstraintData` | friction f32 at 0x128, twist range at 0x138, cone (min, max) at 0x158, plane range at 0x178 |
-| `hkpLimitedHingeConstraintData` | friction f32 at 0xF0, hinge range (min, max) at 0xFC |
-| `hkpHingeConstraintData` | nothing: the object is 0xE0 bytes, so it has no friction and no limits |
-
-The plain hinge's size and layout are observed, not documented. The size is the distance
-between two such objects of one packfile; the limited hinge's friction and range offsets
-lie inside the object that follows. The frame offsets are confirmed by the pivots: mapped
-to the model through the bodies' rest poses, which come from the NIF's node transforms and
-not from the packfile, the child and parent pivots of a plain hinge meet within the
-converter's own pivot tolerance, which a reader at wrong offsets cannot achieve.
+The layout is observed, not documented. It was read from
+`Meshes\Interiors\Vault\Vault111\Rooms\V111GearRoomGate01.nif` with this directory's
+packfile reader. The object's size is the distance between two such objects in the file.
+The two frame offsets are the ones this reader has used for the limited hinge since the
+repository's first commit; their source is not recorded. They were confirmed by mapping
+the child and parent pivots through the bodies' rest poses, which come from the NIF's
+nodes, and finding that they meet. A later check of the converted files of all four
+models with plain hinges found matching axes and pivots.
 
 ## Shape Objects
 
