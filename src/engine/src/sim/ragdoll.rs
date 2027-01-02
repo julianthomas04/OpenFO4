@@ -485,7 +485,10 @@ impl RagdollManager {
                 };
                 let parent = pose(joint.parent);
                 let child = pose(joint.child);
-                let rest_parent = live.rest_world.get(joint.parent).filter(|pose| finite(pose));
+                let rest_parent = live
+                    .rest_world
+                    .get(joint.parent)
+                    .filter(|pose| finite(pose));
                 let rest_child = live.rest_world.get(joint.child).filter(|pose| finite(pose));
                 let angle = parent.zip(child).zip(rest_parent.zip(rest_child)).and_then(
                     |((parent, child), (rest_parent, rest_child))| {

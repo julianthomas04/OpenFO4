@@ -37,9 +37,7 @@ fn lines_convert_units_escape_names_and_report_invalid_values() {
         contact_line(9, None, None, ContactSource::Sweep, None, false, 0.0),
         "physics-contact: step=9 ref=none bone=none source=sweep normal=invalid blocked=false impulse=0.000000"
     );
-    assert!(
-        hinge_line(0, None, 0, None, None, None).contains("angle_deg=invalid axis=invalid")
-    );
+    assert!(hinge_line(0, None, 0, None, None, None).contains("angle_deg=invalid axis=invalid"));
 }
 
 #[test]
@@ -47,11 +45,9 @@ fn hinge_uses_signed_twist_relative_to_noncoincident_rest_frames() {
     let parent = Quat::from_rotation_y(0.7);
     let frame_parent = Quat::from_rotation_z(0.3);
     let frame_child = Quat::from_rotation_y(-0.2);
-    let rest_child =
-        parent * frame_parent * Quat::from_rotation_x(0.4) * frame_child.conjugate();
-    let angle = |child| {
-        hinge_angle(parent, child, frame_parent, frame_child, parent, rest_child).unwrap()
-    };
+    let rest_child = parent * frame_parent * Quat::from_rotation_x(0.4) * frame_child.conjugate();
+    let angle =
+        |child| hinge_angle(parent, child, frame_parent, frame_child, parent, rest_child).unwrap();
     assert!(angle(rest_child).abs() < 1e-4);
     for degrees in [-30.0_f32, 30.0] {
         let child = parent
