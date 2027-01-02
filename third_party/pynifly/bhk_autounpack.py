@@ -1354,9 +1354,8 @@ CONSTRAINT_CINFO_BODY_CHILD = 0x08
 CONSTRAINT_CINFO_BODY_PARENT = 0x0C
 WORLD_BODY_ID = 0x7FFFFFFF           # constraint partner "the world" (no body)
 
-# The supported constraint classes share the frame layout (see "Constraint data objects" in
-# fo4_havok_packfile_format.md): the child frame as three column vec4s followed by a
-# translation vec4, then the same for the parent frame.
+# The supported constraint classes share the frame layout: the child frame as three column
+# vec4s followed by a translation vec4, then the same for the parent frame.
 CONSTRAINT_FRAME_CHILD = 0x30
 CONSTRAINT_FRAME_PARENT = 0x70
 FRAME_TRANSLATION = 0x30

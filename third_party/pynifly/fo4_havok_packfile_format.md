@@ -271,8 +271,8 @@ A frame is three column vec4s (the columns of its rotation; column 0 is the hing
 followed by a translation vec4, the pivot in the owning body's local space in metres.
 The columns are orthonormal with determinant +1.
 
-The object is 0xE0 bytes and holds nothing after the frames, so it has no friction and
-no limits.
+The object is 0xE0 bytes. The reader takes no friction and no limits from it and does
+not interpret the 0x30 bytes after the frames.
 
 The layout is observed, not documented. It was read from
 `Meshes\Interiors\Vault\Vault111\Rooms\V111GearRoomGate01.nif` with this directory's
