@@ -315,6 +315,7 @@ pub struct SimWorld {
     input: commands::PlayerInput,
     accumulator: f32,
     steps_last_tick: u32,
+    physics_diag_step: u64,
     warned_substep_clamp: bool,
     pipboy: pipboy::PipBoyModel,
     /// A start-up request to place the player-set marker at this Bethesda world `(x, y)`, carried
@@ -372,6 +373,7 @@ impl SimWorld {
             input: commands::PlayerInput::default(),
             accumulator: 0.0,
             steps_last_tick: 0,
+            physics_diag_step: 0,
             warned_substep_clamp: false,
             pipboy: pipboy::PipBoyModel::new(Arc::default()),
             pending_player_marker: None,
@@ -975,6 +977,7 @@ impl SimWorld {
         let mut launched = false;
         while self.accumulator >= FIXED_DT {
             self.accumulator -= FIXED_DT;
+            self.physics_diag_step = self.physics_diag_step.wrapping_add(1);
             // Fold collider changes into the broad-phase BVH before the
             // character controller queries. Clean ticks skip the pipeline
             // entirely — with a static-only world there is nothing to
@@ -995,6 +998,8 @@ impl SimWorld {
             if needs_step {
                 self.physics.step();
             }
+            let hinge_lines = crate::diag::enabled(crate::diag::Channel::PhysicsContact)
+                .then(|| self.physics.hinge_diagnostic_lines(self.physics_diag_step));
             {
                 let _span = tracing::trace_span!("sim_player_step").entered();
                 self.player
@@ -1004,6 +1009,16 @@ impl SimWorld {
                         }
                     }));
                 player::step_player(&mut self.player, &input, &mut self.physics, FIXED_DT);
+            }
+            if let Some(hinge_lines) = hinge_lines {
+                use crate::diag::{Channel, emit_event, physics_contact::player_line};
+                emit_event(
+                    Channel::PhysicsContact,
+                    &player_line(self.physics_diag_step, player::soles_below(self.player.pos)),
+                );
+                for line in hinge_lines {
+                    emit_event(Channel::PhysicsContact, &line);
+                }
             }
             launched |= self.player.launched;
             {

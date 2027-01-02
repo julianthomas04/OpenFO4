@@ -1030,6 +1030,86 @@ mod ragdoll {
         })
     }
 
+    #[test]
+    fn sleeping_hinges_are_observed_individually_without_changing_bodies() {
+        let mut scene = Scene::with_sidecar(false, &two_leaves_on_plain_hinges());
+        scene.context.fold();
+        run_ticks(&mut scene.context, 10);
+        assert!(scene.is_asleep());
+        let before: Vec<_> = scene
+            .context
+            .world
+            .bodies
+            .iter()
+            .map(|(_, body)| {
+                (
+                    *body.position(),
+                    body.linvel(),
+                    body.angvel(),
+                    body.is_sleeping(),
+                )
+            })
+            .collect();
+        let lines = scene.context.hinge_diagnostic_lines(7);
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("step=7") && line.contains("joint=0 bone=\"LeafA\""))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("step=7") && line.contains("joint=1 bone=\"LeafB\""))
+        );
+        let after: Vec<_> = scene
+            .context
+            .world
+            .bodies
+            .iter()
+            .map(|(_, body)| {
+                (
+                    *body.position(),
+                    body.linvel(),
+                    body.angvel(),
+                    body.is_sleeping(),
+                )
+            })
+            .collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn restored_leaf_keeps_its_angle_relative_to_baked_rest() {
+        let mut scene = Scene::with_sidecar(false, &two_leaves_on_plain_hinges());
+        run_ticks(&mut scene.context, 10);
+        let leaf = body_handle_at(&scene, -LEAF_SPACING, LEAF_HEIGHT);
+        scene.context.world.wake_up_all(true);
+        scene.context.shove_body(leaf, LEAF_PUSH, None);
+        run_ticks(&mut scene.context, 10);
+        let before = scene.context.hinge_diagnostic_lines(1);
+        let line = before
+            .iter()
+            .find(|line| line.contains("joint=0 "))
+            .unwrap();
+        let angle: f32 = line
+            .split("angle_deg=")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(angle.abs() > 0.1);
+        scene.context.remove_cell(NEIGHBOUR_CELL);
+        scene
+            .context
+            .add_cell(NEIGHBOUR_CELL, &scene.batch, Some(&scene.baked));
+        let after = scene.context.hinge_diagnostic_lines(1);
+        assert!(after.contains(line));
+    }
+
     fn authored_place(x: f32, y: f32) -> Vec3 {
         Vec3::new(SKELETON_AT.x + x, y, SKELETON_AT.z)
     }

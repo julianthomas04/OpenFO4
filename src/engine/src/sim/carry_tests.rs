@@ -288,6 +288,68 @@ fn opening_the_pipboy_releases_the_crate() {
 }
 
 #[test]
+fn physics_diagnostics_count_only_unheld_fixed_steps() {
+    use crate::diag::test_support::{infos, only, with_config};
+    use crate::diag::{Channel, DiagnosticsConfig};
+    let mut sim = SimWorld::new(
+        PlayerMovement::default(),
+        super::EyeHeights::default(),
+        super::WorldClock::fixture(),
+    );
+    {
+        let _guard = with_config(DiagnosticsConfig::default());
+        assert!(infos(|| sim.tick(super::FIXED_DT)).is_empty());
+    }
+    let _guard = with_config(only(Channel::PhysicsContact));
+    let lines = infos(|| sim.tick(super::FIXED_DT));
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].starts_with("physics-player: step=2 "));
+    sim.set_fold_hold(true);
+    assert!(infos(|| sim.tick(super::FIXED_DT)).is_empty());
+    sim.set_fold_hold(false);
+    sim.pipboy.open = true;
+    assert!(sim.world_paused());
+    assert!(infos(|| sim.tick(super::FIXED_DT)).is_empty());
+    sim.pipboy.open = false;
+    let lines = infos(|| sim.tick(super::FIXED_DT));
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].starts_with("physics-player: step=3 "));
+}
+
+#[test]
+fn physics_diagnostics_do_not_change_player_or_body_state() {
+    use crate::diag::test_support::{infos, only, with_config};
+    use crate::diag::{Channel, DiagnosticsConfig};
+    let make = || spawned_at(world_with(&[crate_prop(CRATE_AT, LIGHT_MASS)]), SPAWN_AT);
+    let (mut off, mut on) = (make(), make());
+    for step in 0..60 {
+        let input = PlayerInput {
+            move_dir: if step < 20 { Vec2::Y } else { Vec2::ZERO },
+            ..PlayerInput::default()
+        };
+        hold(&mut off, input);
+        hold(&mut on, input);
+        {
+            let _guard = with_config(DiagnosticsConfig::default());
+            assert!(infos(|| off.tick(super::FIXED_DT)).is_empty());
+        }
+        {
+            let _guard = with_config(only(Channel::PhysicsContact));
+            assert_eq!(infos(|| on.tick(super::FIXED_DT)).len(), 1);
+        }
+        assert_eq!(off.player.pos, on.player.pos);
+        assert_eq!(off.player.horizontal_vel, on.player.horizontal_vel);
+        let a = crate_state(&off);
+        let b = crate_state(&on);
+        assert_eq!(a.translation, b.translation);
+        assert_eq!(a.rotation, b.rotation);
+        assert_eq!(a.linvel, b.linvel);
+        assert_eq!(a.angvel, b.angvel);
+        assert_eq!(a.sleeping, b.sleeping);
+    }
+}
+
+#[test]
 fn a_drop_releases_the_crate_with_the_velocity_it_had() {
     let mut sim = light_crate_carried();
     let view = view_onto(&sim, CRATE_AT);

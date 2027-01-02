@@ -429,6 +429,10 @@ fn touching_pairs<'a>(
 }
 
 impl PhysicsContext {
+    pub(super) fn hinge_diagnostic_lines(&self, step: u64) -> Vec<String> {
+        self.ragdolls.hinge_diagnostic_lines(&self.world, step)
+    }
+
     pub fn new() -> Self {
         let world = engine_world();
         let ragdolls = RagdollManager::new(&world.integration_parameters);
