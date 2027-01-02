@@ -1998,6 +1998,10 @@ mod tests {
         let outcome = baked.ragdolls[0].outcome.as_ref();
         let spec = &outcome.expect("the plain hinge sidecar bakes").spec;
         assert_eq!(spec.constraints.len(), 1);
+        assert!(matches!(
+            spec.constraints[0].kind,
+            crate::sim::ragdoll_spec::JointKind::Hinge
+        ));
     }
     #[test]
     fn a_broken_ragdoll_sidecar_is_a_cached_failure_naming_the_file() {
