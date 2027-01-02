@@ -9335,8 +9335,11 @@ mod animation_wait {
     mod the_frame_of_the_animated_objects {
         use super::*;
         use crate::anim::Cycle;
+        use crate::anim::behavior::tests::pod::pod_sequences_lasting;
         use crate::anim::object_graph::ObjectGraphs;
-        use crate::anim::object_graph::test_support::write_pod_unit;
+        use crate::anim::object_graph::test_support::{rig_of, write_pod_unit};
+        use crate::rendering::animated_objects::ActivatorKind;
+        use crate::rendering::animated_objects::tests::graphs::placed_pod_on;
         use crate::rendering::auto_anim::AutoAnim;
         use crate::sim::pipboy::PipBoyAction;
         use crate::sim::{EyeHeights, PlayerMovement, SimCommand, WorldClock};
@@ -9395,6 +9398,41 @@ mod animation_wait {
                 Some("stage2Transition")
             );
             assert_eq!(sim.drain_graph_events(), [], "the queue was taken");
+        }
+
+        /// A frame of the capped step moves the clip the event started past its end, which is
+        /// shorter than the step: the tick follows the delivery within the frame.
+        #[test]
+        fn an_event_the_player_sent_advances_the_clip_it_started_by_the_frame_that_delivers_it() {
+            const OPENING_SECONDS: f32 = 0.05;
+            let root = tempfile::tempdir().unwrap();
+            write_pod_unit(root.path());
+            let mut objects =
+                AnimatedObjects::with_graphs(ObjectGraphs::new(root.path().to_str().unwrap()));
+            objects.apply_events(vec![placed_pod_on(
+                WAITER,
+                Some(POD_PROJECT.to_owned()),
+                ActivatorKind::Other,
+                rig_of(pod_sequences_lasting(OPENING_SECONDS, 2.0)),
+            )]);
+            let mut sim = sim_sending(WAITER, "Stage2");
+
+            frame(vec![], &mut sim, &mut objects, CAPPED_STEP);
+
+            let raised: Vec<String> = objects
+                .take_markers()
+                .into_iter()
+                .map(|marker| marker.name)
+                .collect();
+            assert_eq!(
+                raised,
+                ["SoundPlay.FixtureOpen", "TransitionComplete", "Entered"],
+                "the clip the event started ran to its end in the frame that delivered the event"
+            );
+            assert_eq!(
+                objects.graph_state_path(refr_entity_id(WAITER)).as_deref(),
+                Some("stage2State")
+            );
         }
 
         #[test]

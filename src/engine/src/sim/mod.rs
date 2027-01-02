@@ -22,6 +22,7 @@ mod drop_body_log;
 mod dynamic_body;
 mod dynamic_contact;
 mod furniture_exemption;
+mod furniture_motion;
 pub mod furniture_state;
 pub mod globals;
 pub mod hud;
@@ -355,6 +356,9 @@ pub struct SimWorld {
     container_menu: Option<container_menu::ContainerMenuSession>,
     container_menu_rules: container_menu::ContainerMenuRules,
     furniture: furniture_state::FurnitureOccupancy,
+    /// What the world kept the player from following of the furniture clip's root motion since
+    /// they sat down.
+    furniture_drift: furniture_motion::EpisodeDrift,
 }
 
 impl SimWorld {
@@ -394,6 +398,7 @@ impl SimWorld {
             container_menu: None,
             container_menu_rules: container_menu::ContainerMenuRules::default(),
             furniture: furniture_state::FurnitureOccupancy::default(),
+            furniture_drift: furniture_motion::EpisodeDrift::default(),
         }
     }
 
@@ -473,8 +478,8 @@ impl SimWorld {
         }
     }
 
-    /// The player lets go of a carried body while a menu is open; the player stands still through
-    /// `pipboy_holds_player`.
+    /// The player lets go of a carried body while a menu is open. `pipboy_holds_player` suppresses
+    /// movement input, but furniture root motion can still move the player while the Pip-Boy is open.
     fn hold_for_open_menu(&mut self) {
         if self.open_menu().is_some() {
             self.physics.release(ReleaseReason::MenuOpened);
@@ -681,10 +686,11 @@ impl SimWorld {
             }
             SimCommand::SitInFurniture { reference } => {
                 if self.furniture.sit(reference) {
+                    self.furniture_drift = furniture_motion::EpisodeDrift::default();
                     self.player.place_pending_spawn_on_its_point();
                 }
             }
-            SimCommand::BeginFurnitureExit => self.furniture.begin_exit(),
+            SimCommand::BeginFurnitureExit => self.furniture.begin_exit(self.input.yaw),
             SimCommand::LeaveFurniture => self.furniture.leave(),
         }
     }
@@ -1121,8 +1127,8 @@ impl SimWorld {
         })
     }
 
-    /// The player's collision capsule where the last fixed step left it (not interpolated); `None`
-    /// under the same conditions as [`player_eye`](Self::player_eye).
+    /// The player's collision capsule after fixed steps and any clip movement (not interpolated);
+    /// `None` under the same conditions as [`player_eye`](Self::player_eye).
     pub fn player_capsule(&self) -> Option<PlayerCapsuleSpec> {
         if !self.player_is_placed() {
             return None;
@@ -1144,8 +1150,8 @@ impl SimWorld {
         self.player.spawned && self.player.pending_spawn.is_none()
     }
 
-    /// The capsule centre between the last two fixed steps; `None` under the same conditions as
-    /// [`player_eye`](Self::player_eye).
+    /// The capsule centre interpolated between the last two fixed-step positions, both shifted by
+    /// clip movement; `None` under the same conditions as [`player_eye`](Self::player_eye).
     fn interpolated_player_center(&self) -> Option<Vec3> {
         self.player_placed().then(|| {
             self.player
@@ -1223,6 +1229,19 @@ impl SimWorld {
             cell,
             cell_ready: self.physics.spawn_ready(cell),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn furniture_clip_probe(
+        &self,
+        asked_step: Option<(Vec3, Vec3)>,
+    ) -> (Option<bool>, Option<f32>) {
+        self.player.furniture_clip_probe(&self.physics, asked_step)
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn furniture_clip_contact_offset() -> f32 {
+        player::OFFSET
     }
 
     /// The player body's engine-space velocity: the horizontal velocity of the last fixed step

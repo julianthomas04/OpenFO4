@@ -229,6 +229,11 @@ pub(crate) struct PendingSpawn {
     pub snap: SpawnSnap,
 }
 
+pub(super) struct Slide {
+    pub moved: Vec3,
+    pub touched: Vec<ColliderHandle>,
+}
+
 pub(crate) struct PlayerState {
     /// Capsule center, authoritative at fixed-step boundaries.
     pub pos: Vec3,
@@ -320,6 +325,73 @@ impl PlayerState {
     /// colliders and the player is weightless.
     pub(super) fn occupy_furniture(&mut self, furniture: Option<OccupiedFurniture>) {
         self.motion.occupy_furniture(furniture);
+    }
+
+    /// Moves the body by delta as a collide-and-slide that passes through the occupied
+    /// furniture and stops at anything else, outside the player's own step: what the root motion of
+    /// a furniture clip asks of a seated player. The move is not
+    /// travel of a fixed step, so the step before it moves along: the eye interpolated from it
+    /// stands over the body, and what reads `pos - prev_pos` as the last step's travel sees none.
+    pub(super) fn slide_by(&mut self, physics: &mut PhysicsContext, delta: Vec3, dt: f32) -> Slide {
+        let (moved, touched, npc_body_hits) = if delta.length() <= ZERO_DESIRED {
+            (Vec3::ZERO, Vec::new(), Vec::new())
+        } else {
+            let no_bodies = RigidBodySet::new();
+            let scene = self.motion.scene(physics, None, &no_bodies);
+            let movement = self.motion.sweep(&scene, self.pos, delta, dt);
+            (
+                movement.effective.translation,
+                movement.touched,
+                movement.npc_body_hits,
+            )
+        };
+        self.note_npc_body_hits(npc_body_hits);
+        self.pos += moved;
+        self.prev_pos += moved;
+        physics.sync_player_mirror(self.pos, self.motion.capsule(), false);
+        Slide { moved, touched }
+    }
+
+    #[cfg(test)]
+    pub(super) fn furniture_clip_probe(
+        &self,
+        physics: &PhysicsContext,
+        asked_step: Option<(Vec3, Vec3)>,
+    ) -> (Option<bool>, Option<f32>) {
+        let no_bodies = RigidBodySet::new();
+        let scene = self.motion.scene(physics, None, &no_bodies);
+        let above_feet = Vec3::Y * self.motion.origin_above_feet();
+        (
+            asked_step.map(|(start, end)| {
+                self.motion
+                    .clip_step_is_free(&scene, start + above_feet, end + above_feet)
+            }),
+            CharacterMotion::clip_floor_height(&scene, self.pos),
+        )
+    }
+
+    pub(super) fn furniture_overlaps(&self, physics: &PhysicsContext) -> Vec<ColliderHandle> {
+        self.motion.colliders_overlapped_while_occupying(
+            physics,
+            None,
+            &RigidBodySet::new(),
+            self.pos,
+        )
+    }
+
+    pub(super) fn furniture_blocker(
+        &self,
+        physics: &PhysicsContext,
+        touched: &[ColliderHandle],
+    ) -> String {
+        if !touched.is_empty() {
+            return format!("touched {:?}", collider_names(physics, touched));
+        }
+        let overlapped = self.furniture_overlaps(physics);
+        if !overlapped.is_empty() {
+            return format!("overlapped {:?}", collider_names(physics, &overlapped));
+        }
+        "nothing touched or overlapped".to_owned()
     }
 
     pub fn request_spawn(&mut self, pos: Vec3, snap: SpawnSnap) {
@@ -508,21 +580,26 @@ fn move_toward(v: f32, target: f32, delta: f32) -> f32 {
     }
 }
 
+pub(super) fn collider_names(physics: &PhysicsContext, handles: &[ColliderHandle]) -> Vec<String> {
+    let mut names = Vec::new();
+    for collider in handles
+        .iter()
+        .filter_map(|handle| physics.world.colliders.get(*handle))
+    {
+        let name = physics
+            .ref_id_of(collider.user_data)
+            .unwrap_or_else(|| "unattributed".to_owned());
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// The further colliders the capsule of a player placed in furniture overlaps, which the step
 /// leaves out as well.
 fn log_furniture_placement(state: &PlayerState, physics: &PhysicsContext, marker: Vec3) {
-    let no_bodies = RigidBodySet::new();
-    let overlapped: Vec<String> = state
-        .motion
-        .colliders_overlapped_while_occupying(physics, None, &no_bodies, state.pos)
-        .into_iter()
-        .filter_map(|handle| physics.world.colliders.get(handle))
-        .map(|collider| {
-            physics
-                .ref_id_of(collider.user_data)
-                .unwrap_or_else(|| "unattributed".to_owned())
-        })
-        .collect();
+    let overlapped = collider_names(physics, &state.furniture_overlaps(physics));
     tracing::debug!(
         "sim: placed in furniture: marker {marker}, capsule centre {}, further colliders the \
          capsule overlaps, which the step leaves out as well: {overlapped:?}; {:?}",

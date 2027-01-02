@@ -15,8 +15,11 @@ mod swap;
 use super::graph::{CompiledBehavior, NodeId, NodeKind, Role};
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::sync::Arc;
 
+use super::format::PlaybackMode;
 use super::names::{EventId, MaskId, PointerTarget, StoreRefused, Value, ValueSlot, VariableStore};
+use crate::anim::clip::Clip;
 use crate::anim::pose_ops::BoneWeights;
 use crate::anim::skeleton::Trs;
 use crate::random::RandomSource;
@@ -40,6 +43,15 @@ pub struct Annotation {
     /// The graph event the marker raised: only the markers of a sequence generator's clip raise
     /// one, when the text names an event ignoring ASCII case (see [`marker_events`]).
     pub event: Option<EventId>,
+}
+
+/// How far a single-play clip with a root motion table went in a tick: the table gives the body
+/// the difference of its values at the two clip times.
+#[derive(Clone, Debug)]
+pub struct RootMotionStep {
+    pub clip: Arc<Clip>,
+    pub from: f32,
+    pub to: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -129,6 +141,7 @@ pub(super) struct TickScratch {
     /// Everything delivered this tick; expressions can test for an event.
     pub delivered: Vec<EventId>,
     pub annotations: Vec<Annotation>,
+    pub root_motion: Vec<RootMotionStep>,
     pub pool: PosePool,
     /// (behavior, node, topic) warnings already logged by this instance.
     warned: RefCell<HashSet<(usize, NodeId, &'static str)>>,
@@ -144,6 +157,28 @@ struct OutputMark {
     raised: usize,
     all_raised: usize,
     annotations: usize,
+    root_motion: usize,
+}
+
+/// Where a graph runs in the tree of swaps; only the graph a swap currently shows moves a body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GraphPlace {
+    /// The instance's root graph, outside every swap.
+    Root,
+    /// The graph a swap shows now, and the graphs inside it that no swap fades out.
+    Current,
+    /// A graph a blended swap replaced and fades out, and everything inside it.
+    Outgoing,
+}
+
+impl GraphPlace {
+    /// The place of the graph a swap node in a graph at self shows now.
+    pub(super) fn shown_below(self) -> Self {
+        match self {
+            Self::Outgoing => Self::Outgoing,
+            Self::Root | Self::Current => Self::Current,
+        }
+    }
 }
 
 pub(super) struct Ctx<'a> {
@@ -171,6 +206,7 @@ pub(super) struct Ctx<'a> {
     /// The pose the instance last showed, when channels no generator animates hold it; `None`
     /// when they return to the reference pose.
     pub held: Option<&'a [Trs]>,
+    pub place: GraphPlace,
 }
 
 impl<'a> Ctx<'a> {
@@ -207,12 +243,14 @@ impl<'a> Ctx<'a> {
             raised: self.scratch.raised.len(),
             all_raised: self.scratch.all_raised.len(),
             annotations: self.scratch.annotations.len(),
+            root_motion: self.scratch.root_motion.len(),
         }
     }
 
     fn discard_output_since(&mut self, mark: OutputMark) {
         self.discard_events_since(mark);
         self.scratch.annotations.truncate(mark.annotations);
+        self.scratch.root_motion.truncate(mark.root_motion);
     }
 
     fn discard_events_since(&mut self, mark: OutputMark) {
@@ -472,8 +510,10 @@ fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
             let Some(playback) = clip.playback(kind) else {
                 return;
             };
+            let moves_a_body_here = ctx.place == GraphPlace::Current;
             let scratch = &mut *ctx.scratch;
             scratch.crossed_markers.clear();
+            let time_before = clip.time;
             clip.advance(playback, &state.params, dt, &mut |crossed| match crossed {
                 Crossed::Trigger { event, time } => {
                     log_raised(behavior, event, time, EventSource::Trigger);
@@ -495,6 +535,17 @@ fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
                         text: bound.clip.markers()[marker].text.clone(),
                         clip: bound.clip.name().to_owned(),
                         event,
+                    });
+                }
+                let moves_a_body = moves_a_body_here
+                    && dt > 0.0
+                    && playback.mode == PlaybackMode::SinglePlay
+                    && bound.clip.root_motion().is_some();
+                if moves_a_body {
+                    scratch.root_motion.push(RootMotionStep {
+                        clip: Arc::clone(&bound.clip),
+                        from: time_before,
+                        to: clip.time,
                     });
                 }
             }

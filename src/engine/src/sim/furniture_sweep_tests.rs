@@ -7,13 +7,14 @@ use rapier3d::prelude::RigidBodySet;
 
 use super::FIXED_DT;
 use super::character_motion::{CharacterMotion, OccupiedFurniture};
+use super::collision::{CellColliderBatch, TERRAIN_QUAD_UNITS, TerrainColliderSpec};
 use super::furniture_collision_tests::{
     SAME_PLACE, SEAT, centre_on, overlapping_the_seat, slab_over_the_seat, wall_beside,
 };
 use super::physics::PhysicsContext;
-use super::physics::test_support::{GROUND_CELL, ground_batch};
+use super::physics::test_support::{GROUND_CELL, ground_batch, terrain_mut};
 use super::player::{OFFSET, PLAYER_SHAPE, WALKING_LIMITS};
-use super::test_world::{Prop, cell_with_props};
+use super::test_world::{Prop, cell_with_props, prop_box, prop_ref_key};
 
 /// How far a commanded move reaches: well past the skin, short of a wall's far side.
 const COMMANDED_LENGTH: f32 = 5.0 * OFFSET;
@@ -25,11 +26,23 @@ const TABLE_TICKS: u32 = 60;
 const PRINTED_TICKS: [u32; 6] = [1, 2, 5, 10, 30, 60];
 
 fn world_with_props(props: &[Prop]) -> PhysicsContext {
-    let (batch, baked) = cell_with_props(ground_batch(), props, 0);
+    world_with_ground(ground_batch(), props)
+}
+
+fn world_with_ground(ground: CellColliderBatch, props: &[Prop]) -> PhysicsContext {
+    let (batch, baked) = cell_with_props(ground, props, 0);
     let mut physics = PhysicsContext::new();
     physics.add_cell(GROUND_CELL, &batch, Some(&baked));
     physics.step();
     physics
+}
+
+fn clip_query_world(props: &[Prop]) -> PhysicsContext {
+    let mut ground = ground_batch();
+    // Keep the enlarged capsule clear of the individual terrain triangles so tangent
+    // contacts at their seams do not mask the obstacle under test.
+    *terrain_mut(&mut ground) = TerrainColliderSpec::flat(-OFFSET);
+    world_with_ground(ground, props)
 }
 
 fn player_motion() -> CharacterMotion {
@@ -154,4 +167,136 @@ fn print_a_seated_body_inside_a_floor_slab_under_a_horizontal_table() {
         "horizontal table",
         Vec3::X * (TABLE_TRAVEL / TABLE_TICKS as f32),
     );
+}
+
+#[test]
+fn clip_query_is_free_across_level_floor_triangles() {
+    let physics = clip_query_world(&[]);
+    let motion = player_motion();
+    let no_bodies = RigidBodySet::new();
+    let scene = motion.scene(&physics, None, &no_bodies);
+    let start = centre_on(SEAT);
+    let end = start + Vec3::Z * (3.0 * TERRAIN_QUAD_UNITS);
+
+    assert!(motion.clip_step_is_free(&scene, start, end));
+    assert!(motion.clip_step_is_free(&scene, end, end));
+    let floor = CharacterMotion::clip_floor_height(&scene, end).expect("level floor");
+    assert!((floor + OFFSET).abs() <= SAME_PLACE, "{floor}");
+    let empty = PhysicsContext::new();
+    assert_eq!(
+        CharacterMotion::clip_floor_height(&motion.scene(&empty, None, &no_bodies), start),
+        None
+    );
+}
+
+fn low_step(radius_with_offset: f32, height: f32) -> (Prop, f32) {
+    let edge_x = SEAT.x + 2.0 * radius_with_offset;
+    let half = Vec3::new(
+        4.0 * radius_with_offset,
+        height / 2.0,
+        4.0 * radius_with_offset,
+    );
+    (
+        prop_box(
+            "meshes\\step.glb",
+            Vec3::new(edge_x + half.x, half.y, SEAT.z),
+            half,
+        ),
+        edge_x,
+    )
+}
+
+fn check_clip_step_contact(direction: Vec3) {
+    let motion = player_motion();
+    let radius = motion.footprint();
+    let height = radius / 2.0;
+    let (step, edge_x) = low_step(radius, height);
+    let physics = clip_query_world(&[step]);
+    let no_bodies = RigidBodySet::new();
+    let scene = motion.scene(&physics, None, &no_bodies);
+    let start = centre_on(SEAT);
+    let edge_distance = (edge_x - start.x) / direction.x;
+    let reach = (radius.powi(2) - (radius - height).powi(2)).sqrt();
+    let expected = edge_distance - reach / direction.x;
+    let free = |distance| motion.clip_step_is_free(&scene, start, start + direction * distance);
+    let (mut lower, mut upper) = (0.0, edge_distance);
+    assert!(free(lower) && !free(upper));
+    while upper - lower > SAME_PLACE / 4.0 {
+        let middle = f32::midpoint(lower, upper);
+        if free(middle) {
+            lower = middle;
+        } else {
+            upper = middle;
+        }
+    }
+    let found = f32::midpoint(lower, upper);
+    println!("clip query along {direction}: calculated {expected}, found {found}");
+    assert!(
+        (found - expected).abs() <= SAME_PLACE,
+        "{found} vs {expected}"
+    );
+}
+
+#[test]
+fn clip_query_meets_a_low_step_at_the_capsules_rounded_reach() {
+    check_clip_step_contact(Vec3::X);
+}
+
+#[test]
+fn clip_query_meets_a_low_step_at_the_projected_reach_on_a_diagonal() {
+    check_clip_step_contact((Vec3::X + Vec3::Z).normalize());
+}
+
+#[test]
+fn clip_query_hits_a_wall_beside_the_path_only_within_the_capsules_reach() {
+    let motion = player_motion();
+    let no_bodies = RigidBodySet::new();
+    let end = centre_on(SEAT);
+    let approach = (Vec3::X + Vec3::Z) * (2.0 * motion.footprint());
+    let start = end - approach;
+    for (gap, free) in [(OFFSET - SAME_PLACE, false), (OFFSET + SAME_PLACE, true)] {
+        let physics = clip_query_world(&[wall_beside(SEAT, gap)]);
+        let scene = motion.scene(&physics, None, &no_bodies);
+        assert_eq!(
+            motion.clip_step_is_free(&scene, start, end),
+            free,
+            "gap {gap}"
+        );
+    }
+}
+
+#[test]
+fn clip_queries_see_the_step_except_while_the_player_occupies_it() {
+    let mut motion = player_motion();
+    let radius = motion.footprint();
+    let height = radius / 2.0;
+    let (step, edge_x) = low_step(radius, height);
+    let physics = clip_query_world(&[step]);
+    let no_bodies = RigidBodySet::new();
+    let start = centre_on(SEAT);
+    let end = Vec3::new(edge_x + radius, start.y, start.z);
+    let colliders = physics
+        .packed_ref_key(&prop_ref_key(0))
+        .expect("step collider");
+
+    for (occupancy, free, expected_floor) in [
+        (None, false, height),
+        (
+            Some(OccupiedFurniture {
+                colliders: Some(colliders),
+            }),
+            true,
+            -OFFSET,
+        ),
+        (None, false, height),
+    ] {
+        motion.occupy_furniture(occupancy);
+        let scene = motion.scene(&physics, None, &no_bodies);
+        assert_eq!(motion.clip_step_is_free(&scene, start, end), free);
+        let floor = CharacterMotion::clip_floor_height(&scene, end).expect("floor under body");
+        assert!(
+            (floor - expected_floor).abs() <= SAME_PLACE,
+            "{floor} vs {expected_floor}"
+        );
+    }
 }

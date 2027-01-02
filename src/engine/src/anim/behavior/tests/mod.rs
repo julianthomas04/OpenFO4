@@ -7,6 +7,7 @@ mod modifiers;
 mod playback;
 pub(crate) mod pod;
 mod reporting;
+mod root_motion;
 mod sequences;
 mod sharing;
 mod state_machines;

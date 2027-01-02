@@ -13,8 +13,8 @@ use std::sync::Arc;
 use super::fade::shape;
 use super::pose_buf::AnimatingWeights;
 use super::{
-    Ctx, NodeData, NodeState, PoseBuf, deactivate, deactivate_unreached, generate_absolute,
-    handle_event, state_machine, visit,
+    Ctx, GraphPlace, NodeData, NodeState, PoseBuf, deactivate, deactivate_unreached,
+    generate_absolute, handle_event, state_machine, visit,
 };
 use crate::anim::behavior::format::{BlendCurve, EffectEventMode};
 use crate::anim::behavior::graph::{CompiledBehavior, NodeId};
@@ -109,6 +109,7 @@ fn swap_state<'s>(ctx: &'s mut Ctx<'_>, id: NodeId) -> &'s mut SwapState {
 fn with_graph<R>(
     ctx: &mut Ctx<'_>,
     id: NodeId,
+    place: GraphPlace,
     pick: impl FnOnce(&mut SwapState) -> Option<&mut SubGraph>,
     f: impl FnOnce(&mut Ctx<'_>, NodeId) -> R,
 ) -> Option<R> {
@@ -129,6 +130,7 @@ fn with_graph<R>(
         run_modifiers: ctx.run_modifiers,
         copy_inputs: ctx.copy_inputs,
         held: ctx.held,
+        place,
     };
     Some(f(&mut sub_ctx, behavior.root))
 }
@@ -139,7 +141,8 @@ pub(super) fn with_swapped<R>(
     id: NodeId,
     f: impl FnOnce(&mut Ctx<'_>, NodeId) -> R,
 ) -> Option<R> {
-    with_graph(ctx, id, |swap| swap.current.as_mut(), f)
+    let place = ctx.place.shown_below();
+    with_graph(ctx, id, place, |swap| swap.current.as_mut(), f)
 }
 
 /// Runs `f` with a context for the graph blending out at `index`, oldest first.
@@ -152,6 +155,7 @@ fn with_outgoing<R>(
     with_graph(
         ctx,
         id,
+        GraphPlace::Outgoing,
         |swap| {
             swap.outgoing
                 .get_mut(index)

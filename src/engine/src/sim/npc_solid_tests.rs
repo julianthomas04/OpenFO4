@@ -11,11 +11,11 @@ use super::test_world::{
     SPAWN_AT, drop_crate, flat_world, hold, position, running, spawned_at, tick,
 };
 
-const BODY: NpcBodyId = NpcBodyId(5);
+pub(super) const BODY: NpcBodyId = NpcBodyId(5);
 const OTHER: NpcBodyId = NpcBodyId(6);
 /// The walking capsule of a human NPC: radius and whole length of the `CharacterBumper` of the
 /// installed skeleton, in engine units.
-const NPC_SHAPE: CharacterShape = CharacterShape::upright(12.348, 1.3253);
+pub(super) const NPC_SHAPE: CharacterShape = CharacterShape::upright(12.348, 1.3253);
 /// Where the body stands: east of where the player starts, on its line.
 const NPC_FEET: Vec3 = Vec3::new(300.0, 0.0, -100.0);
 /// The ticks a run from the start to the body takes with margin: the run is about 37 units a second.

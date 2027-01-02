@@ -1206,12 +1206,11 @@ fn the_payloads_of_a_graph_swapped_into_many_instances_are_logged_once_for_all()
 #[test]
 fn the_payloads_of_one_graph_asked_for_by_two_spellings_are_logged_once() {
     let mut behaviors = the_gun_under_both_spellings();
-    let mut instance = instance(&swap_root(), &mut clips());
     let log = SharedBuffer::default();
     let guard = log.capture("warn");
 
     for spelling in [GUN, MESHES_RELATIVE_GUN] {
-        instance
+        instance(&swap_root(), &mut clips())
             .swap_graph(spelling, &mut behaviors, &mut clips())
             .unwrap();
     }

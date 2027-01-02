@@ -117,6 +117,12 @@ impl KinematicMirror {
         self.body
     }
 
+    /// Where the mirror aims for the next step.
+    #[cfg(test)]
+    pub fn target(&self) -> Vec3 {
+        self.target
+    }
+
     /// Instant placement (spawn, teleport): no sweep through the world.
     pub fn teleport(&mut self, world: &mut PhysicsWorld, center: Vec3) {
         self.place(world, center, |body| {

@@ -1493,3 +1493,148 @@ fn a_player_without_animation_is_not_seated_and_the_activation_goes_on_as_before
     assert_eq!(world.inner.reached, [Reached::AsBefore]);
     assert_eq!(world.occupant(), None);
 }
+
+/// The exit clip's path stays straight while the view turns. The seat is
+/// entered through the real activation, the view is sent to the sim every frame as the render loop
+/// sends it, and the view is turned by the mouse path (`MouseCapture::steer`, gated as
+/// `handle_mouse_motion` gates it).
+mod the_view_turned_during_the_exit_clip {
+    use super::*;
+    use crate::anim::actor::tests::{
+        FURNITURE_EXIT_SECONDS, seat_with_a_moving_exit_test_animator,
+    };
+    use crate::papyrus::ControlSet;
+    use crate::rendering::mouse_capture::MouseCapture;
+    use crate::rendering::script_controls::looking_allowed;
+    use crate::sim::PlayerInput;
+    use glam::Vec2;
+
+    const SEATED_SECONDS: f32 = 0.5;
+    /// Mouse counts that turn the view by about a radian at the world's sensitivity of 1.
+    const SWEEP_MOUSE_COUNTS: f64 = 1.0;
+    const SAME_HEADING: f32 = 1.0e-3;
+
+    struct ExitRun {
+        seat_yaw: f32,
+        yaw_before_the_sweep: f32,
+        yaw_after_the_sweep: f32,
+        /// The horizontal steps (x, z) of every tick from the exit request on.
+        steps: Vec<Vec2>,
+    }
+
+    impl ExitRun {
+        fn moving_steps(&self) -> Vec<Vec2> {
+            self.steps
+                .iter()
+                .copied()
+                .filter(|step| step.length() > 1.0e-5)
+                .collect()
+        }
+
+        fn heading_of(step: Vec2) -> f32 {
+            step.y.atan2(step.x)
+        }
+
+        fn first_heading(&self) -> f32 {
+            Self::heading_of(self.moving_steps()[0])
+        }
+
+        fn turn_of_the_view(&self) -> f32 {
+            self.yaw_after_the_sweep - self.yaw_before_the_sweep
+        }
+
+        /// The largest heading deviation from the first moving step.
+        fn bend(&self) -> f32 {
+            let first = self.first_heading();
+            self.moving_steps()
+                .into_iter()
+                .map(|step| {
+                    let difference = Self::heading_of(step) - first;
+                    std::f32::consts::PI
+                        - (std::f32::consts::PI - difference).rem_euclid(std::f32::consts::TAU)
+                })
+                .fold(0.0_f32, |largest, deviation| largest.max(deviation.abs()))
+        }
+    }
+
+    fn frame(world: &mut PodWorld) -> glam::Vec3 {
+        world
+            .sim
+            .apply(SimCommand::SetPlayerInput(PlayerInput::looking(
+                world.camera.yaw(),
+                world.camera.pitch(),
+            )));
+        world.sim.tick(FIXED_DT);
+        world.sim.player_debug().pos
+    }
+
+    /// Seats the player by the activation, sits `SEATED_SECONDS`, asks for the exit by the second
+    /// activation and plays the exit clip out; with `sweep`, the mouse turns the view halfway.
+    fn exit(sweep: bool) -> ExitRun {
+        let mut world =
+            pod_world_looking_elsewhere().animated_by(seat_with_a_moving_exit_test_animator());
+        player_activates_furniture(&mut world, DATA_WAKE_UP_POD);
+        let seat_yaw = world.camera.yaw();
+        for _ in 0..(SEATED_SECONDS / FIXED_DT).round() as usize {
+            frame(&mut world);
+        }
+        player_activates_furniture(&mut world, DATA_WAKE_UP_POD);
+
+        let capture = MouseCapture::new(false);
+        let ticks = (2.0 * FURNITURE_EXIT_SECONDS / FIXED_DT).round() as usize;
+        let sweep_at = (0.5 * FURNITURE_EXIT_SECONDS / FIXED_DT).round() as usize;
+        let (mut yaw_before_the_sweep, mut yaw_after_the_sweep) = (seat_yaw, seat_yaw);
+        let mut previous = world.sim.player_debug().pos;
+        let mut steps = Vec::new();
+        for tick in 0..ticks {
+            if sweep && tick == sweep_at {
+                yaw_before_the_sweep = world.camera.yaw();
+                if looking_allowed(ControlSet::NONE) {
+                    capture.steer(&mut world.camera, SWEEP_MOUSE_COUNTS, 0.0);
+                }
+                yaw_after_the_sweep = world.camera.yaw();
+            }
+            let at = frame(&mut world);
+            steps.push(Vec2::new(at.x - previous.x, at.z - previous.z));
+            previous = at;
+        }
+        ExitRun {
+            seat_yaw,
+            yaw_before_the_sweep,
+            yaw_after_the_sweep,
+            steps,
+        }
+    }
+
+    #[test]
+    fn without_a_turn_of_the_view_the_exit_clip_moves_the_body_in_a_straight_line() {
+        let run = exit(false);
+
+        assert_ne!(
+            run.seat_yaw, BEFORE_THE_SIT_YAW,
+            "the activation turned the view"
+        );
+        assert!(
+            run.moving_steps().len() > 10,
+            "the exit clip moved the body"
+        );
+        assert!(run.bend() < SAME_HEADING, "bend {}", run.bend());
+    }
+
+    #[test]
+    fn the_exit_clips_path_stays_straight_while_the_view_turns() {
+        let run = exit(true);
+
+        assert!(
+            run.turn_of_the_view().abs() > 0.5,
+            "the sweep turned the view by {}",
+            run.turn_of_the_view()
+        );
+        assert!(
+            run.bend() < SAME_HEADING,
+            "the path bent by {} rad while the view turned by {}",
+            run.bend(),
+            run.turn_of_the_view()
+        );
+    }
+}

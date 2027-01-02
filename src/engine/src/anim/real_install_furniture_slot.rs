@@ -38,9 +38,9 @@ use serde::de::DeserializeOwned;
 
 /// The furniture base forms these tests measure, and the rows of the player race's subgraph data
 /// that its keywords select: the Pip-Boy pickup, the vault console and the cryo pod.
-const PICKUP_FURNITURE: &str = "072E01:Fallout4.esm";
-const CONSOLE_FURNITURE: &str = "050377:Fallout4.esm";
-const POD_FURNITURE: &str = "02522D:Fallout4.esm";
+pub(super) const PICKUP_FURNITURE: &str = "072E01:Fallout4.esm";
+pub(super) const CONSOLE_FURNITURE: &str = "050377:Fallout4.esm";
+pub(super) const POD_FURNITURE: &str = "02522D:Fallout4.esm";
 const PICKUP_ROW: u32 = 2571;
 const POD_ROW: u32 = 2572;
 const CONSOLE_ROW: u32 = 2573;
@@ -62,7 +62,7 @@ const HOLD_SECONDS: f32 = 5.0;
 const AFTER_END_SECONDS: f32 = 30.0;
 const LEAVE_SECONDS: f32 = 3.0;
 
-fn keywords_of(install: &Install, furniture: &str) -> Vec<String> {
+pub(super) fn keywords_of(install: &Install, furniture: &str) -> Vec<String> {
     load_furniture_catalog(install.db())
         .expect("furniture catalog")
         .get(furniture)

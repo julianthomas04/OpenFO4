@@ -147,6 +147,37 @@ mod tests {
     }
 
     #[test]
+    fn every_ref_whose_graph_owns_its_animation_is_reported_once_for_itself() {
+        const KEYS: [&str; 2] = ["0330C5:Fallout4.esm", "0330C6:Fallout4.esm"];
+        let root = tempfile::tempdir().unwrap();
+        write_pod_unit(root.path());
+        let mut objects =
+            AnimatedObjects::with_graphs(ObjectGraphs::new(root.path().to_str().unwrap()));
+        for key in KEYS {
+            objects.apply_events(vec![placed_pod_as(
+                key,
+                Some(POD_PROJECT.to_owned()),
+                ActivatorKind::Other,
+            )]);
+        }
+        let mut auto_anim = AutoAnim::toggling(&KEYS);
+        let log = SharedBuffer::default();
+        let guard = log.capture("info");
+
+        for _ in 0..3 {
+            auto_anim.tick(TOGGLE_INTERVAL_SECONDS, || READY, &mut objects);
+        }
+
+        drop(guard);
+        let log = log.drain();
+        assert_eq!(log.lines().count(), KEYS.len(), "{log}");
+        for key in KEYS {
+            let reports = log.lines().filter(|line| line.contains(key)).count();
+            assert_eq!(reports, 1, "{key}: {log}");
+        }
+    }
+
+    #[test]
     fn a_ref_reported_absent_is_reported_again_when_its_graph_refuses_once_it_streams_in() {
         const KEY: &str = "0330C4:Fallout4.esm";
         let root = tempfile::tempdir().unwrap();

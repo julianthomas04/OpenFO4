@@ -7,6 +7,7 @@ mod bindings;
 pub mod first_person;
 mod furniture;
 pub mod furniture_entry;
+mod furniture_motion;
 mod inputs;
 mod loadout;
 mod locomotion;
