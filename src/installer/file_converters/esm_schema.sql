@@ -1567,7 +1567,7 @@ CREATE TABLE IF NOT EXISTS acoustic_spaces           (form_key TEXT PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS action_records            (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS actor_value_informations  (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS aim_models                (form_key TEXT PRIMARY KEY, editor_id TEXT);
-CREATE TABLE IF NOT EXISTS animated_objects          (form_key TEXT PRIMARY KEY, editor_id TEXT);
+CREATE TABLE IF NOT EXISTS animated_objects          (form_key TEXT PRIMARY KEY, editor_id TEXT, model_path TEXT, unload_event TEXT);
 CREATE TABLE IF NOT EXISTS animation_sound_tag_sets  (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS art_objects               (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS association_types         (form_key TEXT PRIMARY KEY, editor_id TEXT);

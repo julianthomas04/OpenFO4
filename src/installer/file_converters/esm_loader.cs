@@ -522,6 +522,8 @@ namespace AssetConverter
 
         private static readonly (string Table, string Column, string Type)[] ColumnMigrations =
         {
+            ("animated_objects", "model_path", "TEXT"),
+            ("animated_objects", "unload_event", "TEXT"),
             ("placed_objects", "is_initially_disabled", "INTEGER DEFAULT 0"),
             ("placed_objects", "enable_parent_opposite", "INTEGER DEFAULT 0"),
             ("placed_objects", "is_in_precombined", "INTEGER DEFAULT 0"),
