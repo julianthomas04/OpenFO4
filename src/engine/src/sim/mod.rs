@@ -1602,6 +1602,8 @@ mod mover_scene_ragdoll_legacy_tests;
 #[cfg(test)]
 mod npc_solid_tests;
 #[cfg(test)]
+mod physics_diagnostics_tests;
+#[cfg(test)]
 mod plain_hinge_real_install_tests;
 #[cfg(test)]
 mod platform_carry_tests;

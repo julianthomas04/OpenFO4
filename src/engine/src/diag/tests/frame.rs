@@ -227,6 +227,7 @@ fn wrap_degrees_covers_the_range() {
         (400.0, 40.0),
         (-250.0, 110.0),
         (-190.0, 170.0),
+        (181.0, -179.0),
         (0.0, 0.0),
     ] {
         assert_eq!(wrap_degrees(degrees), wrapped, "{degrees}");

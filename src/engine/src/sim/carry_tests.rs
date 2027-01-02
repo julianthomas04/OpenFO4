@@ -2,25 +2,22 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use glam::{Vec2, Vec3};
+use glam::Vec3;
 
 use super::carry::{View, throw_speed};
-use super::physics::test_support::{BodyProbe, body_probe, box_shape};
+use super::physics::test_support::box_shape;
 use super::pipboy::PipBoyAction;
 use super::test_world::{
-    Prop, SPAWN_AT, crate_prop, hold, position, prop_box, prop_entity, running, spawned_at, tick,
-    world_with,
+    CRATE_AT, LIGHT_MASS, Prop, SPAWN_AT, crate_prop, crate_state, hold, position, prop_box,
+    prop_entity, running, spawned_at, tick, world_with,
 };
 use super::{
     CENTER_ABOVE_FEET, CarriedInfo, EntityId, GrabRefusal, PlayerInput, PlayerMovement,
     ReleaseReason, SimCommand, SimWorld, refr_entity_id,
 };
 
-/// Where the crate rests in most tests: on the ground, ahead of the player along +X.
-const CRATE_AT: Vec3 = Vec3::new(206.0, 0.5, -100.0);
 /// FO4's 9 units, in engine units: how much closer than at grab time the body is held.
 const HOLD_INSET: f32 = 0.9;
-const LIGHT_MASS: f32 = 10.0;
 
 /// A crate of `mass` large enough (2 x 2 x 2) that the density clamp keeps its mass.
 fn big_crate(at: Vec3, mass: f32) -> Prop {
@@ -32,10 +29,6 @@ fn big_crate(at: Vec3, mass: f32) -> Prop {
 
 fn crate_entity() -> EntityId {
     prop_entity(0)
-}
-
-fn crate_state(sim: &SimWorld) -> BodyProbe {
-    body_probe(&sim.physics, crate_entity())
 }
 
 fn eye(sim: &SimWorld) -> Vec3 {
@@ -285,106 +278,6 @@ fn opening_the_pipboy_releases_the_crate() {
     assert_eq!(sim.carried(), None);
     assert_eq!(sim.take_release(), Some(ReleaseReason::MenuOpened));
     assert_eq!(sim.take_release(), None, "each release is reported once");
-}
-
-#[test]
-fn physics_diagnostics_count_only_unheld_fixed_steps() {
-    use crate::diag::test_support::{infos, only, with_config};
-    use crate::diag::{Channel, DiagnosticsConfig};
-    let mut sim = SimWorld::new(
-        PlayerMovement::default(),
-        super::EyeHeights::default(),
-        super::WorldClock::fixture(),
-    );
-    {
-        let _guard = with_config(DiagnosticsConfig::default());
-        assert_eq!(infos(|| sim.tick(super::FIXED_DT)), [] as [String; 0]);
-    }
-    let _guard = with_config(only(Channel::PhysicsContact));
-    let lines = infos(|| sim.tick(super::FIXED_DT));
-    assert_eq!(lines.len(), 1);
-    assert!(lines[0].starts_with("physics-player: step=2 "));
-    sim.set_fold_hold(true);
-    assert_eq!(infos(|| sim.tick(super::FIXED_DT)), [] as [String; 0]);
-    sim.set_fold_hold(false);
-    sim.pipboy.open = true;
-    assert!(sim.world_paused());
-    assert_eq!(infos(|| sim.tick(super::FIXED_DT)), [] as [String; 0]);
-    sim.pipboy.open = false;
-    let lines = infos(|| sim.tick(super::FIXED_DT));
-    assert_eq!(lines.len(), 1);
-    assert!(lines[0].starts_with("physics-player: step=3 "));
-}
-
-#[test]
-fn physics_diagnostics_do_not_change_player_or_body_state() {
-    use crate::diag::test_support::{infos, only, with_config};
-    use crate::diag::{Channel, DiagnosticsConfig};
-    let make = || spawned_at(world_with(&[crate_prop(CRATE_AT, LIGHT_MASS)]), SPAWN_AT);
-    let (mut off, mut on) = (make(), make());
-    let mut saw_contact = false;
-    for step in 0..60 {
-        let input = PlayerInput {
-            move_dir: if step < 20 { Vec2::Y } else { Vec2::ZERO },
-            ..PlayerInput::default()
-        };
-        hold(&mut off, input);
-        hold(&mut on, input);
-        {
-            let _guard = with_config(DiagnosticsConfig::default());
-            assert_eq!(infos(|| off.tick(super::FIXED_DT)), [] as [String; 0]);
-        }
-        {
-            let _guard = with_config(only(Channel::PhysicsContact));
-            let lines = infos(|| on.tick(super::FIXED_DT));
-            saw_contact |= lines
-                .iter()
-                .any(|line| line.starts_with("physics-contact:"));
-            assert_eq!(
-                lines
-                    .iter()
-                    .filter(|line| line.starts_with("physics-player:"))
-                    .count(),
-                1
-            );
-        }
-        assert_eq!(off.player.pos, on.player.pos);
-        assert_eq!(off.player.horizontal_vel, on.player.horizontal_vel);
-        let a = crate_state(&off);
-        let b = crate_state(&on);
-        assert_eq!(a.translation, b.translation);
-        assert_eq!(a.rotation, b.rotation);
-        assert_eq!(a.linvel, b.linvel);
-        assert_eq!(a.angvel, b.angvel);
-        assert_eq!(a.sleeping, b.sleeping);
-    }
-    assert!(saw_contact);
-}
-
-#[test]
-fn physics_diagnostics_report_feet_after_movement() {
-    use crate::diag::Channel;
-    use crate::diag::physics_contact::player_line;
-    use crate::diag::test_support::{infos, only, with_config};
-
-    let mut sim = spawned_at(world_with(&[]), SPAWN_AT);
-    hold(
-        &mut sim,
-        PlayerInput {
-            move_dir: Vec2::Y,
-            ..PlayerInput::default()
-        },
-    );
-    tick(&mut sim, 10);
-    let before = sim.player.pos;
-    let _guard = with_config(only(Channel::PhysicsContact));
-    let lines = infos(|| sim.tick(super::FIXED_DT));
-    assert_ne!(sim.player.pos, before);
-    let expected = player_line(0, super::player::soles_below(sim.player.pos));
-    assert_eq!(
-        lines[0].split_once(" feet=").unwrap().1,
-        expected.split_once(" feet=").unwrap().1
-    );
 }
 
 #[test]

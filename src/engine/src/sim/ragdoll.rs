@@ -419,6 +419,10 @@ impl PhysicsHooks for RagdollHooks {
     }
 }
 
+fn finite(pose: &Pose) -> bool {
+    pose.translation.is_finite() && pose.rotation.is_finite()
+}
+
 pub(crate) struct RagdollManager {
     slots: HashMap<EntityId, RagdollSlot>,
     by_cell: HashMap<CellGrid, Vec<EntityId>>,
@@ -477,18 +481,12 @@ impl RagdollManager {
                         .get(index)
                         .and_then(|handle| world.bodies.get(*handle))
                         .map(|body| *body.position())
-                        .filter(|pose| pose.translation.is_finite() && pose.rotation.is_finite())
+                        .filter(|pose| finite(pose))
                 };
                 let parent = pose(joint.parent);
                 let child = pose(joint.child);
-                let rest_parent = live
-                    .rest_world
-                    .get(joint.parent)
-                    .filter(|pose| pose.translation.is_finite() && pose.rotation.is_finite());
-                let rest_child = live
-                    .rest_world
-                    .get(joint.child)
-                    .filter(|pose| pose.translation.is_finite() && pose.rotation.is_finite());
+                let rest_parent = live.rest_world.get(joint.parent).filter(|pose| finite(pose));
+                let rest_child = live.rest_world.get(joint.child).filter(|pose| finite(pose));
                 let angle = parent.zip(child).zip(rest_parent.zip(rest_child)).and_then(
                     |((parent, child), (rest_parent, rest_child))| {
                         hinge_angle(
