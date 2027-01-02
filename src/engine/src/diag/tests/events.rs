@@ -153,7 +153,10 @@ fn physics_contact_events_obey_the_channel() {
     let line = "physics-player: step=1 feet=(0.00,0.00,0.00)";
     {
         let _guard = with_config(DiagnosticsConfig::default());
-        assert!(infos(|| emit_event(Channel::PhysicsContact, line)).is_empty());
+        assert_eq!(
+            infos(|| emit_event(Channel::PhysicsContact, line)),
+            [] as [String; 0]
+        );
     }
     let _guard = with_config(only(Channel::PhysicsContact));
     assert_eq!(infos(|| emit_event(Channel::PhysicsContact, line)), [line]);

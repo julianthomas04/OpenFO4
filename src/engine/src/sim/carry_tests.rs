@@ -298,18 +298,18 @@ fn physics_diagnostics_count_only_unheld_fixed_steps() {
     );
     {
         let _guard = with_config(DiagnosticsConfig::default());
-        assert!(infos(|| sim.tick(super::FIXED_DT)).is_empty());
+        assert_eq!(infos(|| sim.tick(super::FIXED_DT)), [] as [String; 0]);
     }
     let _guard = with_config(only(Channel::PhysicsContact));
     let lines = infos(|| sim.tick(super::FIXED_DT));
     assert_eq!(lines.len(), 1);
     assert!(lines[0].starts_with("physics-player: step=2 "));
     sim.set_fold_hold(true);
-    assert!(infos(|| sim.tick(super::FIXED_DT)).is_empty());
+    assert_eq!(infos(|| sim.tick(super::FIXED_DT)), [] as [String; 0]);
     sim.set_fold_hold(false);
     sim.pipboy.open = true;
     assert!(sim.world_paused());
-    assert!(infos(|| sim.tick(super::FIXED_DT)).is_empty());
+    assert_eq!(infos(|| sim.tick(super::FIXED_DT)), [] as [String; 0]);
     sim.pipboy.open = false;
     let lines = infos(|| sim.tick(super::FIXED_DT));
     assert_eq!(lines.len(), 1);
@@ -332,7 +332,7 @@ fn physics_diagnostics_do_not_change_player_or_body_state() {
         hold(&mut on, input);
         {
             let _guard = with_config(DiagnosticsConfig::default());
-            assert!(infos(|| off.tick(super::FIXED_DT)).is_empty());
+            assert_eq!(infos(|| off.tick(super::FIXED_DT)), [] as [String; 0]);
         }
         {
             let _guard = with_config(only(Channel::PhysicsContact));
