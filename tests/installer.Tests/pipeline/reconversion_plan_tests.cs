@@ -17,9 +17,10 @@ namespace InstallerTests.Pipeline
         [InlineData(14)]
         [InlineData(15)]
         [InlineData(16)]
+        [InlineData(17)]
         public void AnimatedObjectRevisionRebuildsDatabaseAndScripts(int priorRevision)
         {
-            Assert.Equal(17, Current[AssetGroup.TexturesDatabase]);
+            Assert.Equal(18, Current[AssetGroup.TexturesDatabase]);
             var prior = CurrentWith(AssetGroup.TexturesDatabase, priorRevision);
             var plan = ReconversionPlan.Decide(Installed(prior), Current);
             Assert.True(plan.Reconverts(AssetGroup.TexturesDatabase));

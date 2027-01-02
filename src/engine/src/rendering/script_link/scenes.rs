@@ -4,11 +4,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::line_waits::LineWaits;
 use super::quest_scripts::attach_form;
 use super::{Cause, ScriptLink, VmVariables, Work, identity};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::papyrus::{Budget, HostForm, LOG_TARGET, ScriptVm};
-use crate::sim::scenes::{LinePlayer, PhaseEdge, SceneStep, UnwiredLines};
+use crate::sim::scenes::{PhaseEdge, SceneStep};
 use crate::sim::{ScriptContext, SimWorld};
 
 /// The `script_fragments.kind` of a scene phase's fragment function.
@@ -28,7 +29,7 @@ struct PhaseFragment {
 /// scripts are attached.
 pub(super) struct SceneLink {
     fragments: HashMap<(String, usize, PhaseEdge), Vec<PhaseFragment>>,
-    lines: Box<dyn LinePlayer + Send>,
+    pub(super) lines: LineWaits,
     attached: HashSet<String>,
 }
 
@@ -80,20 +81,17 @@ impl SceneLink {
         }
         Self {
             fragments,
-            lines: Box::new(UnwiredLines::default()),
+            lines: LineWaits::default(),
             attached: HashSet::new(),
         }
-    }
-
-    /// The seam of script audio's line player.
-    #[allow(dead_code, reason = "script audio wires its line player through it")]
-    pub(super) fn with_lines(mut self, lines: Box<dyn LinePlayer + Send>) -> Self {
-        self.lines = lines;
-        self
     }
 }
 
 impl ScriptLink {
+    pub(in crate::rendering) fn line_waits_mut(&mut self) -> &mut LineWaits {
+        &mut self.scenes.lines
+    }
+
     /// Moves the scenes on by the frame's game time. Each stage a scene sets is carried out, and
     /// its quest work queued, before the scene goes on; each phase fragment is queued as it comes.
     pub(super) fn advance_scenes(
@@ -103,8 +101,7 @@ impl ScriptLink {
         budget: &mut dyn Budget,
         sim: &mut SimWorld,
     ) {
-        let mut lines =
-            std::mem::replace(&mut self.scenes.lines, Box::new(UnwiredLines::default()));
+        let mut lines = std::mem::take(&mut self.scenes.lines);
         let mut first_fragments = Vec::new();
         {
             let variables = VmVariables(vm);
@@ -123,7 +120,7 @@ impl ScriptLink {
                     }
                 }
             };
-            sim.advance_scenes(dt, &scripts, lines.as_mut(), &mut follow_up);
+            sim.advance_scenes(dt, &scripts, &mut lines, &mut follow_up);
         }
         self.scenes.lines = lines;
         for scene in first_fragments {
@@ -156,6 +153,67 @@ impl ScriptLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_receives_bridge_end() {
+        use crate::audio::clock::AudioClock;
+        use crate::audio::events::EventKind;
+        use crate::audio::test_support::scene_voice::{FILE, OTHER_FILE, VoiceAudio};
+        use crate::audio::test_support::{SAMPLE_RATE, memory_sink};
+        use crate::papyrus::InstructionBudget;
+        use crate::papyrus::test_vm::Scripts;
+        use crate::random::test_support::ScriptedRandom;
+        use crate::rendering::voice_lines::tests::{OPEN, SceneStory, data};
+        use crate::rendering::voice_lines::{LineFailureLog, drive_line_frame};
+        use crate::rendering::world_streamer::EnableOverlay;
+
+        let fixture = VoiceAudio::new();
+        let (mut audio, _) = fixture.system(false);
+        let (sink, events) = memory_sink();
+        let clock = AudioClock::started(SAMPLE_RATE);
+        audio.set_event_sink(Box::new(sink), clock);
+        let mut story = SceneStory::new();
+        let mut link = ScriptLink::off(EnableOverlay::default());
+        let mut vm = ScriptVm::new(
+            Scripts::default().source(),
+            Box::new(ScriptedRandom::silent()),
+        );
+        let mut budget = InstructionBudget::new(1_000);
+        let data = data();
+        let mut log = LineFailureLog::default();
+        let mut frame = |story: &mut SceneStory| {
+            link.advance_scenes(&mut vm, OPEN.dt, &mut budget, &mut story.sim);
+            drive_line_frame(
+                link.line_waits_mut(),
+                OPEN,
+                Some(&data),
+                Some(&mut audio),
+                None,
+                &mut log,
+            );
+        };
+        let started_files = || {
+            events
+                .events()
+                .into_iter()
+                .filter(|event| event.kind == EventKind::Play)
+                .filter_map(|event| event.file_key)
+                .collect::<Vec<_>>()
+        };
+
+        frame(&mut story);
+        assert_eq!(started_files(), [FILE]);
+        assert!(!story.next_phase_ran());
+        frame(&mut story);
+        assert_eq!(started_files(), [FILE]);
+        frame(&mut story);
+        assert_eq!(started_files(), [FILE, OTHER_FILE]);
+        assert!(!story.next_phase_ran());
+        frame(&mut story);
+        frame(&mut story);
+
+        assert!(story.next_phase_ran());
+    }
 
     fn row(kind: &str, phase: Option<i64>, flags: Option<i64>, function: &str) -> ScriptFragment {
         ScriptFragment {

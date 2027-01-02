@@ -88,6 +88,12 @@ pub struct SoundCatalog {
     pub categories: HashMap<String, SoundCategory>,
 }
 
+#[derive(Clone, Copy)]
+enum MixRecords {
+    Referenced,
+    All,
+}
+
 impl SoundCatalog {
     /// Loads the descriptors reachable from `roots` and the output models and category chains they
     /// name; errors when a record names one that does not exist, a row is malformed or a category
@@ -95,6 +101,21 @@ impl SoundCatalog {
     pub(crate) fn load_reachable(
         conn: &Connection,
         roots: impl IntoIterator<Item = String>,
+    ) -> anyhow::Result<Self> {
+        Self::load(conn, roots, MixRecords::Referenced)
+    }
+
+    pub(crate) fn load_with_all_mix(
+        conn: &Connection,
+        roots: impl IntoIterator<Item = String>,
+    ) -> anyhow::Result<Self> {
+        Self::load(conn, roots, MixRecords::All)
+    }
+
+    fn load(
+        conn: &Connection,
+        roots: impl IntoIterator<Item = String>,
+        mix_records: MixRecords,
     ) -> anyhow::Result<Self> {
         let mut catalog = Self::default();
         let mut descriptors = load_descriptors(conn)?;
@@ -142,6 +163,10 @@ impl SoundCatalog {
         }
         catalog.check_base_descriptors()?;
         catalog.check_category_chains()?;
+        if matches!(mix_records, MixRecords::All) {
+            catalog.output_models.extend(models);
+            catalog.categories.extend(categories);
+        }
         Ok(catalog)
     }
 

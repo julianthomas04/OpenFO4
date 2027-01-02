@@ -1,6 +1,4 @@
 using Dapper;
-using SharpBSABA2;
-using SharpBSABA2.BA2Util;
 
 namespace AssetConverter.Audio
 {
@@ -61,47 +59,15 @@ namespace AssetConverter.Audio
         /// <exception cref="SoundFileLoopsException">Some WAVs have unusable loop data.</exception>
         public static int RunOnGame(string dbPath, string gameDataDirectory)
         {
-            AudioConversion.RequireArchives(gameDataDirectory);
-            var archives = new List<BA2>();
-            try
-            {
-                foreach (string name in AudioLayout.Archives)
-                    archives.Add(Open(Path.Combine(gameDataDirectory, name)));
-                var plan = AudioPlan.Build([.. archives.Select(archive => archive.Files.Select(file => file.FullPath))]);
-                var scan = Collect(archives.SelectMany((archive, index) => Sources(archive, plan[index])));
-                WriteTable(dbPath, scan.Rows);
-                Console.WriteLine($"[SoundFileLoops] {scan.Rows.Count} sound files have a loop");
-                // Fails after writing, like DoorTriggerBounds (door_trigger_bounds.cs:138): a malformed source stops the install with the names of all bad inputs.
-                if (scan.Failures.Count > 0) throw new SoundFileLoopsException(scan.Failures);
-                return scan.Rows.Count;
-            }
-            finally
-            {
-                foreach (var archive in archives) archive.Close();
-            }
-        }
-
-        private static IEnumerable<(AudioEntry Entry, Func<byte[]> Read)> Sources(BA2 archive, IReadOnlyList<AudioEntry> entries)
-        {
-            var files = new Dictionary<string, ArchiveEntry>(ArchivePath.Comparer);
-            foreach (ArchiveEntry file in archive.Files) files[file.FullPath] = file;
-            return entries.OrderBy(entry => files[entry.Path].Offset).Select(entry =>
-            {
-                ArchiveEntry file = files[entry.Path];
-                return (entry, (Func<byte[]>)(() => file.GetDataStream().ToArray()));
-            });
-        }
-
-        private static BA2 Open(string path)
-        {
-            try
-            {
-                return new BA2(path);
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
-            {
-                throw new AudioConversionException($"Failed to open '{path}' (corrupt or locked).", ex);
-            }
+            using var game = GameAudioArchives.Open(gameDataDirectory);
+            var wavs = game.Archives.SelectMany((archive, index) => GameAudioArchives.Sources(archive, [.. game.Plan[index].Where(entry => entry.Container == AudioContainer.Wav)]))
+                .Select(source => (source.Entry, (Func<byte[]>)(() => source.Source.GetDataStream().ToArray())));
+            var scan = Collect(wavs);
+            WriteTable(dbPath, scan.Rows);
+            Console.WriteLine($"[SoundFileLoops] {scan.Rows.Count} sound files have a loop");
+            // Fails after writing, like DoorTriggerBounds (door_trigger_bounds.cs:138): a malformed source stops the install with the names of all bad inputs.
+            if (scan.Failures.Count > 0) throw new SoundFileLoopsException(scan.Failures);
+            return scan.Rows.Count;
         }
     }
 

@@ -136,6 +136,7 @@ pub mod ui_fonts;
 pub mod version_overlay;
 pub mod vertex;
 mod viewmodel_view;
+mod voice_lines;
 mod walk_in;
 mod walk_in_hook;
 mod walk_in_trace;
@@ -903,6 +904,8 @@ pub struct State {
     scripts: script_link::ScriptLink,
     /// Where the lengths of script sounds come from when there is no audio device.
     sound_timing: Option<script_link::SoundTiming>,
+    voice_data: Option<crate::assets::db::voice_files::VoiceLineData>,
+    line_failure_log: voice_lines::LineFailureLog,
     /// Where the references scripts start sounds at were placed, wherever their cells are.
     placed_positions: script_link::PlacedPositions,
     /// The furniture records seating reads its markers from; `None` when they could not be read.
@@ -2475,6 +2478,10 @@ impl State {
             )
         });
         let sound_timing = sound_timing.flatten().map(script_link::SoundTiming::new);
+        let sound_data::VoiceResources {
+            data: voice_data,
+            failures: line_failure_log,
+        } = sound_data::load_voice_resources(&db_path);
         let placed_positions = script_link::PlacedPositions::open(&db_path);
         let furniture_catalog = furniture_seat::load_seating_catalog(&db_path);
         let menu_video = MenuVideo::new(
@@ -2748,6 +2755,8 @@ impl State {
             auto_anim: AutoAnim::from_env(),
             scripts,
             sound_timing,
+            voice_data,
+            line_failure_log,
             placed_positions,
             furniture_catalog,
             auto_characters: AutoCharacters::from_env(),
@@ -4620,7 +4629,7 @@ impl State {
             place,
             weather,
             listener: Some(crate::bethesda_space::position_from_engine(self.camera.eye)),
-            menu_open: phase.shows_menu() || self.pipboy_open(),
+            menu_open: voice_lines::audio_menu_open(phase, self.pipboy_open()),
         };
         match &mut self.audio {
             Some(audio) => audio.sync(frame),
@@ -4665,6 +4674,22 @@ impl State {
             self.drive_pipboy_capture(dt);
             self.streamer.suspend_frame_meter();
             self.sync_audio(dt)?;
+            let frame = voice_lines::line_frame(
+                self.flow.phase(),
+                self.scripts.is_released(),
+                self.pipboy_open(),
+                0.0,
+            );
+            voice_lines::drive_line_frame(
+                self.scripts.line_waits_mut(),
+                frame,
+                self.voice_data.as_ref(),
+                self.audio.as_mut(),
+                self.sound_timing
+                    .as_mut()
+                    .map(script_link::SoundTiming::resolver_mut),
+                &mut self.line_failure_log,
+            );
             return Ok(());
         }
 
@@ -4813,6 +4838,22 @@ impl State {
 
         self.tick_animated_objects(world_dt, dt);
         self.tick_scripts(scripts, world_dt);
+        let frame = voice_lines::line_frame(
+            self.flow.phase(),
+            self.scripts.is_released(),
+            self.pipboy_open(),
+            world_dt,
+        );
+        voice_lines::drive_line_frame(
+            self.scripts.line_waits_mut(),
+            frame,
+            self.voice_data.as_ref(),
+            self.audio.as_mut(),
+            self.sound_timing
+                .as_mut()
+                .map(script_link::SoundTiming::resolver_mut),
+            &mut self.line_failure_log,
+        );
         self.container_menu.advance(dt);
 
         let sim_tick_span = tracing::info_span!("sim_tick").entered();

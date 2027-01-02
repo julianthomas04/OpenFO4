@@ -12,7 +12,7 @@ namespace AssetConverter.Audio
     internal delegate void AudioEncoder(AudioEntry entry, byte[] content, string outputPath, CancellationToken ct);
 
     /// <summary>
-    /// Converts the base game's sound and music (<see cref="AudioLayout.Archives"/>) to FLAC below the audio folder. Each archive is read
+    /// Converts the base game's sound, music and voice lines (<see cref="AudioLayout.Archives"/>) to FLAC below the audio folder. Each archive is read
     /// sequentially by one reader that inflates entries into memory (bounded by an <see cref="InFlightBudget"/>) while a pool of workers
     /// runs one encoder process per entry; every output is published by rename. An archive whose marker records the current
     /// <see cref="ConversionStamp"/> (this converter's version, the encoder tool and the archive's entries) is skipped, and the marker
@@ -130,6 +130,7 @@ namespace AssetConverter.Audio
                 ConvertArchive(archive, progressPhase, ct);
                 archive.Stamp.WriteTo(AudioLayout.MarkerPath(_audioOut, archive.Name));
             }
+            Console.WriteLine($"Audio: {PendingFileCount:N0} of {_archives.Sum(archive => archive.Entries.Count):N0} files converted, the rest current, in {_audioOut}.");
         }
 
         /// <summary>

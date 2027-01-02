@@ -5,6 +5,7 @@ namespace AssetConverter.Audio
     {
         Xwma,
         Wav,
+        Fuze,
     }
 
     /// <summary>
@@ -14,35 +15,35 @@ namespace AssetConverter.Audio
     /// </summary>
     internal static class AudioLayout
     {
-        /// <summary>The base game's archives that hold sound and music, in the order they are applied: an entry of a later archive replaces the same path of an earlier one.</summary>
-        public static readonly IReadOnlyList<string> Archives = ["Fallout4 - Sounds.ba2", "Fallout4 - Startup.ba2"];
+        public const string VoicesArchive = "Fallout4 - Voices.ba2";
+
+        /// <summary>The base game's archives that hold sound, music and voice lines, in the order they are applied: an entry of a later archive replaces the same path of an earlier one.</summary>
+        public static readonly IReadOnlyList<string> Archives = ["Fallout4 - Sounds.ba2", "Fallout4 - Startup.ba2", VoicesArchive];
 
         public const string FlacExtension = ".flac";
         public const string XwmaExtension = ".xwm";
         public const string WavExtension = ".wav";
-
-        /// <summary>Voice lines: out of scope, wherever they sit.</summary>
-        private const string VoiceExtension = ".fuz";
+        public const string FuzeExtension = ".fuz";
 
         private const string GameFolderPrefix = "Data\\";
 
         private static readonly string[] Roots = ["Sound\\", "Music\\"];
 
-        /// <summary>Whether <paramref name="archivePath"/> is a sound or music entry to convert: below <c>Sound\</c> or <c>Music\</c> and not a voice file.</summary>
+        /// <summary>Whether <paramref name="archivePath"/> is a sound, music or voice entry to convert: below <c>Sound\</c> or <c>Music\</c>.</summary>
         public static bool IsInScope(string archivePath)
         {
             string normalized = ArchivePath.Normalize(archivePath);
-            return Roots.Any(root => normalized.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                && !normalized.EndsWith(VoiceExtension, StringComparison.OrdinalIgnoreCase);
+            return Roots.Any(root => normalized.StartsWith(root, StringComparison.OrdinalIgnoreCase));
         }
 
-        /// <exception cref="AudioConversionException">The extension is neither <c>.xwm</c> nor <c>.wav</c>.</exception>
+        /// <exception cref="AudioConversionException">The extension is none of <c>.xwm</c>, <c>.wav</c> and <c>.fuz</c>.</exception>
         public static AudioContainer ContainerOf(string archivePath)
         {
             string extension = Path.GetExtension(archivePath);
             if (extension.Equals(XwmaExtension, StringComparison.OrdinalIgnoreCase)) return AudioContainer.Xwma;
             if (extension.Equals(WavExtension, StringComparison.OrdinalIgnoreCase)) return AudioContainer.Wav;
-            throw new AudioConversionException($"Audio entry '{archivePath}' is neither {XwmaExtension} nor {WavExtension}; the installer does not know how to convert it.");
+            if (extension.Equals(FuzeExtension, StringComparison.OrdinalIgnoreCase)) return AudioContainer.Fuze;
+            throw new AudioConversionException($"Audio entry '{archivePath}' is none of {XwmaExtension}, {WavExtension} and {FuzeExtension}; the installer does not know how to convert it.");
         }
 
         /// <summary>

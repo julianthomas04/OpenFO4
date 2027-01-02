@@ -27,6 +27,79 @@ const LOOPING_FLAGS: u32 = 0x0800;
 const SHORT: Duration = Duration::from_millis(100);
 const FILE_LENGTH: Duration = Duration::from_millis(500);
 
+mod scene_voice_files {
+    use super::*;
+    use crate::audio::test_support::scene_voice::{
+        CATEGORY_GAIN, FILE, MODEL_DB, VoiceAudio, request, sync,
+    };
+
+    #[test]
+    fn a_file_plays_for_its_length_at_the_level_of_the_model_and_the_category_it_is_given() {
+        let fixture = VoiceAudio::new();
+        let (mut audio, _) = fixture.system(false);
+        let clock = AudioClock::started(SAMPLE_RATE);
+        let (sink, events) = memory_sink();
+        audio.set_event_sink(Box::new(sink), clock);
+
+        let started = audio.start_script_file("lines", &request());
+        assert!(started.is_some());
+        let started = started.unwrap();
+        assert_eq!(started.length, SoundLength::Finite(Duration::from_secs(1)));
+        assert!(audio.is_script_sound_live(started.id));
+        let gain = events
+            .events()
+            .into_iter()
+            .find(|event| event.kind == EventKind::Play && event.file_key.as_deref() == Some(FILE))
+            .and_then(|event| event.gain_db);
+        let expected = 20.0 * CATEGORY_GAIN.log10() - MODEL_DB;
+        assert!(gain.is_some_and(|gain| (gain - expected).abs() < 0.001));
+        render(&mut audio, SAMPLE_RATE, Duration::from_secs(1));
+        sync(&mut audio, false);
+        assert!(!audio.is_script_sound_live(started.id));
+    }
+
+    #[test]
+    fn a_file_of_a_category_that_pauses_in_menus_pauses_with_the_menu() {
+        let fixture = VoiceAudio::new();
+        let (mut audio, peak) = fixture.system(true);
+        let started = audio.start_script_file("lines", &request());
+        assert!(started.is_some());
+        let started = started.unwrap();
+        render(&mut audio, SAMPLE_RATE, SHORT);
+        assert!(peak.take() > 0.0);
+
+        sync(&mut audio, true);
+        render(&mut audio, SAMPLE_RATE, SHORT);
+        peak.take();
+        render(&mut audio, SAMPLE_RATE, Duration::from_secs(1));
+        assert_eq!(peak.take(), 0.0);
+        assert!(audio.is_script_sound_live(started.id));
+
+        sync(&mut audio, false);
+        render(&mut audio, SAMPLE_RATE, SHORT);
+        assert!(peak.take() > 0.0);
+    }
+
+    #[test]
+    fn a_file_says_whether_a_menu_pauses_it_by_its_category() {
+        let fixture = VoiceAudio::new();
+        let (mut audio, _) = fixture.system(true);
+        let mut output = SfxOutput::new(
+            audio.manager_mut(),
+            fixture.audio_dir(),
+            SCRIPT_SOUND_CAPACITY,
+        )
+        .unwrap();
+        let mut instances = SoundInstances::default();
+        instances.set_loops(SoundFileLoops::default());
+        let mut resolver = fixture.resolver(true);
+        let id = instances.play_file(&mut output, Some(&mut resolver), "lines", &request());
+
+        assert_eq!(instances.pauses_in_menus(id), Some(true));
+        assert_eq!(instances.pauses_in_menus(NO_INSTANCE), None);
+    }
+}
+
 struct Rig {
     root: tempfile::TempDir,
     audio: MockAudio,

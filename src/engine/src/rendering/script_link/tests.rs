@@ -19,8 +19,27 @@ use crate::rendering::animated_objects::{DoorState, MarkerReached};
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent, ScriptPlacement,
 };
+use crate::sim::scenes::{SoundWaitEnd, SoundWaitToken};
 use crate::sim::test_world::flat_world;
 use crate::sim::{FrameTimes, FurniturePhase, PlayerFurniture, SimWorld};
+
+#[test]
+fn initial_load_script_link_preserves_pending() {
+    use crate::rendering::voice_lines::tests::{OPEN, request};
+    use crate::sim::scenes::LinePlayer;
+
+    let mut link = ScriptLink::off(EnableOverlay::default());
+    let token = link.line_waits_mut().play_line(request());
+    link.sounds_cut();
+
+    assert_eq!(
+        link.line_waits_mut().take_line_ends(),
+        [] as [(SoundWaitToken, SoundWaitEnd); 0]
+    );
+    let batch = link.line_waits_mut().take_batch(OPEN);
+    assert_eq!(batch.starts.len(), 1);
+    assert_eq!(batch.starts[0].token, token);
+}
 
 const SKELETON: &str = "0AB6AF:Fallout4.esm";
 const FURNITURE: &str = "075039:Fallout4.esm";
@@ -57,6 +76,7 @@ impl<Capture> Drop for PrintedLogs<Capture> {
 struct Linked {
     link: ScriptLink,
     vm: Option<ScriptVm>,
+    line_failure_log: crate::rendering::voice_lines::LineFailureLog,
     /// The sounds the scripts start.
     sounds: crate::papyrus::test_vm::FakeSounds,
     /// The simulation the scripts' quest natives reach; it knows no quest until a test installs
@@ -77,6 +97,7 @@ fn closed(mut link: ScriptLink) -> Linked {
     Linked {
         link,
         vm,
+        line_failure_log: crate::rendering::voice_lines::LineFailureLog::default(),
         sounds: crate::papyrus::test_vm::FakeSounds::default(),
         sim: flat_world(),
     }
@@ -125,35 +146,56 @@ impl Linked {
         budget: &mut dyn Budget,
         own_run_budget: Option<Duration>,
     ) -> Vec<EngineAction> {
-        self.link.tick_with_budget(
+        let actions = self.link.tick_with_budget(
             self.vm.as_mut(),
             dt,
             budget,
             own_run_budget,
             &mut self.sim,
             &mut self.sounds,
-        )
+        );
+        self.drive_lines(dt);
+        actions
     }
 
     /// A frame whose script work began at `started`.
     fn tick_from(&mut self, dt: f32, started: std::time::Instant) -> Vec<EngineAction> {
-        self.link.tick(
+        let actions = self.link.tick(
             self.vm.as_mut(),
             dt,
             started,
             &mut self.sim,
             &mut self.sounds,
-        )
+        );
+        self.drive_lines(dt);
+        actions
     }
 
     fn tick(&mut self, dt: f32) -> Vec<EngineAction> {
-        self.link.tick(
+        let actions = self.link.tick(
             self.vm.as_mut(),
             dt,
             std::time::Instant::now(),
             &mut self.sim,
             &mut self.sounds,
-        )
+        );
+        self.drive_lines(dt);
+        actions
+    }
+
+    fn drive_lines(&mut self, dt: f32) {
+        use crate::game_flow::Phase;
+        use crate::rendering::voice_lines::{drive_line_frame, line_frame};
+
+        let frame = line_frame(Phase::InGame, self.link.is_released(), false, dt);
+        drive_line_frame::<kira::DefaultBackend>(
+            self.link.line_waits_mut(),
+            frame,
+            None,
+            None,
+            None,
+            &mut self.line_failure_log,
+        );
     }
 
     fn stats(&self) -> Option<VmStats> {

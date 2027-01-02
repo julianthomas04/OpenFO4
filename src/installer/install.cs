@@ -187,69 +187,25 @@ if (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal))
             }
         case "addn-only":
             {
-                // Dev-only refill of addon_nodes (ADDN records) in the existing
-                // database; same as `esm-only --tables addon_nodes`.
-                ReloadEsmTables("addon_nodes", Path.Combine(dataOut, "data.db"), ResolveFallout4Esm(stagingRoot, fo4Location),
-                    fo4Location, settingsDirectory, stagingRoot, texturesOut, meshesOut, devMemory.Value);
+                Environment.ExitCode = InstallerTableReload.RunAddnOnly(devLocations, settingsDirectory, devMemory,
+                    Console.Error, ResolveFallout4Esm, PreloadTextureIndexFromDeployIfNeeded, RunReloadPostStep);
                 return;
             }
         case "esm-only":
             {
-                // Dev-only DB rebuild (steps 3 + 3a) against an existing
-                // deployment: re-runs ESM -> SQLite + MODC swaps + LOD backfill in minutes
-                // without purging/reconverting GLBs or textures.
-                // Usage: installer esm-only [--tables <table>[,<table>...]]
-                // With --tables only those tables are cleared and re-filled in the
-                // existing database (see ESMLoader.ReloadTablesAsync).
-                if (!EsmOnlyArguments.TryParse(args, out string? tablesCsv))
-                {
-                    Console.Error.WriteLine("Usage: esm-only [--tables <table>[,<table>...]]");
-                    Environment.ExitCode = 1;
-                    return;
-                }
-                new PipelineStages(devLocations, devMemory.Value, CancellationToken.None).EnsureStagedMaterials();
-                string dbOnlyPath = Path.Combine(dataOut, "data.db");
-                string esmOnlySrc = ResolveFallout4Esm(stagingRoot, fo4Location);
-
-                if (tablesCsv != null)
-                {
-                    ReloadEsmTables(tablesCsv, dbOnlyPath, esmOnlySrc, fo4Location, settingsDirectory, stagingRoot, texturesOut, meshesOut, devMemory.Value);
-                    return;
-                }
-
-                if (File.Exists(dbOnlyPath))
-                {
-                    Console.WriteLine("Deleting existing database for fresh rebuild...");
-                    File.Delete(dbOnlyPath);
-                    foreach (var aux in new[] { dbOnlyPath + "-shm", dbOnlyPath + "-wal" })
-                        if (File.Exists(aux)) File.Delete(aux);
-                }
-                if (!Directory.Exists(Path.Combine(stagingRoot, "textures")))
-                    PaletteBaker.SourceTexturesOverride = texturesOut;
-                PreloadTextureIndexFromDeployIfNeeded(stagingRoot, texturesOut);
-                ESMLoader esmOnly = new(dbOnlyPath, materialsRoot: stagingRoot, texturesOut: texturesOut)
-                {
-                    Strings = StringTables.Extract(fo4Location, stagingRoot, GameLanguage.Resolve(fo4Location, settingsDirectory)),
-                    Memory = devMemory.Value,
-                };
-                RunConversionCommand(() =>
-                {
-                    esmOnly.LoadESM(esmOnlySrc);
-                    ModcSwapSynthesizer.Run(dbOnlyPath, meshesOut, stagingRoot, texturesOut);
-                    LodWaterStage.Run(Path.Combine(fo4Location, "Data"), dbOnlyPath);
-                    LodBackfill.Run(dbOnlyPath, meshesOut);
-                    DoorTriggerBounds.RunOnGame(dbOnlyPath, Path.Combine(fo4Location, "Data"));
-                    AssetConverter.Audio.SoundFileLoops.RunOnGame(dbOnlyPath, Path.Combine(fo4Location, "Data"));
-                    ModelPathNormalizer.Run(dbOnlyPath);
-                    Console.WriteLine($"Database rebuilt at {dbOnlyPath}");
-                    return true;
-                });
+                Environment.ExitCode = InstallerTableReload.RunEsmOnly(args, devLocations, settingsDirectory, devMemory,
+                    Console.Out, Console.Error, ResolveFallout4Esm, PreloadTextureIndexFromDeployIfNeeded, RunReloadPostStep);
                 return;
             }
         case "sound-loops-only":
             {
                 // Dev-only refill of sound_file_loops from the smpl chunks of the game's sound archives, in the existing database.
                 AssetConverter.Audio.SoundFileLoops.RunOnGame(Path.Combine(dataOut, "data.db"), Path.Combine(fo4Location, "Data"));
+                return;
+            }
+        case "voice-files-only":
+            {
+                Environment.ExitCode = InstallerTableReload.RunVoiceFilesOnly(devLocations);
                 return;
             }
         case "lod-water-only":
@@ -283,7 +239,7 @@ if (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal))
             RunConversionCommand(() => PipboyArtExtractor.Extract(fo4Location, stagingRoot, pipboyArtOut, devMemory.Value));
             return;
         case "audio-only":
-            // Dev-only re-run of the audio conversion (Sounds.ba2 + Startup.ba2 -> ffmpeg -> assets\audio\**.flac). Needs no staging.
+            // Dev-only re-run of the audio conversion; needs no staging.
             // Everything is converted again; the plan (tool, archives, entries) is made before any existing output is touched, so a failing plan costs nothing.
             RunConversionCommand(() =>
             {
@@ -440,18 +396,8 @@ catch (Exception ex)
 Environment.ExitCode = session.Finish(ended);
 
 // A dev conversion command that meets malformed game data reports it like a failed install step: the message and a failure exit code.
-static void RunConversionCommand(Func<bool> convert)
-{
-    try
-    {
-        convert();
-    }
-    catch (ConversionStepException ex)
-    {
-        Console.Error.WriteLine($"ERROR: {ex.Message}");
-        Environment.ExitCode = InstallSession.ExitFailed;
-    }
-}
+static void RunConversionCommand(Func<bool> convert) =>
+    InstallerTableReload.RunConversionCommand(convert, () => Console.Error);
 
 static string? DetectGameFolder() =>
     InstallFolderRules.DefaultGameFolder(SteamGameFolderLocator.FromRegistry(), note => Console.WriteLine($"Game folder detection: {note}"));
@@ -517,54 +463,6 @@ static string ResolveFallout4Esm(string stagingRoot, string fo4Location)
     return File.Exists(staged) ? staged : Path.Combine(fo4Location, "Data", "Fallout4.esm");
 }
 
-// Partial counterpart of esm-only: re-fills only the given tables of the
-// existing database, then runs the post-passes that touch those tables.
-static void ReloadEsmTables(string tablesCsv, string dbPath, string esmSource, string fo4Location, string settingsDirectory,
-    string stagingRoot, string texturesOut, string meshesOut, MemoryBudget memory)
-{
-    var requested = EsmOnlyArguments.SplitTables(tablesCsv);
-    TableReloadPlan plan;
-    try { plan = TableReloadPlan.Create(requested); }
-    catch (TableSelectionException e) { FailReload(e.Message); return; }
-
-    if (!File.Exists(esmSource)) { FailReload($"Fallout4.esm not found at {esmSource}."); return; }
-
-    if (plan.ReloadsMaterialSwaps)
-    {
-        if (!Directory.Exists(Path.Combine(stagingRoot, "textures")))
-            PaletteBaker.SourceTexturesOverride = texturesOut;
-        PreloadTextureIndexFromDeployIfNeeded(stagingRoot, texturesOut);
-    }
-
-    ESMLoader loader = new(dbPath, materialsRoot: stagingRoot, texturesOut: texturesOut)
-    {
-        Strings = StringTables.Extract(fo4Location, stagingRoot, GameLanguage.Resolve(fo4Location, settingsDirectory)),
-        Memory = memory,
-    };
-    try { loader.ReloadTablesAsync(esmSource, plan).GetAwaiter().GetResult(); }
-    catch (Exception e) when (e is MissingDatabaseException or MissingTableException) { FailReload(e.Message); return; }
-    catch (SqliteException e)
-    {
-        FailReload($"Database error, the transaction was rolled back and the previous data is intact: {e.Message}");
-        return;
-    }
-
-    // These run on their own connections after the commit, so a failure leaves
-    // the reloaded tables in place but the post-step undone.
-    if (plan.ReloadsMaterialSwaps &&
-        !RunReloadPostStep("MODC synthesis", "rerun `esm-only --tables material_swaps` to retry",
-            () => ModcSwapSynthesizer.Run(dbPath, meshesOut, stagingRoot, texturesOut))) return;
-    if (plan.Tables.Contains("doors") &&
-        !RunReloadPostStep("door trigger bounds", "rerun `esm-only --tables doors` to retry",
-            () => DoorTriggerBounds.RunOnGame(dbPath, Path.Combine(fo4Location, "Data")))) return;
-    if (plan.Tables.Contains("statics") &&
-        !RunReloadPostStep("LOD backfill", "rerun `esm-only --tables statics` to retry",
-            () => LodBackfill.Run(dbPath, meshesOut))) return;
-    if (!RunReloadPostStep("path normalization", "rerun `normalize-paths` to retry",
-            () => ModelPathNormalizer.Run(dbPath, plan.Tables))) return;
-    Console.WriteLine($"Tables reloaded in {dbPath}: {string.Join(", ", plan.Tables)}");
-}
-
 static bool RunReloadPostStep(string name, string retryHint, Action step)
 {
     try { step(); return true; }
@@ -575,8 +473,4 @@ static bool RunReloadPostStep(string name, string retryHint, Action step)
     }
 }
 
-static void FailReload(string message)
-{
-    Console.Error.WriteLine(message);
-    Environment.ExitCode = 1;
-}
+static void FailReload(string message) => InstallerTableReload.FailReload(message, Console.Error);

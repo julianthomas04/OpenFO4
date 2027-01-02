@@ -1,4 +1,5 @@
 using AssetConverter;
+using AssetConverter.Audio;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
 using InstallerTests.Support;
@@ -63,12 +64,7 @@ namespace InstallerTests.Pipeline
         /// <summary>The state of an install whose record lists every group but <paramref name="missing"/> ("nothing": all of them, "everything": no record).</summary>
         private ReconversionPlan InstalledExcept(string missing)
         {
-            Locations.CreateOutputDirectories();
-            foreach (string sentinel in new[] { FontSentinel, AudioSentinel, VideoSentinel, CollisionSentinel, TextureSentinel, ScriptSentinel, Locations.DatabasePath, TextureMarker })
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(sentinel)!);
-                File.WriteAllText(sentinel, "old");
-            }
+            WriteOutputSentinels();
             if (missing == "everything")
                 return ReconversionPlan.ReconvertAll;
 
@@ -78,6 +74,28 @@ namespace InstallerTests.Pipeline
             return ReconversionPlan.Decide(installed, AssetGroups.CurrentRevisions);
         }
 
+        private void WriteOutputSentinels()
+        {
+            Locations.CreateOutputDirectories();
+            foreach (string sentinel in new[] { FontSentinel, AudioSentinel, VideoSentinel, CollisionSentinel, TextureSentinel, ScriptSentinel, Locations.DatabasePath, TextureMarker })
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(sentinel)!);
+                File.WriteAllText(sentinel, "old");
+            }
+        }
+
+        private string[] AudioStamps => [.. AudioLayout.Archives.Select(archive => AudioLayout.MarkerPath(Locations.AudioOut, archive))];
+
+        /// <summary>The state of an install made when the audio group was at revision 1: every other group current, the audio output with the per-archive stamps beside it.</summary>
+        private ReconversionPlan InstalledWithAudioAtRevisionOne()
+        {
+            WriteOutputSentinels();
+            foreach (string stamp in AudioStamps) File.WriteAllText(stamp, "old");
+            var revisions = AssetGroups.CurrentRevisions.ToDictionary(pair => pair.Key, pair => pair.Key == AssetGroup.Audio ? 1 : pair.Value);
+            var installed = new InstalledAssets("1.0.0", revisions, Inputs);
+            AssetVersionMarker.Write(Locations.OwnershipMarker, installed);
+            return ReconversionPlan.Decide(installed, AssetGroups.CurrentRevisions);
+        }
         private InstallPipeline Pipeline(ReconversionPlan plan, IPipelineStages stages)
         {
             var options = new InstallOptions(KeepStaging: true, AssetVersion: Version, Reconversion: plan, GameInputs: Inputs);
@@ -147,6 +165,30 @@ namespace InstallerTests.Pipeline
             Assert.Equal(!plan.Reconverts(AssetGroup.Scripts), File.Exists(ScriptSentinel));
         }
 
+        [Fact]
+        public async Task AnInstallWithAudioAtRevisionOneConvertsOnlyTheAudioFromAPurgedOutputAndIsRecordedAtRevisionTwo()
+        {
+            var plan = InstalledWithAudioAtRevisionOne();
+            var stages = new RecordingStages(Locations);
+            bool audioOutputGoneAtTheConversion = false, stampsGoneAtTheConversion = false;
+            stages.OnCall(nameof(IPipelineStages.ConvertAudio), () =>
+            {
+                audioOutputGoneAtTheConversion = !File.Exists(AudioSentinel);
+                stampsGoneAtTheConversion = AudioStamps.All(stamp => !File.Exists(stamp));
+            });
+
+            await Finishes(Pipeline(plan, stages));
+
+            Assert.Equal([AssetGroup.Audio], plan.Reconverted);
+            Assert.Equal(Always.Append(nameof(IPipelineStages.ConvertAudio)).Order(), stages.Calls.Distinct().Order());
+            Assert.True(audioOutputGoneAtTheConversion);
+            Assert.True(stampsGoneAtTheConversion);
+            Assert.All(new[] { FontSentinel, VideoSentinel, CollisionSentinel, TextureSentinel, ScriptSentinel, Locations.DatabasePath, TextureMarker }, kept => Assert.True(File.Exists(kept), kept));
+            Assert.Equal(2, AssetGroups.CurrentRevisions[AssetGroup.Audio]);
+            var marker = AssetVersionMarker.Read(Locations.OwnershipMarker)!;
+            Assert.Equal(AssetGroups.CurrentRevisions.OrderBy(pair => pair.Key), marker.Revisions.OrderBy(pair => pair.Key));
+            Assert.Equal(2, marker.Revisions[AssetGroup.Audio]);
+        }
         [Fact]
         public async Task TheTextureIndexAndTheInterfacePlanSeeAPurgedOutput()
         {

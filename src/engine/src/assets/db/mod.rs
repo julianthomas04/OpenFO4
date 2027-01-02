@@ -53,6 +53,7 @@ pub mod teleports;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod trees;
+pub mod voice_files;
 pub mod water_placement;
 pub mod waters;
 pub mod weapon_models;
@@ -248,6 +249,11 @@ impl DbClient {
     #[instrument(skip(self))]
     pub fn get_sound_file_loops(&self) -> anyhow::Result<sound_file_loops::SoundFileLoops> {
         sound_file_loops::SoundFileLoops::from_connection(&self.conn)
+    }
+
+    #[instrument(skip(self))]
+    pub fn get_voice_lines(&self) -> anyhow::Result<voice_files::VoiceLineData> {
+        voice_files::VoiceLineData::from_connection(&self.conn)
     }
 
     /// The sounds each weapon plays when drawn and holstered, by weapon form key.
@@ -1123,6 +1129,21 @@ impl DbClient {
 #[cfg(test)]
 mod tests {
     use super::test_support::database_with;
+
+    #[test]
+    fn voice_data_accessor_returns_rows() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::voice_files::tests::voice_tables(&conn);
+        let db = super::DbClient::from_connection(conn).unwrap();
+
+        assert_eq!(
+            db.get_voice_lines()
+                .unwrap()
+                .files
+                .file_key("info-key", "speaker-key", 3),
+            Ok("clip-b")
+        );
+    }
 
     #[test]
     fn a_record_and_a_placed_container_are_found_whatever_the_case_of_the_key() {

@@ -5,17 +5,8 @@
 use glam::Vec3;
 
 use super::LOG_TARGET;
-use crate::audio::sound_resolve::SoundLength;
 use crate::audio::{AudioBackend, AudioSystem, LazySoundResolver};
 use crate::papyrus::{SoundHost, SoundRequest, StartedSound};
-
-/// The seconds a sound plays, none for a loop.
-fn seconds_of(length: SoundLength) -> Option<f32> {
-    match length {
-        SoundLength::Finite(duration) => Some(duration.as_secs_f32()),
-        SoundLength::Looping => None,
-    }
-}
 
 /// Where lengths come from without an audio device, and the ids scripts get for the sounds that
 /// are only timed there: they start at 1 and are never reused, like the ids of played sounds.
@@ -30,6 +21,10 @@ impl SoundTiming {
             resolver,
             last_id: 0,
         }
+    }
+
+    pub(in crate::rendering) fn resolver_mut(&mut self) -> &mut LazySoundResolver {
+        &mut self.resolver
     }
 
     fn next_id(&mut self) -> Option<i32> {
@@ -113,7 +108,7 @@ impl<'a, B: AudioBackend> SoundSeam<'a, B> {
                 };
                 Some(StartedSound {
                     id,
-                    seconds: seconds_of(length),
+                    seconds: length.seconds(),
                 })
             }
             Err(error) => {
@@ -146,7 +141,7 @@ impl<B: AudioBackend> SoundHost for SoundSeam<'_, B> {
         let started = audio.start_script_sound(request.script, &request.sound.key, position)?;
         Some(StartedSound {
             id: i32::try_from(started.id).ok()?,
-            seconds: seconds_of(started.length),
+            seconds: started.length.seconds(),
         })
     }
 
@@ -179,6 +174,54 @@ mod tests {
     use crate::game_flow::Phase;
     use crate::papyrus::HostIdentity;
     use crate::rendering::script_link::sound_fixture::{SOUND, catalog};
+
+    #[test]
+    fn timed_script_sound_keeps_duration() {
+        use crate::audio::test_support::scene_voice::VoiceAudio;
+
+        let fixture = VoiceAudio::new();
+        let mut timing = SoundTiming::new(fixture.resolver(false));
+        let started = start_timed_test_sound(&mut timing);
+
+        assert_eq!(started.and_then(|start| start.seconds), Some(1.0));
+    }
+
+    #[test]
+    fn no_device_preserves_script_sound_ids() {
+        use crate::audio::sound_resolve::SoundLength;
+        use crate::audio::test_support::scene_voice::{CATEGORY, FILE, MODEL, VoiceAudio};
+
+        let fixture = VoiceAudio::new();
+        let mut timing = SoundTiming::new(fixture.resolver(false));
+        let first = start_timed_test_sound(&mut timing);
+        let line = timing.resolver_mut().timing_of_file(FILE, MODEL, CATEGORY);
+        let second = start_timed_test_sound(&mut timing);
+
+        assert!(
+            matches!(line, Ok(line) if line.length == SoundLength::Finite(Duration::from_secs(1)))
+        );
+        assert!(
+            matches!((first, second), (Some(first), Some(second)) if first.id > 0 && second.id > first.id)
+        );
+    }
+
+    fn start_timed_test_sound(timing: &mut SoundTiming) -> Option<StartedSound> {
+        use crate::audio::test_support::scene_voice::DESCRIPTOR;
+
+        let mut seam = SoundSeam::new(
+            None::<&mut MockAudio>,
+            Some(timing),
+            &|_| None,
+            "listener",
+            Vec3::ZERO,
+        );
+        let sound = identity(DESCRIPTOR);
+        seam.play(&SoundRequest {
+            script: "timing",
+            sound: &sound,
+            source: None,
+        })
+    }
 
     const PLAYER: &str = "player";
     const LOUD_LEVER: &str = "lever";

@@ -1495,6 +1495,15 @@ CREATE TABLE IF NOT EXISTS sound_output_channels (
     PRIMARY KEY (model, ord, speaker)
 );
 
+-- Filled from the listing of the game's voice archives by the voice files step, not by the ESM load.
+CREATE TABLE IF NOT EXISTS voice_files (
+    info TEXT NOT NULL,                 -- INFO form key as topic_infos.form_key spells it, for example 0ABC12:Example0.esm
+    voice_type TEXT NOT NULL,           -- voice type folder name as the archive spells it
+    response_number INTEGER NOT NULL,   -- TRDA response number; an INFO with several responses has one file each
+    file_key TEXT NOT NULL,             -- audio output key of the voice line, below assets/audio (for example sound/voice/example0.esm/sample123tone/000abc12_1.flac)
+    PRIMARY KEY (info, voice_type, response_number)
+);
+
 -- Filled from the game's sound archives by the sound file loops step, not by the ESM load.
 CREATE TABLE IF NOT EXISTS sound_file_loops (
     file_key TEXT PRIMARY KEY,          -- audio output key of the WAV, below assets/audio (for example sound/fx/obj/x.flac)

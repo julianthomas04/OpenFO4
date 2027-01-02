@@ -3,6 +3,7 @@ using AssetConverter;
 using AssetConverter.Audio;
 using AssetConverter.Pipeline;
 using InstallerTests.Archives;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Audio
@@ -21,6 +22,8 @@ namespace InstallerTests.Audio
         private readonly ArchiveTempDir _install = new();
         private readonly ConcurrentQueue<string> _encoded = new();
 
+        public AudioConversionTests() => WriteArchive("Fallout4 - Voices.ba2");
+
         public void Dispose()
         {
             _game.Dispose();
@@ -36,7 +39,7 @@ namespace InstallerTests.Audio
         private void WriteDefaultArchives()
         {
             WriteArchive(Sounds, Entry(@"Sound\fx\boom.xwm", 300, 1), Entry(@"Sound\fx\Click.wav", 200, 2, compress: true), Entry(@"Strings\a.strings", 10, 3));
-            WriteArchive(Startup, Entry(@"Music\Special\MUS_MainTheme.xwm", 400, 4), Entry(@"Sound\voice\npc\line.fuz", 50, 5));
+            WriteArchive(Startup, Entry(@"Music\Special\MUS_MainTheme.xwm", 400, 4));
         }
 
         /// <summary>Stands in for ffmpeg: writes the entry's bytes behind a marker and remembers which entries it was asked for.</summary>
@@ -143,6 +146,23 @@ namespace InstallerTests.Audio
             Assert.False(File.Exists(Path.Combine(AudioOut, "sound", "fx", "click.flac")));
         }
 
+        [Theory]
+        [InlineData(2u, "FUZE version 2 is not supported")]
+        [InlineData(1u, "no audio follows the lip block")]
+        public void AVoiceFileTheContainerReaderRejectsFailsTheConversionNamingTheEntryAndTheReason(uint version, string reason)
+        {
+            const string Line = @"Sound\Voice\Example0.esm\Sample123Tone\000ABC12_1.fuz";
+            WriteArchive(Sounds);
+            WriteArchive(Startup);
+            WriteArchive("Fallout4 - Voices.ba2", new Ba2File(Line, [.. "FUZE"u8, .. BitConverter.GetBytes(version), 0, 0, 0, 0], Compress: false));
+
+            var error = Assert.Throws<AudioConversionException>(() => Run(FlacEncoding.With(Ffmpeg.Installed())));
+
+            Assert.Contains(Line, error.Message, StringComparison.Ordinal);
+            Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+            Assert.IsType<InvalidDataException>(error.InnerException);
+        }
+
         [Fact]
         public void AfterAFailureTheNextRunConvertsTheIncompleteArchiveInFull()
         {
@@ -188,6 +208,20 @@ namespace InstallerTests.Audio
             conversion.Run(-1, Ct);
 
             Assert.Equal(3, _encoded.Count);
+        }
+
+        [Fact]
+        public void TheRunEndsWithTheNumberOfFilesConvertedOfAllAndAnInstallThatIsCurrentSaysNoneWere()
+        {
+            WriteDefaultArchives();
+            var output = new StringWriter();
+            using var redirect = FlowConsole.RedirectOut(output);
+
+            Run(Encoder());
+            Run(Encoder());
+
+            string[] summaries = [.. output.ToString().Split('\n').Select(line => line.Trim()).Where(line => line.StartsWith("Audio: ", StringComparison.Ordinal))];
+            Assert.Equal([$"Audio: 3 of 3 files converted, the rest current, in {AudioOut}.", $"Audio: 0 of 3 files converted, the rest current, in {AudioOut}."], summaries);
         }
 
         [Fact]

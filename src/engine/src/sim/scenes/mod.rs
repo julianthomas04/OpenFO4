@@ -9,8 +9,6 @@ mod runner;
 mod tests;
 mod world;
 
-pub use lines::{
-    LinePlayer, LineSource, SoundWaitEnd, SoundWaitToken, UnwiredLines, VoiceLineRequest,
-};
+pub use lines::{LinePlayer, LineSource, SoundWaitEnd, SoundWaitToken, VoiceLineRequest};
 pub use runner::{PhaseEdge, SceneError, SceneRunner, SceneStep};
 pub use world::{SceneActor, SceneWorld, StepFollowUp};

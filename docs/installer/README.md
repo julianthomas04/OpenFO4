@@ -109,7 +109,7 @@ id, a revision and the groups built from its output:
 |---|---|
 | `shaders` | translated shaders |
 | `interface` | fonts, UI layout documents, Pip-Boy art |
-| `audio` | converted audio |
+| `audio` | converted sound, music and voice lines |
 | `video` | converted video |
 | `meshes` | GLB models, including the skeleton GLBs |
 | `collision` | collision sidecars next to the GLBs |

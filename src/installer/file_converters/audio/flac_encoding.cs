@@ -4,7 +4,7 @@ using System.Text;
 namespace AssetConverter.Audio
 {
     /// <summary>
-    /// How one source entry is turned into FLAC by ffmpeg: xWMA decodes to 16-bit samples; a WAV keeps its sample width, 16-bit as
+    /// How one source entry is turned into FLAC by ffmpeg: xWMA, also the one inside a voice container, decodes to 16-bit samples; a WAV keeps its sample width, 16-bit as
     /// 16-bit and 24-bit as 24-bit (the FLAC encoder takes 24-bit samples as 32-bit words and the decoder of a 24-bit WAV declares the
     /// 24 significant bits). Sample rate and channel count stay as they are. Damaged input fails the run instead of yielding a partial
     /// file. The output carries no tags and no padding beyond the encoder vendor string that the FLAC muxer always writes.
@@ -13,7 +13,11 @@ namespace AssetConverter.Audio
     {
         /// <summary>The encoder that converts each entry with <paramref name="ffmpeg"/>.</summary>
         public static AudioEncoder With(Ffmpeg ffmpeg) =>
-            (entry, content, outputPath, ct) => ffmpeg.Run(Arguments(entry.Container, content, outputPath), content, ct);
+            (entry, content, outputPath, ct) =>
+            {
+                byte[] audio = entry.Container == AudioContainer.Fuze ? FuzeFile.AudioOf(content) : content;
+                ffmpeg.Run(Arguments(entry.Container, audio, outputPath), audio, ct);
+            };
 
         private static readonly string[] Quiet = ["-nostdin", "-v", "error"];
         private static readonly string[] Strict = ["-xerror", "-err_detect", "+explode+crccheck"];
@@ -41,7 +45,7 @@ namespace AssetConverter.Audio
         {
             string[] sampleFormat = container switch
             {
-                AudioContainer.Xwma => Sixteen,
+                AudioContainer.Xwma or AudioContainer.Fuze => Sixteen,
                 AudioContainer.Wav => WavSampleFormat(WavFormat.BitsPerSample(content)),
                 _ => throw new ArgumentOutOfRangeException(nameof(container), container, null),
             };
@@ -50,7 +54,7 @@ namespace AssetConverter.Audio
 
         private static string[] Build(AudioContainer container, string[] sampleFormat, string outputPath) =>
         [
-            .. Quiet, .. Strict, "-f", container == AudioContainer.Xwma ? "xwma" : "wav", "-i", "pipe:0",
+            .. Quiet, .. Strict, "-f", container == AudioContainer.Wav ? "wav" : "xwma", "-i", "pipe:0",
             .. Plain, .. sampleFormat, .. Encode, outputPath,
         ];
 
