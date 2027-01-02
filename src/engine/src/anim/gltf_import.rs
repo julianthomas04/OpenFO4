@@ -5,6 +5,7 @@ use gltf::animation::util::ReadOutputs;
 use serde::Deserialize;
 
 use super::clip::{Clip, ClipError, Cycle, Interpolation, Keys, Marker, NodeTrack};
+use super::root_motion::{RootMotion, RootMotionError};
 use super::skeleton::{JointIndex, Skeleton, SkeletonError, Trs};
 
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +52,11 @@ pub enum ImportError {
         animation: String,
         source: ClipError,
     },
+    #[error("animation {animation:?}: {source}")]
+    RootMotion {
+        animation: String,
+        source: RootMotionError,
+    },
     #[error("skin {skin} joint node {node} has no name")]
     UnnamedSkinJoint { skin: usize, node: usize },
     #[error("skin {skin} has {joints} joints but {matrices} inverse bind matrices")]
@@ -79,6 +85,14 @@ pub struct AnimationAsset {
     pub warnings: Vec<ImportWarning>,
 }
 
+pub(crate) fn report_import_warnings(path: &str, asset: &AnimationAsset) {
+    for warning in &asset.warnings {
+        crate::utils::warn_once(&format!("anim-import:{path}:{warning}"), || {
+            format!("anim: {path}: {warning}")
+        });
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ImportWarning {
     #[error("clip {clip:?} track for node {node:?} was skipped: {reason}")]
@@ -95,6 +109,23 @@ pub enum ImportWarning {
         node: String,
         count: usize,
     },
+    #[error(
+        "clip {clip:?}: the installer rejected its reference frame, so the clip carries no root motion"
+    )]
+    ReferenceFrameRejected { clip: String },
+    #[error(
+        "clip {clip:?}: its reference frame covers {table_seconds} s but the clip lasts {clip_seconds} s, more than one step ({step} s) apart, so the clip carries no root motion"
+    )]
+    ReferenceFrameLengthDiffers {
+        clip: String,
+        table_seconds: f32,
+        clip_seconds: f32,
+        step: f32,
+    },
+    #[error(
+        "clip {clip:?}: its reference frame is indexed from the animation's own start but the clip starts at {start} s, so the clip carries no root motion"
+    )]
+    ReferenceFrameStartsLate { clip: String, start: f32 },
 }
 
 #[derive(Deserialize, Default)]
@@ -122,6 +153,26 @@ struct Annotation {
     text: String,
 }
 
+/// What the installer made of the clip's reference frame.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum ReferenceFrameState {
+    Exported,
+    #[serde(rename = "none")]
+    Absent,
+    Rejected,
+}
+
+/// The reference frame as the installer writes it: rows of (x, up, z, yaw) step seconds apart.
+#[derive(Deserialize)]
+struct ReferenceFrameExtras {
+    state: ReferenceFrameState,
+    #[serde(default)]
+    step: f32,
+    #[serde(default)]
+    samples: Vec<f32>,
+}
+
 #[derive(Deserialize, Default)]
 struct ClipExtras {
     start: Option<f32>,
@@ -131,6 +182,71 @@ struct ClipExtras {
     text_keys: Vec<TextKey>,
     #[serde(default)]
     annotations: Vec<Annotation>,
+    reference_frame: Option<ReferenceFrameExtras>,
+}
+
+/// The root motion a clip's reference frame carries. A clip pack converted before the installer
+/// wrote reference frames has none, and says so by leaving the field out.
+fn import_root_motion(
+    frame: Option<ReferenceFrameExtras>,
+    clip: &str,
+    start: f32,
+    duration: f32,
+    warnings: &mut Vec<ImportWarning>,
+) -> Result<Option<RootMotion>, ImportError> {
+    let Some(frame) = frame else {
+        return Ok(None);
+    };
+    match frame.state {
+        ReferenceFrameState::Exported => {
+            let table = RootMotion::new(frame.step, &frame.samples).map_err(|source| {
+                ImportError::RootMotion {
+                    animation: clip.to_owned(),
+                    source,
+                }
+            })?;
+            Ok(table_that_fits_the_clip(
+                table, clip, start, duration, warnings,
+            ))
+        }
+        ReferenceFrameState::Absent => Ok(None),
+        ReferenceFrameState::Rejected => {
+            warnings.push(ImportWarning::ReferenceFrameRejected {
+                clip: clip.to_owned(),
+            });
+            Ok(None)
+        }
+    }
+}
+
+/// The table, if the engine's clip time indexes it as the installer's does: a table is indexed
+/// from the animation's own start and covers the clip's length to within one of its steps. One
+/// that does not would hold its last row while the clip plays on, or end before the clip does,
+/// which moves the body wrongly without a sign; it is dropped with a warning instead.
+fn table_that_fits_the_clip(
+    table: RootMotion,
+    clip: &str,
+    start: f32,
+    duration: f32,
+    warnings: &mut Vec<ImportWarning>,
+) -> Option<RootMotion> {
+    if start != 0.0 {
+        warnings.push(ImportWarning::ReferenceFrameStartsLate {
+            clip: clip.to_owned(),
+            start,
+        });
+        return None;
+    }
+    if (table.seconds() - duration).abs() > table.step() {
+        warnings.push(ImportWarning::ReferenceFrameLengthDiffers {
+            clip: clip.to_owned(),
+            table_seconds: table.seconds(),
+            clip_seconds: duration,
+            step: table.step(),
+        });
+        return None;
+    }
+    Some(table)
 }
 
 fn parse_extras<T: Default + for<'de> Deserialize<'de>>(
@@ -486,7 +602,10 @@ fn import_clip(
         Some(CycleName::Clamp) | None => Cycle::Clamp,
     };
 
-    Clip::new(name.clone(), duration, cycle, tracks, markers).map_err(wrap)
+    let root_motion = import_root_motion(extras.reference_frame, &name, start, duration, warnings)?;
+    Clip::new(name.clone(), duration, cycle, tracks, markers)
+        .map(|clip| clip.with_root_motion(root_motion))
+        .map_err(wrap)
 }
 
 fn skip_track(
@@ -929,6 +1048,117 @@ mod tests {
         assert!(matches!(
             asset.warnings.as_slice(),
             [ImportWarning::DuplicateKeysCollapsed { count: 1, .. }]
+        ));
+    }
+
+    fn import_with_reference_frame(extras: &str) -> Result<AnimationAsset, ImportError> {
+        let list = [linear_translation_clip("c", extras)];
+        import(TWO_NODES, &animations(&list))
+    }
+
+    #[test]
+    fn an_exported_reference_frame_becomes_the_clips_root_motion() {
+        let asset = import_with_reference_frame(
+            r#"{"reference_frame":{"state":"exported","step":1.0,"samples":[0,0,0,0, 1,0,-2,0, 3,0,-2,0]}}"#,
+        )
+        .unwrap();
+
+        let table = asset.clips[0].root_motion().expect("a table");
+        assert_eq!(table.at(1.0), glam::Vec3::new(1.0, 0.0, -2.0));
+        assert_eq!(table.at(2.0), glam::Vec3::new(3.0, 0.0, -2.0));
+        assert!(asset.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_clip_without_a_reference_frame_has_no_root_motion_and_no_warning() {
+        for extras in [
+            r#"{"reference_frame":{"state":"none"}}"#,
+            r#"{"cycle":"loop"}"#,
+            "null",
+        ] {
+            let asset = import_with_reference_frame(extras).unwrap();
+
+            assert!(asset.clips[0].root_motion().is_none(), "{extras}");
+            assert!(asset.warnings.is_empty(), "{extras}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_reference_frame_leaves_the_clip_without_motion_and_warns() {
+        let asset =
+            import_with_reference_frame(r#"{"reference_frame":{"state":"rejected"}}"#).unwrap();
+
+        assert!(asset.clips[0].root_motion().is_none());
+        assert!(matches!(
+            asset.warnings.as_slice(),
+            [ImportWarning::ReferenceFrameRejected { clip }] if clip == "c"
+        ));
+    }
+
+    #[test]
+    fn a_reference_frame_that_cannot_be_read_fails_the_import() {
+        let unknown_state = import_with_reference_frame(r#"{"reference_frame":{"state":"later"}}"#);
+        assert!(matches!(
+            unknown_state.unwrap_err(),
+            ImportError::BadExtras { .. }
+        ));
+
+        let partial_row = import_with_reference_frame(
+            r#"{"reference_frame":{"state":"exported","step":0.5,"samples":[0,0,0,0,1,0]}}"#,
+        );
+        assert!(matches!(
+            partial_row.unwrap_err(),
+            ImportError::RootMotion { animation, source: RootMotionError::PartialRow(6) }
+                if animation == "c"
+        ));
+    }
+
+    /// The stop that makes a clip of the test keys (1 s and 2 s) last from its start to the last key.
+    const STOP_AT_THE_LAST_KEY: &str = r#""stop":2.0"#;
+
+    fn warnings_of_a_frame_with(
+        step: f32,
+        rows: usize,
+        extras: &str,
+    ) -> (bool, Vec<ImportWarning>) {
+        let samples = "0,0,0,0,".repeat(rows);
+        let frame = format!(
+            r#""reference_frame":{{"state":"exported","step":{step},"samples":[{}]}}"#,
+            samples.trim_end_matches(',')
+        );
+        let asset = import_with_reference_frame(&format!("{{{frame}{extras}}}")).unwrap();
+        (asset.clips[0].root_motion().is_some(), asset.warnings)
+    }
+
+    #[test]
+    fn a_table_that_ends_more_than_a_step_from_the_clips_end_is_dropped_with_a_warning() {
+        let (has_table, warnings) = warnings_of_a_frame_with(0.5, 3, "");
+
+        assert!(!has_table);
+        assert!(matches!(
+            warnings.as_slice(),
+            [ImportWarning::ReferenceFrameLengthDiffers { clip, table_seconds, clip_seconds, step }]
+                if clip == "c" && *table_seconds == 1.0 && *clip_seconds == 2.0 && *step == 0.5
+        ));
+    }
+
+    #[test]
+    fn a_table_that_ends_within_a_step_of_the_clips_end_is_kept() {
+        let (has_table, warnings) = warnings_of_a_frame_with(1.0, 2, "");
+
+        assert!(has_table);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_table_of_a_clip_that_does_not_start_at_zero_is_dropped_with_a_warning() {
+        let extras = format!(r#","start":1.0,{STOP_AT_THE_LAST_KEY}"#);
+        let (has_table, warnings) = warnings_of_a_frame_with(1.0, 2, &extras);
+
+        assert!(!has_table);
+        assert!(matches!(
+            warnings.as_slice(),
+            [ImportWarning::ReferenceFrameStartsLate { clip, start }] if clip == "c" && *start == 1.0
         ));
     }
 

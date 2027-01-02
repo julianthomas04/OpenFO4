@@ -903,6 +903,19 @@ impl AnimatedObjects {
         }
     }
 
+    /// The active clip generators of the entity's running graph with their clip times; `None`
+    /// when it runs no graph.
+    #[cfg(test)]
+    pub fn graph_active_clips(
+        &self,
+        entity: EntityId,
+    ) -> Option<Vec<crate::anim::behavior::ActiveClip>> {
+        match &self.states.get(&entity)?.animator {
+            Animator::Graph { graph, .. } => Some(graph.active_clips()),
+            Animator::Clips | Animator::GraphUnavailable { .. } => None,
+        }
+    }
+
     /// The door the entity is, when it is an activatable one.
     pub fn door(&self, entity: EntityId) -> Option<AnimatedDoor<'_>> {
         let state = self.states.get(&entity).filter(|state| state.activatable)?;
@@ -2221,12 +2234,22 @@ pub(crate) mod tests {
             graph_project: Option<String>,
             kind: ActivatorKind,
         ) -> AnimatedObjectEvent {
+            placed_pod_on(key, graph_project, kind, pod_rig())
+        }
+
+        /// The pod model placed on `rig`, whose sequences the pod's graph plays.
+        pub(crate) fn placed_pod_on(
+            key: &str,
+            graph_project: Option<String>,
+            kind: ActivatorKind,
+            rig: Arc<AnimationRig>,
+        ) -> AnimatedObjectEvent {
             AnimatedObjectEvent::Added(AnimatedRefr {
                 entity: refr_entity_id(key),
                 model_path: POD_MODEL_KEY.to_owned(),
                 form_key: key.to_owned(),
                 world: Mat4::IDENTITY,
-                rig: pod_rig(),
+                rig,
                 activatable: true,
                 kind,
                 graph_project,
@@ -2824,6 +2847,13 @@ pub(crate) mod tests {
                     if reason.contains(POD_PROJECT) && reason.contains("cannot be loaded")),
                 "{reply:?}"
             );
+        }
+
+        #[test]
+        fn an_object_whose_graph_is_unavailable_reports_no_graph_state_path() {
+            let (objects, _) = pods_without_their_unit(&[POD]);
+
+            assert_eq!(objects.graph_state_path(refr_entity_id(POD)), None);
         }
 
         #[test]

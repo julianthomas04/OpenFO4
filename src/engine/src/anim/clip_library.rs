@@ -10,6 +10,7 @@ use super::character_assets::{
     load_animation_file,
 };
 use super::clip::Clip;
+use super::gltf_import::report_import_warnings;
 use super::skeleton::Skeleton;
 
 #[derive(Debug, Error)]
@@ -69,9 +70,12 @@ impl ClipLibrary {
             })?;
         let path = format!("{}/{file}", self.assets.dir);
         if !self.loaded.contains_key(&file) {
-            let clips = load_animation_file(&path)?.clips;
-            self.loaded
-                .insert(file.clone(), clips.into_iter().map(Arc::new).collect());
+            let asset = load_animation_file(&path)?;
+            report_import_warnings(&path, &asset);
+            self.loaded.insert(
+                file.clone(),
+                asset.clips.into_iter().map(Arc::new).collect(),
+            );
         }
         self.loaded[&file]
             .iter()
@@ -88,6 +92,7 @@ mod tests {
     use super::*;
     use crate::anim::character_assets::ANIM_INDEX_FILE;
     use crate::anim::test_glb::{TranslationClip, translation_pack_glb};
+    use crate::audio::test_support::SharedBuffer;
 
     const UNIT_DIR: &str = "meshes/Unit";
     const PACK_FILE: &str = "Pack.anims.glb";
@@ -144,6 +149,36 @@ mod tests {
         let fixture = Fixture::new(&pack_glb());
         let mut library = fixture.library();
         assert_eq!(library.clip(PACKED_CLIP).unwrap().name(), PACKED_CLIP);
+    }
+
+    #[test]
+    fn a_rejected_reference_frame_is_logged_once_with_its_pack() {
+        let pack = translation_pack_glb(
+            r#"{"name":"Root"}"#,
+            &[TranslationClip {
+                name: PACKED_CLIP,
+                extras: r#"{"reference_frame":{"state":"rejected"}}"#,
+                node: 0,
+                times: [0.0, 0.5],
+                keys: [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            }],
+        );
+        let fixture = Fixture::new(&pack);
+        let mut library = fixture.library();
+        let log = SharedBuffer::default();
+        let _capture = log.capture("warn");
+        library.clip(PACKED_CLIP).unwrap();
+        library.clip(PACKED_CLIP).unwrap();
+        let lines = log.drain();
+        assert_eq!(
+            lines
+                .lines()
+                .filter(|line| line.contains(PACK_FILE)
+                    && line.contains("installer rejected its reference frame"))
+                .count(),
+            1,
+            "expected one warning naming the pack: {lines}"
+        );
     }
 
     #[test]

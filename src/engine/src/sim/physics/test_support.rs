@@ -177,6 +177,11 @@ pub struct BodyProbe {
     pub dynamic: bool,
 }
 
+/// Where the player's mirror aims for the next step; `None` before the player has one.
+pub fn player_mirror_target(context: &PhysicsContext) -> Option<Vec3> {
+    context.player_mirror.as_ref().map(KinematicMirror::target)
+}
+
 /// The pose of the one kinematic body that is not the player's mirror: the animated part a test
 /// placed and drove through `set_kinematic_poses`.
 pub fn animated_body_pose(context: &PhysicsContext) -> (Vec3, Quat) {

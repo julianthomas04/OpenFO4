@@ -13,6 +13,7 @@ use crate::anim::behavior::tests::{
 };
 use crate::anim::behavior::{BoundClip, ClipSource};
 use crate::anim::clip::{Clip, Cycle, Interpolation, Keys, NodeTrack};
+use crate::anim::root_motion::RootMotion;
 use crate::anim::subgraphs::{PathClipSource, Perspective, Role, Subgraph, SubgraphSelector};
 
 mod furniture;
@@ -43,7 +44,7 @@ const FURNITURE_EXIT_POSE: f32 = 12.0;
 pub(crate) const FURNITURE_EXIT_SECONDS: f32 = 1.0;
 
 /// The length of the furniture clip, and the seconds the furniture graph blends in over.
-const FURNITURE_SECONDS: f32 = 1.0;
+pub(crate) const FURNITURE_SECONDS: f32 = 1.0;
 const FURNITURE_ENTRY_SECONDS: f32 = 0.5;
 /// When the furniture clip raises its mid-clip graph event and annotation, in the same frame.
 const FURNITURE_MIDPOINT: f32 = 0.5;
@@ -84,11 +85,43 @@ fn unarmed_idle_clip() -> Clip {
     Clip::new("UnarmedIdle".to_owned(), 1.0, Cycle::Loop, tracks, vec![]).unwrap()
 }
 
-/// The furniture clip, annotated at its very start as the real ones are.
+/// How far the furniture clip's root motion table moves the body by its end, as (x, up, z).
+pub(crate) const FURNITURE_TABLE_X: f32 = 2.0;
+pub(crate) const FURNITURE_TABLE_UP: f32 = 0.5;
+pub(crate) const FURNITURE_TABLE_Z: f32 = -3.0;
+
+/// The furniture clip, annotated at its very start as the real ones are, and carrying a root motion
+/// table that moves the body in a straight line over its whole length.
 fn furniture_clip() -> Clip {
+    furniture_clip_lasting(FURNITURE_SECONDS)
+}
+
+/// [`furniture_clip`] with a length of `seconds`.
+fn furniture_clip_lasting(seconds: f32) -> Clip {
+    furniture_clip_moving_by(
+        seconds,
+        RootMotion::new(
+            seconds,
+            &[
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                FURNITURE_TABLE_X,
+                FURNITURE_TABLE_UP,
+                FURNITURE_TABLE_Z,
+                0.0,
+            ],
+        )
+        .unwrap(),
+    )
+}
+
+/// The furniture clip of `seconds`, annotated as the real ones are, moving the body by `table`.
+fn furniture_clip_moving_by(seconds: f32, table: RootMotion) -> Clip {
     arm_clip(
         "Furniture",
-        FURNITURE_SECONDS,
+        seconds,
         FURNITURE_POSE,
         &[
             (0.00001, "CullBone.PipboyBone"),
@@ -96,9 +129,52 @@ fn furniture_clip() -> Clip {
             (0.9, "ReevaluateGraphState"),
         ],
     )
+    .with_root_motion(Some(table))
+}
+
+/// How long the body moves slowly in [`two_speed_table`]: the first half of the furniture clip.
+pub(crate) const TWO_SPEED_TABLE_SLOW_SECONDS: f32 = FURNITURE_SECONDS / 2.0;
+
+/// A table over the whole furniture clip that moves the body along x only: slowly (1 engine unit
+/// per quarter of the clip) through the first half, quickly (12 per quarter) through the second.
+pub(crate) fn two_speed_table() -> RootMotion {
+    const X: [f32; 5] = [0.0, 1.0, 2.0, 14.0, 26.0];
+    let step = FURNITURE_SECONDS / (X.len() - 1) as f32;
+    let samples: Vec<f32> = X.iter().flat_map(|&x| [x, 0.0, 0.0, 0.0]).collect();
+    RootMotion::new(step, &samples).unwrap()
+}
+
+/// An animator whose furniture graph plays its clip once, moving the body by [`two_speed_table`],
+/// for tests of its callers.
+pub(crate) fn two_speed_test_animator() -> ActorAnimator {
+    let behaviors = TestBehaviors::default()
+        .with(UNARMED, unarmed_graph(None))
+        .with(FURNITURE, furniture_graph("singlePlay"));
+    actor_playing(
+        &[Role::Mt, Role::Furniture],
+        behaviors,
+        1,
+        clips_with_furniture(furniture_clip_moving_by(
+            FURNITURE_SECONDS,
+            two_speed_table(),
+        )),
+    )
+    .unwrap()
+    .animator
 }
 
 fn clips() -> Clips {
+    clips_with_furniture(furniture_clip())
+}
+
+fn clips_with_furniture(furniture: Clip) -> Clips {
+    clips_with(
+        furniture,
+        arm_clip("Exit", FURNITURE_EXIT_SECONDS, FURNITURE_EXIT_POSE, &[]),
+    )
+}
+
+fn clips_with(furniture: Clip, exit: Clip) -> Clips {
     Clips(
         TestClips::default()
             .with("UnarmedIdle.hkt", unarmed_idle_clip())
@@ -128,12 +204,9 @@ fn clips() -> Clips {
                 "GunUnequip.hkt",
                 arm_clip("GunUnequip", 0.5, GUN_UNEQUIP, &[]),
             )
-            .with("Furniture.hkt", furniture_clip())
+            .with("Furniture.hkt", furniture)
             .with("Seat.hkt", arm_clip("Seat", 1.0, FURNITURE_SEAT_POSE, &[]))
-            .with(
-                "Exit.hkt",
-                arm_clip("Exit", FURNITURE_EXIT_SECONDS, FURNITURE_EXIT_POSE, &[]),
-            )
+            .with("Exit.hkt", exit)
             .with("PipIdle.hkt", arm_clip("PipIdle", 1.0, PIPBOY_IDLE, &[]))
             .with("PipUp.hkt", arm_clip("PipUp", 0.3, PIPBOY_UP, &[]))
             .with(
@@ -143,7 +216,10 @@ fn clips() -> Clips {
                     0.3,
                     PIPBOY_DOWN,
                     &[(0.2, "ReevaluateGraphState")],
-                ),
+                )
+                .with_root_motion(Some(
+                    RootMotion::new(0.3, &[0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 7.0, 0.0]).unwrap(),
+                )),
             ),
     )
 }
@@ -399,6 +475,20 @@ fn actor_with_furniture_graph(furniture: crate::anim::behavior::format::Behavior
     actor_of(&[Role::Mt, Role::Furniture], behaviors).unwrap()
 }
 
+/// An actor whose furniture graph plays a clip of `seconds` once.
+fn actor_whose_furniture_clip_lasts(seconds: f32) -> Actor {
+    let behaviors = TestBehaviors::default()
+        .with(UNARMED, unarmed_graph(None))
+        .with(FURNITURE, furniture_graph("singlePlay"));
+    actor_playing(
+        &[Role::Mt, Role::Furniture],
+        behaviors,
+        1,
+        clips_with_furniture(furniture_clip_lasting(seconds)),
+    )
+    .unwrap()
+}
+
 fn seat_actor() -> Actor {
     actor_with_furniture_graph(seat_and_exit_graph())
 }
@@ -407,6 +497,39 @@ fn seat_actor() -> Actor {
 /// of its callers.
 pub(crate) fn seat_test_animator() -> ActorAnimator {
     seat_actor().animator
+}
+
+/// [`seat_test_animator`] whose exit clip carries the root motion table of [`furniture_clip`]
+/// over its own length: the table moves a seated player only once the exit is requested.
+pub(crate) fn seat_with_a_moving_exit_test_animator() -> ActorAnimator {
+    let exit =
+        arm_clip("Exit", FURNITURE_EXIT_SECONDS, FURNITURE_EXIT_POSE, &[]).with_root_motion(Some(
+            RootMotion::new(
+                FURNITURE_EXIT_SECONDS,
+                &[
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    FURNITURE_TABLE_X,
+                    FURNITURE_TABLE_UP,
+                    FURNITURE_TABLE_Z,
+                    0.0,
+                ],
+            )
+            .unwrap(),
+        ));
+    let behaviors = TestBehaviors::default()
+        .with(UNARMED, unarmed_graph(None))
+        .with(FURNITURE, seat_and_exit_graph());
+    actor_playing(
+        &[Role::Mt, Role::Furniture],
+        behaviors,
+        1,
+        clips_with(furniture_clip(), exit),
+    )
+    .unwrap()
+    .animator
 }
 
 const CHIME_ENTRY: &str = "chimeEnter";
@@ -732,8 +855,11 @@ fn non_finite_signals_and_time_steps_are_dropped_without_stopping_the_actor() {
     assert_eq!(count(&events, &ActorEvent::Foot(FootMark::Left)), 2);
 }
 
+/// The pose never carries horizontal root motion, whatever the clip's own root joint does: the
+/// actor's collision body leads. A furniture clip's table moves the body outside the pose (see
+/// `the_furniture_clip_moves_the_actor_by_its_table_only_while_the_furniture_holds_the_slot`).
 #[test]
-fn horizontal_root_motion_is_discarded_and_vertical_kept() {
+fn the_pose_keeps_the_horizontal_rest_of_its_root_joint_and_animates_it_vertically() {
     let mut actor = actor();
     actor.idle(0.1, &[]);
     let root = actor.animator.current_pose()[0].translation;

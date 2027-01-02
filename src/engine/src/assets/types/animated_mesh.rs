@@ -5,6 +5,7 @@ use glam::{Mat4, Vec3};
 
 use super::mesh::CpuMesh;
 use super::model_extras::{ModelExtras, has_hidden_mesh};
+use crate::anim::gltf_import::report_import_warnings;
 use crate::anim::{AnimationAsset, AnimationRig, ClipRoles, ImportError, JointIndex, RigError};
 use crate::rendering::frustum::Aabb;
 
@@ -115,14 +116,6 @@ fn joint_reaches(parts: &[AnimatedPart], joint_count: usize) -> Vec<f32> {
         *slot = slot.max(reach);
     }
     reaches
-}
-
-fn report_import_warnings(path: &str, asset: &AnimationAsset) {
-    for warning in &asset.warnings {
-        crate::utils::warn_once(&format!("anim-import:{path}:{warning}"), || {
-            format!("anim: {path}: {warning}")
-        });
-    }
 }
 
 /// Mesh nodes reachable from a scene, or every mesh node when no scene lists any.

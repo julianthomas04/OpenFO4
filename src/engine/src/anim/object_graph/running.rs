@@ -170,6 +170,12 @@ impl ObjectGraph {
         self.output.active_state_path.join("/")
     }
 
+    /// The active clip generators with their clip times.
+    #[cfg(test)]
+    pub fn active_clips(&self) -> Vec<crate::anim::behavior::ActiveClip> {
+        self.instance.active_clip_states()
+    }
+
     /// The state path before the last tick or accepted event, joined with `/`.
     pub fn state_path_before(&self) -> String {
         self.path_before.join("/")

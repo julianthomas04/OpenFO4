@@ -25,6 +25,8 @@ mod real_install_footsteps;
 #[cfg(test)]
 mod real_install_furniture_activate;
 #[cfg(test)]
+pub(crate) mod real_install_furniture_root_motion;
+#[cfg(test)]
 mod real_install_furniture_slot;
 #[cfg(test)]
 mod real_install_movement_type;
@@ -33,6 +35,7 @@ mod real_install_object_graph;
 #[cfg(test)]
 mod real_install_self_animation;
 pub mod rig;
+pub mod root_motion;
 pub mod sampler;
 pub mod scalar_track;
 pub mod skeleton;
@@ -50,5 +53,6 @@ pub use gltf_import::{AnimationAsset, ImportError, ImportWarning, SkinData};
 pub use player::{AnimPlayer, FiredMarker, PlayState, clip_seconds};
 pub use pose::{PoseError, local_to_model};
 pub use rig::{AnimationRig, RigError};
+pub use root_motion::{RootMotion, RootMotionError};
 pub use sampler::{ClipCursors, SampleCursor, SampleError, sample};
 pub use skeleton::{JointIndex, Skeleton, SkeletonError, Trs};

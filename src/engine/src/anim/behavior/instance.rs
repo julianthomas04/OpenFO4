@@ -10,9 +10,9 @@ use super::graph::{CompiledBehavior, NodeId, NodeKind};
 use super::names::{EventId, NameTable, Value, VariableError, VariableId, VariableStore};
 use super::report::{GraphReport, Issue};
 use super::runtime::{
-    ActiveClip, Annotation, Ctx, Handover, NodeData, NodeState, PendingSwap, SubGraph, TickScratch,
-    active_state_path, active_state_tag, deactivate_unreached, generate, handle_event,
-    marker_events, visit,
+    ActiveClip, Annotation, Ctx, GraphPlace, Handover, NodeData, NodeState, PendingSwap,
+    RootMotionStep, SubGraph, TickScratch, active_state_path, active_state_tag,
+    deactivate_unreached, generate, handle_event, marker_events, visit,
 };
 use crate::anim::skeleton::Trs;
 use crate::random::{RandomSource, SplitMix64};
@@ -30,6 +30,9 @@ const MAX_EVENT_ROUNDS: usize = 8;
 pub struct AnimOutput {
     pub local_pose: Vec<Trs>,
     pub annotations: Vec<Annotation>,
+    /// The single-play clips with a root motion table that played this tick, in node order, with
+    /// the clip times they went between.
+    pub root_motion: Vec<RootMotionStep>,
     /// Events the graph raised this tick, in order.
     pub graph_events: Vec<EventId>,
     /// Names of the dominant active states from the root state machine down.
@@ -455,6 +458,7 @@ impl BehaviorInstance {
         self.scratch.all_raised.clear();
         self.scratch.delivered.clear();
         self.scratch.annotations.clear();
+        self.scratch.root_motion.clear();
         self.scratch.raised.extend_from_slice(events_in);
 
         let mut ctx = Ctx {
@@ -469,6 +473,7 @@ impl BehaviorInstance {
             run_modifiers: false,
             copy_inputs: false,
             held: self.unanimated.held(&self.held_pose),
+            place: GraphPlace::Root,
         };
         if !ctx.states[root.index()].active {
             run_pass(&mut ctx, root, 0.0);
@@ -522,6 +527,8 @@ impl BehaviorInstance {
         self.delivery = ctx.delivery;
         out.annotations.clear();
         std::mem::swap(&mut out.annotations, &mut self.scratch.annotations);
+        out.root_motion.clear();
+        std::mem::swap(&mut out.root_motion, &mut self.scratch.root_motion);
         out.graph_events.clear();
         std::mem::swap(&mut out.graph_events, &mut self.scratch.all_raised);
         if self.unanimated == UnanimatedChannels::HoldLast {

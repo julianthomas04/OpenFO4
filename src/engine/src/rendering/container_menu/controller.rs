@@ -744,6 +744,28 @@ mod tests {
         }
 
         #[test]
+        fn a_frame_of_clips_starts_a_due_lid_before_it_advances_it_by_the_time_past_the_deadline() {
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Open);
+            let slow_frame = FrameTimes {
+                world: 0.0,
+                frame: 0.1,
+            };
+
+            on_frame_time.advance_clips(&mut lids, slow_frame);
+            on_frame_time.advance_clips(&mut lids, slow_frame);
+
+            let steps = lids.steps();
+            assert_eq!(steps.len(), 1, "{steps:?}");
+            assert_eq!(steps[0].0, lid());
+            assert!(
+                (steps[0].1 - (0.1 - MEASURED_LAG)).abs() < 1e-6,
+                "{steps:?}"
+            );
+        }
+
+        #[test]
         fn the_screen_taking_control_voids_the_waiting_take_of_its_container() {
             let mut sim = world_looking_into_with(vec![entry(GIZMO, 2), entry(SPROCKET, 1)], None);
             let mut lids = lids_with_closed_cabinet();

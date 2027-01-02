@@ -2,6 +2,8 @@ use std::collections::HashSet;
 
 use glam::{Quat, Vec3};
 
+use super::root_motion::RootMotion;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cycle {
     Loop,
@@ -142,6 +144,7 @@ pub struct Clip {
     cycle: Cycle,
     tracks: Vec<NodeTrack>,
     markers: Vec<Marker>,
+    root_motion: Option<RootMotion>,
 }
 
 impl Clip {
@@ -179,7 +182,16 @@ impl Clip {
             cycle,
             tracks,
             markers,
+            root_motion: None,
         })
+    }
+
+    /// The clip with the displacement it carries for the body that plays it; a clip without a
+    /// table moves no body.
+    #[must_use]
+    pub fn with_root_motion(mut self, root_motion: Option<RootMotion>) -> Self {
+        self.root_motion = root_motion;
+        self
     }
 
     pub fn name(&self) -> &str {
@@ -201,6 +213,10 @@ impl Clip {
     /// Sorted ascending by time.
     pub fn markers(&self) -> &[Marker] {
         &self.markers
+    }
+
+    pub fn root_motion(&self) -> Option<&RootMotion> {
+        self.root_motion.as_ref()
     }
 }
 

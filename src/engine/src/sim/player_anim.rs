@@ -7,8 +7,9 @@
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 
+use super::furniture_motion::world_displacement;
 use super::furniture_state::FurniturePhase as SeatPhase;
 use super::inventory::ItemId;
 use super::pipboy::{PipBoyModel, PipBoyPresence};
@@ -24,7 +25,7 @@ use crate::anim::behavior::AnnotationFilter;
 use crate::anim::skeleton::Trs;
 use crate::assets::db::weapon_sounds::WeaponEquipSounds;
 use crate::footsteps::{FootTag, FootstepEvent, Gait, SurfaceMaterial};
-use crate::utils::error_once;
+use crate::utils::{error_once, warn_once};
 
 /// How long a raise may take before the Pip-Boy counts as up without the graph's word, so a graph
 /// that never reports the raise cannot keep the world from pausing.
@@ -703,21 +704,26 @@ impl SimWorld {
             return;
         };
         match self.player_furniture_phase() {
-            FurniturePhase::Ended => {}
+            FurniturePhase::Ended => tracing::info!(
+                "sim: the furniture animation of {} ended; the player leaves it{}",
+                occupied.reference,
+                self.furniture_release_position()
+            ),
             FurniturePhase::Failed => tracing::warn!(
-                "sim: the furniture animation of {} failed; the player leaves it",
-                occupied.reference
+                "sim: the furniture animation of {} failed; the player leaves it{}",
+                occupied.reference,
+                self.furniture_release_position()
             ),
             FurniturePhase::Inactive | FurniturePhase::Starting | FurniturePhase::Playing => {
                 return;
             }
         }
-        tracing::info!(
-            "sim: the furniture animation of {} ended; the player leaves it",
-            occupied.reference
-        );
         self.end_furniture_animation();
         self.furniture.leave();
+    }
+
+    fn furniture_release_position(&self) -> String {
+        format!(", capsule centre {:.2}", self.player.pos)
     }
 
     /// The exit of the furniture the player occupies was asked for again while the first request
@@ -733,8 +739,9 @@ impl SimWorld {
             return;
         }
         tracing::warn!(
-            "sim: the furniture exit of {} was asked for again while its animation never ended; the player leaves it",
-            occupied.reference
+            "sim: the furniture exit of {} was asked for again while its animation never ended; the player leaves it{}",
+            occupied.reference,
+            self.furniture_release_position()
         );
         self.end_furniture_animation();
         self.furniture.leave();
@@ -782,12 +789,44 @@ impl SimWorld {
         self.animate_player(sprinting, launched, false, |animation, observation| {
             animation.step(observation, dt);
         });
+        self.apply_furniture_root_motion(dt);
         self.route_player_animation_events(sprinting);
         self.leave_furniture_at_its_animation_end();
     }
 
+    /// Moves the seated player by what the root motion table of the furniture's clip asks of the
+    /// animation step that just ran, in the same frame and through the collision of the world; a
+    /// gap the world leaves between the body and the clip is warned about once per stay.
+    fn apply_furniture_root_motion(&mut self, dt: f32) {
+        let Some(animation) = self.player_animation.as_deref_mut() else {
+            return;
+        };
+        let asked = animation.animator.take_root_motion();
+        if asked == Vec3::ZERO {
+            return;
+        }
+        let Some(occupied) = self.furniture.current() else {
+            warn_once("sim-furniture-root-motion-unoccupied", || {
+                "sim: the furniture clip's root motion is not applied: the player occupies no furniture".to_owned()
+            });
+            return;
+        };
+        let asked = world_displacement(asked, self.furniture.table_heading(self.input.yaw));
+        let movement = self.player.slide_by(&mut self.physics, asked, dt);
+        if let Some(gap) = self.furniture_drift.record(asked, movement.moved) {
+            let detail = self
+                .player
+                .furniture_blocker(&self.physics, &movement.touched);
+            tracing::warn!(
+                "sim: the player is {gap:.2} game units short of where the clip of {} puts them: \
+                 something blocks the clip's path: {detail}",
+                occupied.reference
+            );
+        }
+    }
+
     /// Keeps the player's animation running while the world is paused (the Pip-Boy is open, the raise included), so the
-    /// Pip-Boy can be lowered again; the player stands still meanwhile.
+    /// Pip-Boy can be lowered again; only a furniture clip still moves the player meanwhile.
     pub(super) fn animate_player_while_paused(&mut self, frame_dt: f32) {
         let Some(dt) = frame_step(frame_dt) else {
             return;
@@ -795,6 +834,7 @@ impl SimWorld {
         self.animate_player(false, false, true, |animation, observation| {
             animation.step(observation, dt);
         });
+        self.apply_furniture_root_motion(dt);
         self.route_player_animation_events(false);
     }
 
@@ -881,19 +921,26 @@ mod tests {
     use crate::anim::actor::furniture_entry::EntryRefusal;
     use crate::anim::actor::tests::{
         CHIME_SECONDS, FURNITURE_DEACTIVATION_EVENT, FURNITURE_EXIT_REQUEST,
-        FURNITURE_EXIT_SECONDS, chime_animator_raising, chime_animator_raising_with_event,
-        looping_exit_test_animator, refused_furniture_test_animator, seat_test_animator,
-        test_animator,
+        FURNITURE_EXIT_SECONDS, FURNITURE_SECONDS, FURNITURE_TABLE_UP, FURNITURE_TABLE_X,
+        FURNITURE_TABLE_Z, TWO_SPEED_TABLE_SLOW_SECONDS, chime_animator_raising,
+        chime_animator_raising_with_event, looping_exit_test_animator,
+        refused_furniture_test_animator, seat_test_animator, seat_with_a_moving_exit_test_animator,
+        test_animator, two_speed_table, two_speed_test_animator,
     };
     use crate::audio::test_support::SharedBuffer;
+    use crate::bethesda_space::UNITS_FROM_ENGINE;
     use crate::sim::FurniturePhase as SeatPhase;
     use crate::sim::furniture_collision_tests::{
         ELSEWHERE, OVERLAP, SAME_PLACE, SEAT as SEAT_POINT, SETTLE_TICKS, far_away,
         overlapping_the_seat,
     };
+    use crate::sim::furniture_motion::world_displacement;
     use crate::sim::inventory::{InventoryCategory, InventoryItem, ItemDetails, WeaponStats};
     use crate::sim::mouse_look::tests::{original_settings, pitch_of_counts, yaw_of_counts};
+    use crate::sim::npc_solid_tests::{BODY as NPC_BODY, NPC_SHAPE};
+    use crate::sim::physics::test_support::player_mirror_target;
     use crate::sim::pipboy::PipBoyAction;
+    use crate::sim::player;
     use crate::sim::ready_weapon::HOLSTER_HOLD_SECONDS;
     use crate::sim::test_world::{
         SPAWN_AT, flat_world, hold, position, prop_box, running, spawned_at, tick, world_with,
@@ -1972,6 +2019,717 @@ mod tests {
         sim
     }
 
+    const ROOT_MOTION_YAWS: [f32; 3] = [0.0, 0.7, -2.0];
+    /// Long enough for the test furniture clip (one second) to play out and the player to leave.
+    const FURNITURE_CLIP_FRAMES_SECONDS: f32 = 1.5;
+    /// What the warning about a body kept from the clip's path says, whatever the gap.
+    const GAP_WARNING: &str = "game units short of where the clip";
+    /// The warning prints the gap with two decimals.
+    const LOGGED_GAP_ROUNDING: f32 = 0.01;
+
+    fn seated_facing(animator: ActorAnimator, yaw: f32) -> SimWorld {
+        let mut sim = seated_player(animator);
+        hold(
+            &mut sim,
+            PlayerInput {
+                yaw,
+                ..PlayerInput::default()
+            },
+        );
+        sim
+    }
+
+    fn horizontal(v: glam::Vec3) -> Vec2 {
+        Vec2::new(v.x, v.z)
+    }
+
+    #[test]
+    fn the_seats_clip_waits_for_pending_placement_before_moving_the_body() {
+        let yaw = 0.7;
+        let mut sim = seated_player_in(
+            spawned_at(world_with(&[]), ELSEWHERE),
+            test_animator(),
+            Some(SEAT_POINT),
+        );
+        hold(
+            &mut sim,
+            PlayerInput {
+                yaw,
+                ..PlayerInput::default()
+            },
+        );
+        let before: Vec<_> = sim
+            .player_active_clip_states()
+            .into_iter()
+            .map(|clip| (clip.name, clip.time))
+            .collect();
+        sim.tick(FIXED_DT / 2.0);
+        assert_eq!(sim.stats().steps_last_tick, 0);
+        assert!(sim.player_debug().waiting_for_ground);
+        let after: Vec<_> = sim
+            .player_active_clip_states()
+            .into_iter()
+            .map(|clip| (clip.name, clip.time))
+            .collect();
+        assert_eq!(after, before);
+
+        for _ in 0..(FURNITURE_SECONDS / FIXED_DT).round() as usize {
+            sim.tick(FIXED_DT);
+        }
+        let table = Vec3::new(FURNITURE_TABLE_X, FURNITURE_TABLE_UP, FURNITURE_TABLE_Z);
+        let asked =
+            SEAT_POINT + Vec3::Y * player::CENTER_ABOVE_FEET + world_displacement(table, yaw);
+        assert!(
+            position(&sim).abs_diff_eq(asked, SAME_PLACE),
+            "body {}, table asks {asked}",
+            position(&sim)
+        );
+    }
+
+    #[test]
+    fn a_seated_player_is_moved_by_the_furniture_clips_table_turned_onto_the_view() {
+        let table = Vec3::new(FURNITURE_TABLE_X, FURNITURE_TABLE_UP, FURNITURE_TABLE_Z);
+        for yaw in ROOT_MOTION_YAWS {
+            let mut sim = seated_facing(test_animator(), yaw);
+            let start = position(&sim);
+
+            frames(&mut sim, FURNITURE_CLIP_FRAMES_SECONDS);
+
+            let moved = horizontal(position(&sim) - start);
+            let asked = horizontal(world_displacement(table, yaw));
+            assert!(
+                moved.abs_diff_eq(asked, SAME_PLACE),
+                "yaw {yaw}: moved {moved}, the table asks {asked}"
+            );
+        }
+    }
+
+    /// The greatest height the body reaches above where it started over `seconds`.
+    fn peak_height_over(sim: &mut SimWorld, seconds: f32) -> f32 {
+        let start = position(sim).y;
+        (0..(seconds / FIXED_DT).round() as usize)
+            .map(|_| {
+                sim.tick(FIXED_DT);
+                position(sim).y - start
+            })
+            .fold(f32::MIN, f32::max)
+    }
+
+    #[test]
+    fn a_seated_player_is_lifted_by_the_up_column_of_the_furniture_clips_table() {
+        let mut sim = seated_facing(test_animator(), 0.0);
+
+        let peak = peak_height_over(&mut sim, FURNITURE_CLIP_FRAMES_SECONDS);
+
+        assert!(
+            (peak - FURNITURE_TABLE_UP).abs() < SAME_PLACE,
+            "the body rose {peak}, the table lifts by {FURNITURE_TABLE_UP}"
+        );
+    }
+
+    #[test]
+    fn a_furniture_clip_without_a_table_moves_a_seated_player_nowhere() {
+        let mut sim = seated_player(seat_test_animator());
+        let start = position(&sim);
+
+        frames(&mut sim, 1.0);
+        request_the_exit(&mut sim);
+        frames(&mut sim, 2.0);
+
+        let moved = horizontal(position(&sim) - start);
+        assert!(moved.length() < SAME_PLACE, "{moved}");
+    }
+
+    #[test]
+    fn a_furniture_clip_asking_for_motion_moves_no_player_who_occupies_no_furniture_and_warns_once()
+    {
+        let mut sim = animated_player();
+        let start = position(&sim);
+        let log = SharedBuffer::default();
+        let guard = log.capture("warn");
+
+        sim.begin_furniture_animation(&[]);
+        frames(&mut sim, FURNITURE_CLIP_FRAMES_SECONDS);
+        drop(guard);
+
+        let moved = position(&sim) - start;
+        assert!(moved.length() < SAME_PLACE, "{moved}");
+        let warnings = log.drain();
+        assert_eq!(
+            warnings.matches("occupies no furniture").count(),
+            1,
+            "{warnings}"
+        );
+    }
+
+    /// What a watched clip did: the warnings it logged and, for the first about the path, the line,
+    /// the clip time and the position of that tick.
+    struct Watched {
+        start: Vec3,
+        peak_height: f32,
+        warnings: String,
+        first_gap_warning: Option<(String, f32, Vec3)>,
+    }
+
+    fn watch_the_clip(sim: &mut SimWorld) -> Watched {
+        let start = position(sim);
+        let log = SharedBuffer::default();
+        let guard = log.capture("warn");
+        let mut watched = Watched {
+            start,
+            peak_height: 0.0,
+            warnings: String::new(),
+            first_gap_warning: None,
+        };
+        for _ in 0..(FURNITURE_CLIP_FRAMES_SECONDS / FIXED_DT).round() as usize {
+            sim.tick(FIXED_DT);
+            watched.peak_height = watched.peak_height.max(position(sim).y - start.y);
+            let lines = log.drain();
+            if watched.first_gap_warning.is_none() && lines.contains(GAP_WARNING) {
+                watched.first_gap_warning =
+                    Some((lines.clone(), furniture_clip_time(sim), position(sim)));
+            }
+            watched.warnings.push_str(&lines);
+        }
+        drop(guard);
+        watched
+    }
+
+    /// Asserts that the first warning about the path names the gap between what the table asked
+    /// by the time of its tick and where the body was then.
+    fn assert_the_gap_named_is_the_gap_kept(watched: &Watched, table: Vec3) {
+        assert_eq!(
+            watched.warnings.matches(GAP_WARNING).count(),
+            1,
+            "{}",
+            watched.warnings
+        );
+        let (line, clip_time, position_then) =
+            watched.first_gap_warning.clone().expect("the warning came");
+        let asked_by_then = world_displacement(table * (clip_time / FURNITURE_SECONDS), 0.0);
+        let kept_short = (asked_by_then - (position_then - watched.start)).length();
+        assert!(
+            (logged_gap(&line) - kept_short * UNITS_FROM_ENGINE).abs() <= LOGGED_GAP_ROUNDING,
+            "the warning names a gap that is not what the clip asked and the body did not do \
+             ({kept_short} engine units kept short at clip time {clip_time}): {line}"
+        );
+    }
+
+    /// An animated player facing a wall that stands in the way of the furniture clip's table.
+    fn player_before_a_wall() -> SimWorld {
+        let wall = prop_box(
+            "meshes\\wall.glb",
+            SPAWN_AT + glam::Vec3::new(1.5, 0.0, 0.0),
+            glam::Vec3::new(0.5, 6.0, 6.0),
+        );
+        let mut sim = spawned_at(world_with(&[wall]), SPAWN_AT);
+        sim.install_player_animation(Box::new(test_animation(HashMap::new())));
+        tick(&mut sim, 2);
+        sim
+    }
+
+    /// Sits the player in `SEAT` and starts the test furniture clip, the view at yaw 0.
+    fn sit_and_play_the_furniture_clip(sim: &mut SimWorld) {
+        sim.apply(SimCommand::SitInFurniture {
+            reference: SEAT.to_owned(),
+        });
+        sim.begin_furniture_animation(&[]);
+        hold(sim, PlayerInput::default());
+    }
+
+    #[test]
+    fn a_wall_in_the_way_of_the_clip_stops_the_body_and_warns_once_with_the_gap() {
+        let mut sim = player_before_a_wall();
+        sit_and_play_the_furniture_clip(&mut sim);
+
+        let watched = watch_the_clip(&mut sim);
+
+        let table = Vec3::new(FURNITURE_TABLE_X, FURNITURE_TABLE_UP, FURNITURE_TABLE_Z);
+        let asked = horizontal(world_displacement(table, 0.0));
+        let moved = horizontal(position(&sim) - watched.start);
+        assert!(
+            moved.x < asked.x - 1.0,
+            "the wall stops the body short of {asked}: moved {moved}"
+        );
+        assert_the_gap_named_is_the_gap_kept(&watched, table);
+        assert!(
+            watched.warnings.contains(&format!(
+                ": touched [\"{}\"]",
+                crate::sim::test_world::prop_ref_key(0)
+            )),
+            "{}",
+            watched.warnings
+        );
+    }
+
+    #[test]
+    fn collider_names_deduplicate_references_and_name_unattributed_colliders() {
+        let sim = player_before_a_wall();
+        let reference = crate::sim::test_world::prop_ref_key(0);
+        let colliders = &sim.physics.world.colliders;
+        let wall = colliders
+            .iter()
+            .find(|(_, c)| sim.physics.ref_id_of(c.user_data).as_deref() == Some(&reference))
+            .expect("the wall collider")
+            .0;
+        let unknown = colliders
+            .iter()
+            .find(|(_, c)| sim.physics.ref_id_of(c.user_data).is_none())
+            .expect("an unattributed collider")
+            .0;
+        assert_eq!(
+            player::collider_names(&sim.physics, &[wall, wall, unknown, unknown]),
+            [reference, "unattributed".to_owned()]
+        );
+    }
+
+    /// How much room the test ceiling leaves above the head: less than the table's lift.
+    const ROOM_UNDER_THE_CEILING: f32 = 0.2;
+    const HEAD_ABOVE_CENTER: f32 = player::HALF_CYLINDER + player::RADIUS;
+
+    #[test]
+    fn a_ceiling_in_the_way_of_the_lift_stops_the_body_and_warns_once_with_the_gap() {
+        let head = position(&seated_player(test_animator())).y + HEAD_ABOVE_CENTER;
+        let ceiling = prop_box(
+            "meshes\\ceiling.glb",
+            Vec3::new(SPAWN_AT.x, head + ROOM_UNDER_THE_CEILING + 0.5, SPAWN_AT.z),
+            Vec3::new(6.0, 0.5, 6.0),
+        );
+        let mut sim = seated_player_in(
+            spawned_at(world_with(&[ceiling]), SPAWN_AT),
+            test_animator(),
+            None,
+        );
+        hold(&mut sim, PlayerInput::default());
+
+        let watched = watch_the_clip(&mut sim);
+
+        assert!(
+            watched.peak_height < ROOM_UNDER_THE_CEILING,
+            "the ceiling stops the lift at the room above the head, {ROOM_UNDER_THE_CEILING}: \
+             the body rose {}",
+            watched.peak_height
+        );
+        let table = Vec3::new(FURNITURE_TABLE_X, FURNITURE_TABLE_UP, FURNITURE_TABLE_Z);
+        assert_the_gap_named_is_the_gap_kept(&watched, table);
+    }
+
+    /// The clip time of the test furniture's clip.
+    fn furniture_clip_time(sim: &SimWorld) -> f32 {
+        sim.player_active_clip_states()
+            .iter()
+            .find(|clip| clip.name.as_deref() == Some("Furniture"))
+            .expect("the furniture clip plays")
+            .time
+    }
+
+    /// The gap in game units a gap warning names.
+    fn logged_gap(line: &str) -> f32 {
+        let after = line
+            .split("the player is ")
+            .nth(1)
+            .expect("the warning's start");
+        after
+            .split(" game units short")
+            .next()
+            .and_then(|gap| gap.parse().ok())
+            .unwrap_or_else(|| panic!("no gap in the warning: {line}"))
+    }
+
+    #[test]
+    fn a_wall_that_blocks_the_clip_of_every_stay_is_warned_of_in_every_stay() {
+        let mut sim = player_before_a_wall();
+        let log = SharedBuffer::default();
+        let guard = log.capture("warn");
+
+        let mut warnings_per_stay = Vec::new();
+        for _ in 0..2 {
+            sit_and_play_the_furniture_clip(&mut sim);
+            frames(&mut sim, FURNITURE_CLIP_FRAMES_SECONDS);
+            assert_eq!(sim.player_furniture(), None, "the stay ended");
+            warnings_per_stay.push(log.drain().matches(GAP_WARNING).count());
+        }
+        drop(guard);
+
+        assert_eq!(warnings_per_stay, [1, 1]);
+    }
+
+    #[test]
+    fn a_seated_player_is_moved_by_the_clips_table_while_the_pip_boy_pauses_the_world() {
+        let yaw = 0.7;
+        let mut sim = seated_facing(test_animator(), yaw);
+        let start = position(&sim);
+
+        frames(&mut sim, 0.1);
+        assert_eq!(sim.player_furniture_phase(), FurniturePhase::Playing);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        assert!(sim.world_paused());
+        frames(&mut sim, FURNITURE_CLIP_FRAMES_SECONDS);
+
+        let table = Vec3::new(FURNITURE_TABLE_X, FURNITURE_TABLE_UP, FURNITURE_TABLE_Z);
+        let moved = horizontal(position(&sim) - start);
+        let asked = horizontal(world_displacement(table, yaw));
+        assert!(
+            moved.abs_diff_eq(asked, SAME_PLACE),
+            "moved {moved}, the table asks {asked}"
+        );
+    }
+
+    #[test]
+    fn the_physics_mirror_of_the_player_follows_each_move_of_the_clip_within_the_frame() {
+        let mut sim = seated_facing(test_animator(), 0.7);
+        let start = position(&sim);
+
+        for _ in 0..(FURNITURE_CLIP_FRAMES_SECONDS / FIXED_DT).round() as usize {
+            sim.tick(FIXED_DT);
+
+            let mirror = player_mirror_target(&sim.physics).expect("the player has a mirror");
+            assert!(
+                mirror.abs_diff_eq(position(&sim), SAME_PLACE),
+                "the mirror aims at {mirror}, the player stands at {}",
+                position(&sim)
+            );
+        }
+
+        assert!(
+            horizontal(position(&sim) - start).length() > 1.0,
+            "the clip moved the player"
+        );
+    }
+
+    #[test]
+    fn a_body_the_clip_pushes_the_player_into_is_reported_as_run_into() {
+        let hold_width = crate::sim::player::PLAYER_SHAPE.radius()
+            + crate::sim::player::WALKING_LIMITS.offset
+            + NPC_SHAPE.radius();
+        let body_feet = glam::Vec3::new(SPAWN_AT.x + hold_width + 1.0, 0.0, SPAWN_AT.z);
+        let mut sim = flat_world();
+        sim.set_solid_npc_bodies(true);
+        sim.spawn_npc_body(
+            NPC_BODY,
+            body_feet,
+            0.0,
+            NPC_SHAPE,
+            crate::sim::player::WALKING_LIMITS,
+        );
+        let mut sim = spawned_at(sim, SPAWN_AT);
+        sim.install_player_animation(Box::new(test_animation(HashMap::new())));
+        tick(&mut sim, 5);
+        sit_and_play_the_furniture_clip(&mut sim);
+
+        frames(&mut sim, FURNITURE_CLIP_FRAMES_SECONDS);
+
+        let contacts = sim.drain_player_contacts();
+        assert!(
+            contacts.iter().any(|contact| contact.body == NPC_BODY),
+            "{contacts:?}"
+        );
+    }
+
+    /// Shorter than a fixed step and not a divisor of it: some frames run a fixed step and some
+    /// none, and the leftover time the eye interpolates over changes from frame to frame.
+    const SHORT_FRAME_SECONDS: f32 = 0.63 * FIXED_DT;
+    /// The clip times at either end of the clip, where its frames are left out: the first frames
+    /// before the clip plays and the last before the player leaves.
+    const CLIP_END_MARGIN_SECONDS: f32 = 0.05;
+    const MIN_FRAMES_PER_STRETCH: usize = 10;
+    const READ_TOLERANCE: f32 = 1.0e-3;
+
+    /// One drawn frame of a stay on the two-speed clip, with what the sim's readers of the step
+    /// velocity could see at its end.
+    struct StayFrame {
+        clip_time: f32,
+        fixed_steps: u32,
+        body: glam::Vec3,
+        drawn_eye: glam::Vec3,
+        /// How far past the eye at the body the next fixed step aims the eye
+        /// (`eye_after_next_step`).
+        next_step_aim: glam::Vec3,
+        /// The velocity the animation step of a frame without a fixed step reads from the player.
+        seen_velocity: Vec2,
+        /// What the sim's readers take for the travel of the last fixed step: `pos - prev_pos`.
+        step_travel: glam::Vec3,
+    }
+
+    /// A stay of a seated player on the furniture clip.
+    struct Stay {
+        start: glam::Vec3,
+        /// The eye minus the body before the clip moved anything.
+        eye_over_body_at_rest: glam::Vec3,
+        frames: Vec<StayFrame>,
+    }
+
+    /// The start of a stay at `yaw` on the two-speed clip, and its frames of
+    /// `SHORT_FRAME_SECONDS` while the clip plays.
+    fn stay_on_the_two_speed_clip(yaw: f32) -> (glam::Vec3, Vec<StayFrame>) {
+        let stay = stay_of(seated_facing(two_speed_test_animator(), yaw), yaw);
+        (stay.start, stay.frames)
+    }
+
+    /// The frames of `SHORT_FRAME_SECONDS` of the seated player of `sim`, whose view looks along
+    /// `yaw`, while the furniture clip plays.
+    fn stay_of(mut sim: SimWorld, yaw: f32) -> Stay {
+        let start = position(&sim);
+        let eye_over_body_at_rest = sim.player_eye().expect("the player is placed") - start;
+        let mut stay = Vec::new();
+        for _ in 0..(FURNITURE_CLIP_FRAMES_SECONDS / SHORT_FRAME_SECONDS) as usize {
+            if sim.player_furniture().is_none() {
+                break;
+            }
+            sim.tick(SHORT_FRAME_SECONDS);
+            let fixed_steps = sim.stats().steps_last_tick;
+            let Some(clip) = sim
+                .player_active_clip_states()
+                .into_iter()
+                .find(|clip| clip.name.as_deref() == Some("Furniture"))
+            else {
+                continue;
+            };
+            stay.push(StayFrame {
+                clip_time: clip.time,
+                fixed_steps,
+                body: position(&sim),
+                drawn_eye: sim.player_eye().expect("the player is placed"),
+                next_step_aim: sim.player.eye_after_next_step(FIXED_DT) - sim.player.eye(),
+                seen_velocity: observe(&sim.player, yaw, false, false, &sim.pipboy, false).velocity,
+                step_travel: sim.player.pos - sim.player.prev_pos,
+            });
+        }
+        Stay {
+            start,
+            eye_over_body_at_rest,
+            frames: stay,
+        }
+    }
+
+    fn is_mid_stay(frame: &StayFrame) -> bool {
+        (CLIP_END_MARGIN_SECONDS..=FURNITURE_SECONDS - CLIP_END_MARGIN_SECONDS)
+            .contains(&frame.clip_time)
+    }
+
+    fn mid_stay(stay: &[StayFrame]) -> impl Iterator<Item = &StayFrame> {
+        stay.iter().filter(|frame| is_mid_stay(frame))
+    }
+
+    /// Every frame of the stretch that `in_stretch` picks draws the eye over the body of that frame.
+    fn assert_the_drawn_eye_stands_over_the_body(in_stretch: impl Fn(&StayFrame) -> bool) {
+        let (_, stay) = stay_on_the_two_speed_clip(0.7);
+        let frames: Vec<_> = mid_stay(&stay).filter(|frame| in_stretch(frame)).collect();
+
+        assert!(
+            frames.len() >= MIN_FRAMES_PER_STRETCH,
+            "only {} frames",
+            frames.len()
+        );
+        let mut worst_lag = (0.0, 0.0);
+        for frame in frames {
+            let lag = (horizontal(frame.drawn_eye) - horizontal(frame.body)).length();
+            if lag > worst_lag.0 {
+                worst_lag = (lag, frame.clip_time);
+            }
+        }
+        assert!(
+            worst_lag.0 <= READ_TOLERANCE,
+            "the drawn eye trails the body of its frame by up to {} engine units (at clip time {})",
+            worst_lag.0,
+            worst_lag.1
+        );
+    }
+
+    #[test]
+    fn the_body_of_a_seated_player_stands_where_the_table_puts_it_in_every_frame_of_the_stay() {
+        let yaw = 0.7;
+        let table = two_speed_table();
+        let (start, stay) = stay_on_the_two_speed_clip(yaw);
+
+        let off_the_table: Vec<_> = mid_stay(&stay)
+            .filter_map(|frame| {
+                let table_puts_the_body_at = horizontal(start)
+                    + horizontal(world_displacement(table.at(frame.clip_time), yaw));
+                let miss = horizontal(frame.body) - table_puts_the_body_at;
+                (miss.length() > READ_TOLERANCE).then_some((
+                    frame.clip_time,
+                    miss,
+                    frame.body.y - start.y,
+                ))
+            })
+            .collect();
+
+        assert!(
+            off_the_table.is_empty(),
+            "the body is off the table's path in {} frames (clip time, miss, rise); the first \
+             five: {:?}",
+            off_the_table.len(),
+            &off_the_table[..off_the_table.len().min(5)]
+        );
+    }
+
+    #[test]
+    fn the_drawn_eye_of_a_frame_stands_over_the_body_of_that_frame_at_a_slow_stretch_of_the_table()
+    {
+        assert_the_drawn_eye_stands_over_the_body(|frame| {
+            frame.clip_time <= TWO_SPEED_TABLE_SLOW_SECONDS
+        });
+    }
+
+    #[test]
+    fn the_drawn_eye_of_a_frame_stands_over_the_body_of_that_frame_at_a_fast_stretch_of_the_table()
+    {
+        assert_the_drawn_eye_stands_over_the_body(|frame| {
+            frame.clip_time >= TWO_SPEED_TABLE_SLOW_SECONDS + CLIP_END_MARGIN_SECONDS
+        });
+    }
+
+    /// A stay whose mid-stay frames include some that ran a fixed step and some that ran none, and
+    /// in which the clip moved the body.
+    fn moving_stay_with_and_without_fixed_steps() -> Vec<StayFrame> {
+        let (start, stay) = stay_on_the_two_speed_clip(0.7);
+        let frames: Vec<_> = stay.into_iter().filter(is_mid_stay).collect();
+        assert!(frames.iter().any(|frame| frame.fixed_steps > 0));
+        assert!(frames.iter().any(|frame| frame.fixed_steps == 0));
+        let last = frames.last().expect("the stay has frames");
+        assert!(
+            horizontal(last.body - start).length() > 1.0,
+            "the clip did not move the body"
+        );
+        frames
+    }
+
+    /// The clip's move is no travel of the player's own step, which the carry drive reads.
+    #[test]
+    fn the_aim_of_the_next_fixed_step_stays_at_the_eye_while_the_clip_moves_the_body() {
+        for frame in moving_stay_with_and_without_fixed_steps() {
+            assert!(
+                frame
+                    .next_step_aim
+                    .abs_diff_eq(glam::Vec3::ZERO, READ_TOLERANCE),
+                "at clip time {}: aims {} ahead of the eye",
+                frame.clip_time,
+                frame.next_step_aim
+            );
+        }
+    }
+
+    /// The clip's move is no velocity of the player, which the animation reads on a frame without
+    /// a fixed step.
+    #[test]
+    fn the_animation_reads_no_velocity_from_the_root_motion_of_the_clip() {
+        for frame in moving_stay_with_and_without_fixed_steps() {
+            assert!(
+                frame.seen_velocity.abs_diff_eq(Vec2::ZERO, READ_TOLERANCE),
+                "at clip time {}: reads the velocity {}",
+                frame.clip_time,
+                frame.seen_velocity
+            );
+        }
+    }
+
+    /// Every frame in the middle of the stay draws the eye where it stands over the body before
+    /// the clip moves anything, in all three axes.
+    fn assert_the_drawn_eye_stays_over_the_body_in_3d(stay: &Stay) {
+        let frames: Vec<_> = mid_stay(&stay.frames).collect();
+        assert!(
+            frames.len() >= MIN_FRAMES_PER_STRETCH,
+            "only {} frames",
+            frames.len()
+        );
+        let off_the_body: Vec<_> = frames
+            .iter()
+            .filter_map(|frame| {
+                let drift = frame.drawn_eye - frame.body - stay.eye_over_body_at_rest;
+                (drift.length() > READ_TOLERANCE).then_some((frame.clip_time, drift))
+            })
+            .collect();
+        assert!(
+            off_the_body.is_empty(),
+            "the drawn eye leaves its place over the body in {} frames (clip time, drift); the \
+             first five: {:?}",
+            off_the_body.len(),
+            &off_the_body[..off_the_body.len().min(5)]
+        );
+    }
+
+    /// A frame that ran no fixed step leaves the travel of the last step as it was, whatever the
+    /// clip moved.
+    fn assert_the_clip_leaves_the_travel_of_the_last_step_alone(stay: &Stay) {
+        let left_alone: Vec<_> = stay
+            .frames
+            .windows(2)
+            .filter(|pair| pair[1].fixed_steps == 0)
+            .filter(|pair| {
+                !pair[1]
+                    .step_travel
+                    .abs_diff_eq(pair[0].step_travel, READ_TOLERANCE)
+            })
+            .map(|pair| (pair[1].clip_time, pair[0].step_travel, pair[1].step_travel))
+            .collect();
+        assert!(
+            left_alone.is_empty(),
+            "frames without a fixed step changed the travel of the last step in {} cases (clip \
+             time, travel before, after); the first five: {:?}",
+            left_alone.len(),
+            &left_alone[..left_alone.len().min(5)]
+        );
+    }
+
+    #[test]
+    fn the_drawn_eye_rises_with_the_body_when_the_clips_table_lifts_it() {
+        let yaw = 0.7;
+        let stay = stay_of(seated_facing(test_animator(), yaw), yaw);
+
+        let rise = stay
+            .frames
+            .iter()
+            .map(|frame| frame.body.y - stay.start.y)
+            .fold(0.0, f32::max);
+        assert!(
+            rise > FURNITURE_TABLE_UP / 2.0,
+            "the clip lifted the body by {rise}, its table by {FURNITURE_TABLE_UP}"
+        );
+        assert_the_drawn_eye_stays_over_the_body_in_3d(&stay);
+        assert_the_clip_leaves_the_travel_of_the_last_step_alone(&stay);
+    }
+
+    #[test]
+    fn the_drawn_eye_stays_over_the_body_when_a_wall_cuts_the_clips_move_short() {
+        let mut sim = player_before_a_wall();
+        sit_and_play_the_furniture_clip(&mut sim);
+        let stay = stay_of(sim, 0.0);
+
+        let table = Vec3::new(FURNITURE_TABLE_X, FURNITURE_TABLE_UP, FURNITURE_TABLE_Z);
+        let asked = horizontal(world_displacement(table, 0.0));
+        let moved = horizontal(stay.frames.last().expect("the stay has frames").body - stay.start);
+        assert!(
+            moved.x < asked.x - 1.0,
+            "the wall stops the body short of {asked}: moved {moved}"
+        );
+        assert_the_drawn_eye_stays_over_the_body_in_3d(&stay);
+        assert_the_clip_leaves_the_travel_of_the_last_step_alone(&stay);
+    }
+
+    #[test]
+    fn a_player_walking_while_seated_keeps_the_travel_of_the_last_step_when_the_clip_moves_the_body()
+     {
+        let yaw = 0.7;
+        let mut sim = seated_facing(two_speed_test_animator(), yaw);
+        hold(&mut sim, running(yaw));
+        let stay = stay_of(sim, yaw);
+
+        assert!(stay.frames.iter().any(|frame| frame.fixed_steps == 0));
+        let without_travel: Vec<_> = mid_stay(&stay.frames)
+            .filter(|frame| horizontal(frame.step_travel).length() <= READ_TOLERANCE)
+            .map(|frame| frame.clip_time)
+            .collect();
+        assert!(
+            without_travel.is_empty(),
+            "the clip's move erased the travel of the player's own step in {} frames; the first \
+             five, by clip time: {:?}",
+            without_travel.len(),
+            &without_travel[..without_travel.len().min(5)]
+        );
+        assert_the_clip_leaves_the_travel_of_the_last_step_alone(&stay);
+    }
+
     /// A player seated in `SEAT`, which has no collision, at a point a foreign wall reaches into.
     fn seated_in_a_foreign_wall(animator: ActorAnimator) -> SimWorld {
         let world = spawned_at(world_with(&[overlapping_the_seat(), far_away()]), ELSEWHERE);
@@ -2003,6 +2761,230 @@ mod tests {
     fn request_the_exit(sim: &mut SimWorld) {
         sim.send_furniture_event(FURNITURE_EXIT_REQUEST);
         sim.apply(SimCommand::BeginFurnitureExit);
+    }
+
+    const SEAT_VIEW_YAW: f32 = 0.7;
+    const VIEW_TURN: f32 = 1.5;
+    const VIEW_PITCH: f32 = 0.3;
+    const MIN_MOVING_STEPS: usize = 10;
+    const MOVING_STEP: f32 = 1.0e-5;
+    const SAME_HEADING: f32 = 1.0e-3;
+    /// Long enough for the exit clip of the moving-exit seat to play out and the player to leave.
+    const EXIT_RUN_SECONDS: f32 = 1.5 * FURNITURE_EXIT_SECONDS;
+
+    fn looking(yaw: f32) -> PlayerInput {
+        PlayerInput {
+            yaw,
+            pitch: VIEW_PITCH,
+            ..PlayerInput::default()
+        }
+    }
+
+    fn exit_table() -> Vec3 {
+        Vec3::new(FURNITURE_TABLE_X, FURNITURE_TABLE_UP, FURNITURE_TABLE_Z)
+    }
+
+    fn sit_in_the_moving_exit_seat(sim: &mut SimWorld, yaw: f32) {
+        sim.apply(SimCommand::SitInFurniture {
+            reference: SEAT.to_owned(),
+        });
+        sim.begin_furniture_animation(&[]);
+        hold(sim, looking(yaw));
+        frames(sim, 1.0);
+    }
+
+    /// A player seated in the looping seat whose exit clip moves the body, the view at `yaw`.
+    fn seated_in_the_moving_exit_seat(yaw: f32) -> SimWorld {
+        let mut sim = seated_player(seat_with_a_moving_exit_test_animator());
+        hold(&mut sim, looking(yaw));
+        frames(&mut sim, 1.0);
+        sim
+    }
+
+    /// The horizontal step of the body in every tick of the next `seconds`; `before_tick` runs
+    /// before the tick it is given the number of.
+    fn steps_of_the_next(
+        seconds: f32,
+        sim: &mut SimWorld,
+        mut before_tick: impl FnMut(&mut SimWorld, usize),
+    ) -> Vec<Vec2> {
+        let mut previous = position(sim);
+        (0..(seconds / FIXED_DT).round() as usize)
+            .map(|tick| {
+                before_tick(sim, tick);
+                sim.tick(FIXED_DT);
+                let at = position(sim);
+                let step = horizontal(at - previous);
+                previous = at;
+                step
+            })
+            .collect()
+    }
+
+    fn heading_of(step: Vec2) -> f32 {
+        step.y.atan2(step.x)
+    }
+
+    fn moving(steps: &[Vec2]) -> impl Iterator<Item = (usize, Vec2)> + '_ {
+        steps
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, step)| step.length() > MOVING_STEP)
+    }
+
+    /// Every moving step of `steps` heads where the exit table turned onto `yaw` points.
+    fn assert_the_exit_heads_along_the_table_at(steps: &[Vec2], yaw: f32) {
+        let expected = heading_of(horizontal(world_displacement(exit_table(), yaw)));
+        let off: Vec<(usize, f32)> = moving(steps)
+            .map(|(tick, step)| {
+                let turn = heading_of(step) - expected;
+                let wrapped = (turn + PI).rem_euclid(TAU) - PI;
+                (tick, wrapped)
+            })
+            .filter(|(_, turn)| turn.abs() > SAME_HEADING)
+            .collect();
+
+        assert!(
+            moving(steps).count() >= MIN_MOVING_STEPS,
+            "the exit clip moved the body in {} ticks",
+            moving(steps).count()
+        );
+        assert!(
+            off.is_empty(),
+            "{} moving steps head off the table's direction at yaw {yaw} (tick, turn from it in \
+             radians); the first five: {:?}",
+            off.len(),
+            &off[..off.len().min(5)]
+        );
+    }
+
+    #[test]
+    fn a_view_turned_after_the_exit_request_does_not_bend_the_path_of_the_seated_body() {
+        let (before, after) = (SEAT_VIEW_YAW, SEAT_VIEW_YAW + VIEW_TURN);
+        assert_ne!(before, 0.0);
+        assert_ne!(before, VIEW_PITCH);
+        let mut sim = seated_in_the_moving_exit_seat(before);
+        request_the_exit(&mut sim);
+        let turn_at = (FURNITURE_EXIT_SECONDS / 3.0 / FIXED_DT).round() as usize;
+
+        let steps = steps_of_the_next(EXIT_RUN_SECONDS, &mut sim, |sim, tick| {
+            if tick == turn_at {
+                hold(sim, looking(after));
+            }
+        });
+
+        assert!(
+            moving(&steps[turn_at..]).count() >= MIN_MOVING_STEPS,
+            "the exit clip moved the body in too few ticks after the view turned"
+        );
+        assert_the_exit_heads_along_the_table_at(&steps, before);
+    }
+
+    #[test]
+    fn the_exit_takes_the_view_the_sim_held_when_the_request_was_applied() {
+        let (at_the_request, after) = (SEAT_VIEW_YAW, SEAT_VIEW_YAW + VIEW_TURN);
+        assert_ne!(at_the_request, 0.0);
+        assert_ne!(at_the_request, VIEW_PITCH);
+        let mut sim = seated_in_the_moving_exit_seat(0.2);
+        hold(&mut sim, looking(at_the_request));
+        request_the_exit(&mut sim);
+        hold(&mut sim, looking(after));
+
+        let steps = steps_of_the_next(EXIT_RUN_SECONDS, &mut sim, |_, _| {});
+
+        assert_the_exit_heads_along_the_table_at(&steps, at_the_request);
+    }
+
+    #[test]
+    fn the_exit_takes_the_view_applied_just_before_the_request() {
+        let (earlier, just_before) = (SEAT_VIEW_YAW, SEAT_VIEW_YAW + VIEW_TURN);
+        let mut sim = seated_in_the_moving_exit_seat(0.2);
+        hold(&mut sim, looking(earlier));
+        hold(&mut sim, looking(just_before));
+        request_the_exit(&mut sim);
+
+        let steps = steps_of_the_next(EXIT_RUN_SECONDS, &mut sim, |_, _| {});
+
+        assert_the_exit_heads_along_the_table_at(&steps, just_before);
+    }
+
+    #[test]
+    fn a_view_turned_while_seated_before_the_exit_request_sets_the_direction_of_the_exit() {
+        let turned_while_seated = SEAT_VIEW_YAW + VIEW_TURN;
+        let mut sim = seated_in_the_moving_exit_seat(SEAT_VIEW_YAW);
+        hold(&mut sim, looking(turned_while_seated));
+        frames(&mut sim, 0.3);
+        request_the_exit(&mut sim);
+
+        let steps = steps_of_the_next(EXIT_RUN_SECONDS, &mut sim, |_, _| {});
+
+        assert_the_exit_heads_along_the_table_at(&steps, turned_while_seated);
+    }
+
+    #[test]
+    fn a_view_turned_while_the_pip_boy_pauses_the_world_mid_exit_does_not_bend_the_path() {
+        let (before, after) = (SEAT_VIEW_YAW, SEAT_VIEW_YAW + VIEW_TURN);
+        let mut sim = seated_in_the_moving_exit_seat(before);
+        request_the_exit(&mut sim);
+        let turn_at = (FURNITURE_EXIT_SECONDS / 3.0 / FIXED_DT).round() as usize;
+
+        let steps = steps_of_the_next(EXIT_RUN_SECONDS, &mut sim, |sim, tick| {
+            if tick == turn_at {
+                sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+                hold(sim, looking(after));
+            }
+        });
+
+        assert!(
+            moving(&steps[turn_at..]).count() >= MIN_MOVING_STEPS,
+            "the exit clip moved the body in too few ticks after the Pip-Boy paused the world"
+        );
+        assert_the_exit_heads_along_the_table_at(&steps, before);
+        assert!(sim.world_paused());
+    }
+
+    #[test]
+    fn a_second_exit_request_does_not_replace_the_direction_of_the_first() {
+        let (first, second) = (SEAT_VIEW_YAW, SEAT_VIEW_YAW + VIEW_TURN);
+        let mut sim = seated_in_the_moving_exit_seat(0.2);
+        hold(&mut sim, looking(first));
+        request_the_exit(&mut sim);
+        hold(&mut sim, looking(second));
+        sim.apply(SimCommand::BeginFurnitureExit);
+
+        let steps = steps_of_the_next(EXIT_RUN_SECONDS, &mut sim, |_, _| {});
+
+        assert_the_exit_heads_along_the_table_at(&steps, first);
+    }
+
+    #[test]
+    fn the_direction_of_the_next_exit_is_its_own() {
+        let request_yaws = [SEAT_VIEW_YAW, -1.2, 2.2];
+        let mut sim = seated_in_the_moving_exit_seat(request_yaws[0]);
+        for (stay, yaw) in request_yaws.into_iter().enumerate() {
+            if stay > 0 {
+                sit_in_the_moving_exit_seat(&mut sim, yaw);
+            }
+            request_the_exit(&mut sim);
+            let ended_by_the_command = stay == 1;
+            let steps = steps_of_the_next(EXIT_RUN_SECONDS, &mut sim, |sim, tick| {
+                if ended_by_the_command
+                    && tick == (0.5 * FURNITURE_EXIT_SECONDS / FIXED_DT) as usize
+                {
+                    sim.apply(SimCommand::LeaveFurniture);
+                    sim.end_furniture_animation();
+                }
+            });
+
+            let own_direction = if ended_by_the_command {
+                &steps[..(0.5 * FURNITURE_EXIT_SECONDS / FIXED_DT) as usize]
+            } else {
+                &steps[..]
+            };
+            assert_eq!(sim.player_furniture(), None, "the stay {stay} ended");
+            assert_the_exit_heads_along_the_table_at(own_direction, yaw);
+        }
     }
 
     /// What one tick of the leave showed: the phase, the occupancy and the names raised.
@@ -2099,10 +3081,22 @@ mod tests {
     fn a_single_play_furniture_frees_the_seated_player_at_its_end_without_an_exit_request() {
         let mut sim = seated_player(test_animator());
 
-        let ticks = leave_ticks(&mut sim, 3.0);
-
-        let leave = first_free_tick(&ticks);
-        assert_eq!(ticks[leave].phase, FurniturePhase::Ended);
+        let log = SharedBuffer::default();
+        let guard = log.capture("info");
+        for _ in 0..(3.0 / FIXED_DT) as usize {
+            sim.tick(FIXED_DT);
+            if sim.player_furniture().is_none() {
+                break;
+            }
+        }
+        assert_eq!(sim.player_furniture(), None);
+        assert_eq!(sim.player_furniture_phase(), FurniturePhase::Ended);
+        let pos = sim.player.pos;
+        sim.tick(FIXED_DT);
+        drop(guard);
+        let lines = log.drain();
+        assert_eq!(lines.matches("the player leaves it").count(), 1, "{lines}");
+        assert!(lines.contains(&format!("sim: the furniture animation of {SEAT} ended; the player leaves it, capsule centre {pos:.2}")), "{lines}");
         assert_eq!(sim.player_furniture_phase(), FurniturePhase::Inactive);
     }
 
@@ -2110,22 +3104,24 @@ mod tests {
     fn a_refused_furniture_at_the_swap_frees_the_player_with_a_warning() {
         let mut sim = seated_player(refused_furniture_test_animator());
         let log = SharedBuffer::default();
-        let guard = log.capture("warn");
-
-        frames(&mut sim, 0.1);
+        let guard = log.capture("info");
+        for _ in 0..10 {
+            sim.tick(FIXED_DT);
+            if sim.player_furniture().is_none() {
+                break;
+            }
+        }
+        let pos = sim.player.pos;
         drop(guard);
 
         assert_eq!(sim.player_furniture(), None);
         let warnings = log.drain();
         assert_eq!(
-            warnings
-                .matches(&format!(
-                    "sim: the furniture animation of {SEAT} failed; the player leaves it"
-                ))
-                .count(),
+            warnings.matches("the player leaves it").count(),
             1,
             "{warnings}"
         );
+        assert!(warnings.contains(&format!("sim: the furniture animation of {SEAT} failed; the player leaves it, capsule centre {pos:.2}")), "{warnings}");
     }
 
     fn release_warning() -> String {
@@ -2189,13 +3185,21 @@ mod tests {
         let guard = log.capture("warn");
 
         ask_for_the_exit_again(&mut sim);
+        let pos = sim.player.pos;
         frames(&mut sim, 1.0);
         drop(guard);
 
         assert_eq!(sim.player_furniture(), None);
         let warnings = log.drain();
         assert_eq!(
-            warnings.matches(&release_warning()).count(),
+            warnings.matches("the player leaves it").count(),
+            1,
+            "{warnings}"
+        );
+        assert_eq!(
+            warnings
+                .matches(&format!("{}, capsule centre {pos:.2}", release_warning()))
+                .count(),
             1,
             "{warnings}"
         );
