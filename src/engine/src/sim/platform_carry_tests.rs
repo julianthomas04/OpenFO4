@@ -1143,9 +1143,9 @@ fn a_tick_without_a_physics_step_lifts_nothing() {
     sim.set_kinematic_poses(&[kinematic_pose(rising, Quat::IDENTITY)]);
     let before = sim.player.pos.y;
     sim.physics.step();
-    step_player(&mut sim.player, &input, &mut sim.physics, FIXED_DT);
+    step_player(&mut sim.player, &input, &mut sim.physics, FIXED_DT, None);
     let after_the_step = sim.player.pos.y;
-    step_player(&mut sim.player, &input, &mut sim.physics, FIXED_DT);
+    step_player(&mut sim.player, &input, &mut sim.physics, FIXED_DT, None);
     let after_the_idle_tick = sim.player.pos.y;
 
     assert!(

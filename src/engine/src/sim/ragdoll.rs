@@ -444,6 +444,75 @@ pub(crate) struct RagdollManager {
 }
 
 impl RagdollManager {
+    pub(super) fn bone_for_body(&self, handle: RigidBodyHandle) -> Option<&str> {
+        self.live.values().find_map(|live| {
+            let index = live.bodies.iter().position(|body| *body == handle)?;
+            live.baked
+                .spec
+                .bodies
+                .get(index)
+                .map(|body| body.node.as_str())
+        })
+    }
+
+    pub(super) fn hinge_diagnostic_lines(&self, world: &PhysicsWorld, step: u64) -> Vec<String> {
+        use crate::diag::physics_contact::{hinge_angle, hinge_line};
+
+        let mut lines = Vec::new();
+        for (entity, live) in &self.live {
+            let reference = self
+                .slots
+                .get(entity)
+                .map(|slot| slot.placement.ref_key.as_str());
+            let spec = &live.baked.spec;
+            for (index, joint) in spec.constraints.iter().enumerate() {
+                if !matches!(
+                    joint.kind,
+                    JointKind::Hinge | JointKind::LimitedHinge { .. }
+                ) {
+                    continue;
+                }
+                let pose = |index: usize| {
+                    live.bodies
+                        .get(index)
+                        .and_then(|handle| world.bodies.get(*handle))
+                        .map(|body| *body.position())
+                        .filter(|pose| pose.translation.is_finite() && pose.rotation.is_finite())
+                };
+                let parent = pose(joint.parent);
+                let child = pose(joint.child);
+                let rest_parent = live
+                    .rest_world
+                    .get(joint.parent)
+                    .filter(|pose| pose.translation.is_finite() && pose.rotation.is_finite());
+                let rest_child = live
+                    .rest_world
+                    .get(joint.child)
+                    .filter(|pose| pose.translation.is_finite() && pose.rotation.is_finite());
+                let angle = parent.zip(child).zip(rest_parent.zip(rest_child)).and_then(
+                    |((parent, child), (rest_parent, rest_child))| {
+                        hinge_angle(
+                            parent.rotation,
+                            child.rotation,
+                            joint.frame_parent.rotation,
+                            joint.frame_child.rotation,
+                            rest_parent.rotation,
+                            rest_child.rotation,
+                        )
+                    },
+                );
+                let axis = parent.and_then(|parent| {
+                    let rotation = parent.rotation * joint.frame_parent.rotation;
+                    (rotation.is_finite() && rotation.length_squared() > 1e-12)
+                        .then(|| rotation.normalize() * Vec3::X)
+                });
+                let bone = spec.bodies.get(joint.child).map(|body| body.node.as_str());
+                lines.push(hinge_line(step, reference, index, bone, angle, axis));
+            }
+        }
+        lines
+    }
+
     #[cfg(test)]
     pub(super) fn set_refr_translation(&mut self, entity: EntityId, translation: Vec3) {
         let slot = self.slots.get_mut(&entity).expect("a placed ragdoll");

@@ -173,6 +173,7 @@ pub struct BodyProbe {
     pub translation: Vec3,
     pub rotation: Quat,
     pub linvel: Vec3,
+    pub angvel: Vec3,
     pub sleeping: bool,
     pub dynamic: bool,
 }
@@ -236,6 +237,7 @@ pub fn body_probe(context: &PhysicsContext, entity: EntityId) -> BodyProbe {
         translation: body.translation(),
         rotation: *body.rotation(),
         linvel: body.linvel(),
+        angvel: body.angvel(),
         sleeping: body.is_sleeping(),
         dynamic: body.is_dynamic(),
     }
