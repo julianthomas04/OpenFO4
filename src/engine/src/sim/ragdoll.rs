@@ -60,9 +60,9 @@ const POKE_DIRECTION: Vec3 = Vec3::new(0.4, 0.6, 0.3);
 /// of them into the radius spreads the body builds over several frames.
 const MAX_SPAWNS_PER_RECONCILE: usize = 8;
 /// A body further than this from its spawn pose (engine units) has moved.
-const MOVED_TRANSLATION: f32 = 0.05;
+pub(super) const MOVED_TRANSLATION: f32 = 0.05;
 /// `1 - |dot|` of spawn and current rotation above which a body has moved.
-const MOVED_ROTATION: f32 = 1.0e-4;
+pub(super) const MOVED_ROTATION: f32 = 1.0e-4;
 /// Moved ragdolls whose last pose is remembered after their cell unloads.
 const MAX_CACHED_POSES: usize = 1024;
 /// Steps a ragdoll that respawns frozen may run gravity-free while rapier folds
@@ -419,6 +419,10 @@ impl PhysicsHooks for RagdollHooks {
     }
 }
 
+fn finite(pose: &Pose) -> bool {
+    pose.translation.is_finite() && pose.rotation.is_finite()
+}
+
 pub(crate) struct RagdollManager {
     slots: HashMap<EntityId, RagdollSlot>,
     by_cell: HashMap<CellGrid, Vec<EntityId>>,
@@ -444,6 +448,72 @@ pub(crate) struct RagdollManager {
 }
 
 impl RagdollManager {
+    pub(super) fn bone_for_body(&self, handle: RigidBodyHandle) -> Option<&str> {
+        self.live.values().find_map(|live| {
+            let index = live.bodies.iter().position(|body| *body == handle)?;
+            live.baked
+                .spec
+                .bodies
+                .get(index)
+                .map(|body| body.node.as_str())
+        })
+    }
+
+    pub(super) fn hinge_diagnostic_lines(&self, world: &PhysicsWorld, step: u64) -> Vec<String> {
+        use crate::diag::physics_contact::{hinge_angle, hinge_line};
+
+        let mut lines = Vec::new();
+        for (entity, live) in &self.live {
+            let reference = self
+                .slots
+                .get(entity)
+                .map(|slot| slot.placement.ref_key.as_str());
+            let spec = &live.baked.spec;
+            for (index, joint) in spec.constraints.iter().enumerate() {
+                if !matches!(
+                    joint.kind,
+                    JointKind::Hinge | JointKind::LimitedHinge { .. }
+                ) {
+                    continue;
+                }
+                let pose = |index: usize| {
+                    live.bodies
+                        .get(index)
+                        .and_then(|handle| world.bodies.get(*handle))
+                        .map(|body| *body.position())
+                        .filter(finite)
+                };
+                let parent = pose(joint.parent);
+                let child = pose(joint.child);
+                let rest_parent = live
+                    .rest_world
+                    .get(joint.parent)
+                    .filter(|pose| finite(pose));
+                let rest_child = live.rest_world.get(joint.child).filter(|pose| finite(pose));
+                let angle = parent.zip(child).zip(rest_parent.zip(rest_child)).and_then(
+                    |((parent, child), (rest_parent, rest_child))| {
+                        hinge_angle(
+                            parent.rotation,
+                            child.rotation,
+                            joint.frame_parent.rotation,
+                            joint.frame_child.rotation,
+                            rest_parent.rotation,
+                            rest_child.rotation,
+                        )
+                    },
+                );
+                let axis = parent.and_then(|parent| {
+                    let rotation = parent.rotation * joint.frame_parent.rotation;
+                    (rotation.is_finite() && rotation.length_squared() > 1e-12)
+                        .then(|| rotation.normalize() * Vec3::X)
+                });
+                let bone = spec.bodies.get(joint.child).map(|body| body.node.as_str());
+                lines.push(hinge_line(step, reference, index, bone, angle, axis));
+            }
+        }
+        lines
+    }
+
     #[cfg(test)]
     pub(super) fn set_refr_translation(&mut self, entity: EntityId, translation: Vec3) {
         let slot = self.slots.get_mut(&entity).expect("a placed ragdoll");
@@ -1277,18 +1347,19 @@ fn joint_for(constraint: &RagdollConstraint, scale: f32) -> GenericJoint {
                 &[JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ],
             )
         }
-        JointKind::LimitedHinge { range } => (
-            GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+        JointKind::LimitedHinge { .. } | JointKind::Hinge => {
+            let mut builder = GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
                 .local_frame1(frame_parent)
                 .local_frame2(frame_child)
-                .contacts_enabled(false)
-                .limits(JointAxis::AngX, widen_range(range))
-                .build(),
-            &[JointAxis::AngX],
-        ),
+                .contacts_enabled(false);
+            if let JointKind::LimitedHinge { range } = constraint.kind {
+                builder = builder.limits(JointAxis::AngX, widen_range(range));
+            }
+            (builder.build(), &[JointAxis::AngX])
+        }
     };
     soften_joint(&mut joint);
-    let torque = constraint.friction * FRICTION_TORQUE_SCALE;
+    let torque = constraint.friction.unwrap_or(0.0) * FRICTION_TORQUE_SCALE;
     if torque >= MIN_FRICTION_TORQUE {
         for &axis in axes {
             joint
@@ -1596,7 +1667,7 @@ mod tests {
             frame_child: frame(),
             frame_parent: frame(),
             kind,
-            friction,
+            friction: Some(friction),
         }
     }
 
@@ -1663,6 +1734,16 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_hinge_locks_every_axis_but_its_own_rotation_and_has_no_limit_and_no_motor() {
+        let mut plain = constraint(JointKind::Hinge, 0.0);
+        plain.friction = None;
+        let joint = joint_for(&plain, 1.0);
+        assert_eq!(joint.locked_axes, JointAxesMask::LOCKED_REVOLUTE_AXES);
+        assert!(joint.limit_axes.is_empty());
+        assert!(joint.motor_axes.is_empty());
+    }
+
+    #[test]
     fn a_ragdoll_joint_without_a_cone_leaves_the_y_swing_unlimited() {
         let free = JointKind::Ragdoll {
             twist: [-0.5, 0.5],
@@ -1683,9 +1764,37 @@ mod tests {
 
     #[test]
     fn joint_frames_are_scaled_with_the_placement() {
-        let mut moved = constraint(JointKind::LimitedHinge { range: [-1.0, 1.0] }, 0.0);
-        moved.frame_parent.translation = Vec3::new(0.0, 1.5, 0.0);
-        let joint = joint_for(&moved, 2.0);
-        assert_eq!(joint.local_frame1.translation, Vec3::new(0.0, 3.0, 0.0));
+        for kind in [
+            JointKind::Hinge,
+            JointKind::LimitedHinge { range: [-1.0, 1.0] },
+            JointKind::Ragdoll {
+                twist: [-0.5, 0.5],
+                plane: [-0.5, 0.5],
+                cone: None,
+            },
+        ] {
+            let mut moved = constraint(kind, 0.0);
+            moved.frame_parent = RigidFrame {
+                translation: Vec3::new(1.0, 2.0, 3.0),
+                rotation: Quat::from_rotation_x(0.3),
+            };
+            moved.frame_child = RigidFrame {
+                translation: Vec3::new(-4.0, 5.0, -6.0),
+                rotation: Quat::from_rotation_y(0.7),
+            };
+            let joint = joint_for(&moved, 2.0);
+            assert_eq!(joint.local_frame1, frame_pose(&moved.frame_parent, 2.0));
+            assert_eq!(joint.local_frame2, frame_pose(&moved.frame_child, 2.0));
+            assert_eq!(joint.local_frame1.translation, Vec3::new(2.0, 4.0, 6.0));
+            assert_eq!(joint.local_frame1.rotation, moved.frame_parent.rotation);
+            assert_eq!(joint.local_frame2.translation, Vec3::new(-8.0, 10.0, -12.0));
+            assert_eq!(joint.local_frame2.rotation, moved.frame_child.rotation);
+        }
+    }
+
+    #[test]
+    fn a_plain_hinge_disables_contacts_between_joined_bodies() {
+        let joint = joint_for(&constraint(JointKind::Hinge, 0.0), 1.0);
+        assert!(!joint.contacts_enabled);
     }
 }

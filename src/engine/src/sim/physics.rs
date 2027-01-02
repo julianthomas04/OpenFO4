@@ -474,6 +474,19 @@ impl PhysicsContext {
         context
     }
 
+    pub(super) fn contact_identity(&self, collider: &Collider) -> (Option<String>, Option<String>) {
+        let reference = self.ref_id_of(collider.user_data);
+        let bone = collider
+            .parent()
+            .and_then(|body| self.ragdolls.bone_for_body(body))
+            .map(str::to_owned);
+        (reference, bone)
+    }
+
+    pub(super) fn hinge_diagnostic_lines(&self, step: u64) -> Vec<String> {
+        self.ragdolls.hinge_diagnostic_lines(&self.world, step)
+    }
+
     /// The interned slot (`index + 1`) of a plugin name; `None` once the slots are exhausted.
     fn plugin_slot(&mut self, plugin: &str) -> Option<u32> {
         if let Some(&slot) = self.plugin_index.get(plugin) {
@@ -589,6 +602,16 @@ impl PhysicsContext {
             dist,
             terrain,
         })
+    }
+
+    /// The mesh path and reference a collider is attributed to, so a test can name the body a cast hit.
+    #[cfg(test)]
+    pub(crate) fn describe_collider(
+        &self,
+        handle: ColliderHandle,
+    ) -> Option<(String, Option<String>)> {
+        let probe = self.attribute(handle, 0.0)?;
+        Some((probe.mesh_path, probe.ref_id))
     }
 
     /// The REFR form key a collider's `user_data` names, `None` without attribution.

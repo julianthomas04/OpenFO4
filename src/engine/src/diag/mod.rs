@@ -15,6 +15,7 @@
 //! | `stages` | each committed quest stage |
 //! | `quest-sound` | each released quest HUD sound |
 //! | `activate` | each fresh E press and what became of it |
+//! | `physics-contact` | fixed-tick player, hinge and contact observations |
 //! | `all` | every channel with its defaults |
 //!
 //! Window channels (`reveal`, `view`, `position`) take `every=N` (log every Nth frame) and
@@ -22,6 +23,7 @@
 
 pub(crate) mod events;
 pub(crate) mod frame;
+pub(crate) mod physics_contact;
 pub(crate) mod spec;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -51,6 +53,7 @@ pub(crate) enum Channel {
     Stages,
     QuestSound,
     Activate,
+    PhysicsContact,
 }
 
 /// The configuration of this process, read from the environment on first use.

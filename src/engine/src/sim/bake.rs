@@ -1968,6 +1968,42 @@ mod tests {
     }
 
     #[test]
+    fn a_ragdoll_sidecar_with_a_plain_hinge_bakes_to_a_spec_with_that_constraint() {
+        let body = |node: &str| {
+            json!({
+                "node": node, "mass": 2.0, "anchor": false, "damping": [0.1, 0.1],
+                "rest": { "t": [0, 1, 0], "r": [0, 0, 0, 1] },
+                "shapes": [{ "type": "sphere", "radius": 0.5 }],
+            })
+        };
+        let sidecar = json!({
+            "bodies": [body("Anchor"), body("Leaf")],
+            "constraints": [{
+                "type": "hinge", "child": 1, "parent": 0,
+                "frame_child": { "t": [0, 0, 0], "r": [0, 0, 0, 1] },
+                "frame_parent": { "t": [0, 1, 0], "r": [0, 0, 0, 1] },
+            }],
+        });
+        let cache_dir = tempfile::tempdir().unwrap();
+        let sidecar_dir = tempfile::tempdir().unwrap();
+        let path = sidecar_dir.path().join("gate.col.json");
+        std::fs::write(&path, serde_json::to_vec(&sidecar).unwrap()).unwrap();
+        let cache = ShapeBakeCache::new(cache_dir.path().to_owned());
+        let baked = cache.bake_cell(
+            &ragdoll_objects(&path),
+            |_| Arc::new(vec![]),
+            |_| None,
+            |_| None,
+        );
+        let outcome = baked.ragdolls[0].outcome.as_ref();
+        let spec = &outcome.expect("the plain hinge sidecar bakes").spec;
+        assert_eq!(spec.constraints.len(), 1);
+        assert!(matches!(
+            spec.constraints[0].kind,
+            crate::sim::ragdoll_spec::JointKind::Hinge
+        ));
+    }
+    #[test]
     fn a_broken_ragdoll_sidecar_is_a_cached_failure_naming_the_file() {
         let cache_dir = tempfile::tempdir().unwrap();
         let sidecar_dir = tempfile::tempdir().unwrap();

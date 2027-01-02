@@ -7,7 +7,9 @@ use glam::{Quat, Vec2, Vec3};
 use super::bake::BakedCellColliders;
 use super::collision::{CellColliderBatch, ColShape, ObjectColliderGroup, PartShape};
 use super::commands::{PlayerInput, SimCommand};
-use super::physics::test_support::{bake, box_shape, ground_batch, object_group, placement};
+use super::physics::test_support::{
+    BodyProbe, bake, body_probe, box_shape, ground_batch, object_group, placement,
+};
 use super::{EyeHeights, FIXED_DT, PlayerMovement, SimWorld, WorldClock};
 
 pub use super::physics::test_support::JointRay;
@@ -22,6 +24,9 @@ pub fn downward_ray_against_joint(
 }
 
 pub const SPAWN_AT: Vec3 = Vec3::new(200.0, 3.0, -100.0);
+/// Where the crate rests in most tests: on the ground, ahead of the player along +X.
+pub const CRATE_AT: Vec3 = Vec3::new(206.0, 0.5, -100.0);
+pub const LIGHT_MASS: f32 = 10.0;
 
 pub struct Prop {
     pub path: &'static str,
@@ -62,6 +67,11 @@ pub fn crate_prop(at: Vec3, mass: f32) -> Prop {
         mass: Some(mass),
         pinned: false,
     }
+}
+
+/// The state of the crate that is the first prop of the world.
+pub fn crate_state(sim: &SimWorld) -> BodyProbe {
+    body_probe(&sim.physics, prop_entity(0))
 }
 
 /// A static 1 x 1 x 1 item centred at `at` that the sim tracks as a fixed body.

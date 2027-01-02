@@ -30,7 +30,7 @@ namespace AssetConverter.Pipeline
             new(AssetGroup.Audio, "audio", 2, []),
             new(AssetGroup.Video, "video", 1, []),
             new(AssetGroup.Meshes, "meshes", 1, [AssetGroup.Animations, AssetGroup.TexturesDatabase]),
-            new(AssetGroup.Collision, "collision", 3, []),
+            new(AssetGroup.Collision, "collision", 5, []),
             new(AssetGroup.Animations, "animations", 4, []),
             new(AssetGroup.TexturesDatabase, "textures-database", 18, [AssetGroup.Scripts]),
             new(AssetGroup.Scripts, "scripts", 1, []),

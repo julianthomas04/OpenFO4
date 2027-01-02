@@ -16,6 +16,7 @@ use rapier3d::parry::query::{Contact, contact};
 use rapier3d::prelude::*;
 
 use super::physics::PhysicsContext;
+use crate::diag::physics_contact::{ContactSource, contact_line};
 use crate::utils::warn_once;
 
 const TRACE_ENV_VAR: &str = "OPENFO4_PLAYER_PUSH_TRACE";
@@ -102,6 +103,58 @@ struct BodyContact {
     normal: Vec3,
     /// Signed gap between the surfaces, negative while they overlap.
     gap: f32,
+    diagnostic: Option<ContactIdentity>,
+}
+
+struct ContactIdentity {
+    reference: Option<String>,
+    bone: Option<String>,
+    normal: Option<Vec3>,
+}
+
+pub(super) struct ContactTrace {
+    step: u64,
+    pub lines: Vec<String>,
+}
+
+impl ContactTrace {
+    pub(super) fn new(step: u64) -> Self {
+        Self {
+            step,
+            lines: Vec::new(),
+        }
+    }
+
+    fn record(
+        &mut self,
+        identity: &ContactIdentity,
+        source: ContactSource,
+        blocked: bool,
+        impulse: f32,
+    ) {
+        self.lines.push(contact_line(
+            self.step,
+            identity.reference.as_deref(),
+            identity.bone.as_deref(),
+            source,
+            identity.normal,
+            blocked,
+            impulse,
+        ));
+    }
+}
+
+fn contact_identity(
+    physics: &PhysicsContext,
+    collider: &Collider,
+    normal: Vec3,
+) -> ContactIdentity {
+    let (reference, bone) = physics.contact_identity(collider);
+    ContactIdentity {
+        reference,
+        bone,
+        normal: normal.try_normalize(),
+    }
 }
 
 /// Contact between the capsule at `pose` and `collider` within `prediction`.
@@ -139,6 +192,7 @@ fn contacts_around(
     physics: &PhysicsContext,
     character: &Character,
     start: Vec3,
+    diagnostics: bool,
 ) -> Vec<BodyContact> {
     let pose = Pose::from_translation(start);
     let prediction = character.skin * CONTACT_PREDICTION_SKINS;
@@ -158,6 +212,8 @@ fn contacts_around(
                     body,
                     normal,
                     gap: contact.dist,
+                    diagnostic: diagnostics
+                        .then(|| contact_identity(physics, collider, -contact.normal1)),
                 })
         })
         .collect()
@@ -175,8 +231,9 @@ pub(super) fn shove_and_slide(
     start: Vec3,
     horizontal: Vec3,
     dt: f32,
+    mut diagnostics: Option<&mut ContactTrace>,
 ) -> Vec3 {
-    let contacts = contacts_around(physics, character, start);
+    let contacts = contacts_around(physics, character, start, diagnostics.is_some());
     let mut allowed = horizontal;
     for contact in &contacts {
         let excess = allowed.dot(contact.normal) - approach_limit(contact.gap, character.skin);
@@ -186,18 +243,27 @@ pub(super) fn shove_and_slide(
         let overlap = (-contact.gap).max(0.0);
         let speed = horizontal.dot(contact.normal) / dt + overlap * PENETRATION_RESOLUTION / dt;
         let max_impulse = character.push_force * dt;
-        if let Some(impulse) = shove_impulse(
+        let impulse = shove_impulse(
             physics,
             contact.body,
             character.mass,
             contact.normal,
             speed,
             max_impulse,
-        ) {
+        );
+        if let Some(impulse) = impulse {
             physics.shove_body(contact.body, impulse, None);
         }
+        if let (Some(trace), Some(identity)) = (diagnostics.as_deref_mut(), &contact.diagnostic) {
+            trace.record(
+                identity,
+                ContactSource::Near,
+                excess > 0.0,
+                impulse.map_or(0.0, Vec3::length),
+            );
+        }
     }
-    let moved = sweep_and_slide(physics, character, start, allowed);
+    let moved = sweep_and_slide(physics, character, start, allowed, diagnostics);
     if trace_enabled() {
         for contact in &contacts {
             trace_contact(
@@ -247,6 +313,7 @@ fn sweep_and_slide(
     character: &Character,
     start: Vec3,
     motion: Vec3,
+    diagnostics: Option<&mut ContactTrace>,
 ) -> Vec3 {
     let Some((direction, distance)) = normalize_with_length(motion) else {
         return motion;
@@ -267,7 +334,7 @@ fn sweep_and_slide(
                 compute_impact_geometry_on_penetration: true,
             },
         );
-    let Some((_, hit)) = hit else {
+    let Some((handle, hit)) = hit else {
         return motion;
     };
     let away = -Vec3::new(hit.normal1.x, 0.0, hit.normal1.z).normalize_or_zero();
@@ -278,7 +345,14 @@ fn sweep_and_slide(
     };
     let advance = direction * hit.time_of_impact;
     let remaining = motion - advance;
-    advance + remaining - away * remaining.dot(away).max(0.0)
+    let moved = advance + remaining - away * remaining.dot(away).max(0.0);
+    if let Some(trace) = diagnostics
+        && let Some(collider) = physics.world.colliders.get(handle)
+    {
+        let identity = contact_identity(physics, collider, hit.normal1);
+        trace.record(&identity, ContactSource::Sweep, moved != motion, 0.0);
+    }
+    moved
 }
 
 /// Impulse through the body's centre of mass that closes the speed gap along
@@ -440,6 +514,155 @@ mod tests {
         Capsule::new_y(CAPSULE_HALF_CYLINDER, CAPSULE_RADIUS)
     }
 
+    fn observed(start: Vec3, movement: Vec3) -> (Vec3, ContactTrace) {
+        let mut context = context_with_resting_crate();
+        let capsule = capsule();
+        let mut trace = ContactTrace::new(17);
+        let moved = shove_and_slide(
+            &mut context,
+            &character(&capsule, 100.0),
+            start,
+            movement,
+            FIXED_DT,
+            Some(&mut trace),
+        );
+        (moved, trace)
+    }
+
+    #[test]
+    fn near_contact_reports_outward_normal_and_actual_impulse() {
+        let start = Vec3::new(CRATE_AT.x - 1.03, FEET_TO_CENTER, CRATE_AT.z);
+        let (_, trace) = observed(start, Vec3::X);
+        let line = trace
+            .lines
+            .iter()
+            .find(|line| line.contains("source=near"))
+            .unwrap();
+        assert!(line.contains("step=17") && line.contains("normal=(-1.000000,"));
+        assert!(line.contains("blocked=true") && line.contains("impulse=1.666667"));
+    }
+
+    #[test]
+    fn a_sweep_only_hit_reports_the_obstacles_outward_normal() {
+        let start = Vec3::new(CRATE_AT.x - 3.0, FEET_TO_CENTER, CRATE_AT.z);
+        let (moved, trace) = observed(start, Vec3::X * 3.0);
+        assert!(moved.x < 3.0);
+        assert_eq!(trace.lines.len(), 1);
+        assert!(trace.lines[0].contains("source=sweep normal=(-1.000000,"));
+        assert!(trace.lines[0].contains("blocked=true impulse=0.000000"));
+    }
+
+    #[test]
+    fn a_near_contact_moving_away_is_neither_blocked_nor_shoved() {
+        let start = Vec3::new(CRATE_AT.x - 1.03, FEET_TO_CENTER, CRATE_AT.z);
+        let (_, trace) = observed(start, Vec3::NEG_X * 0.1);
+        let line = trace
+            .lines
+            .iter()
+            .find(|line| line.contains("source=near"))
+            .unwrap();
+        assert!(line.contains("blocked=false impulse=0.000000"));
+    }
+
+    #[test]
+    fn an_unattributed_body_is_still_recorded() {
+        let mut context = context_with_resting_crate();
+        let body = crate_handle(&context);
+        let collider = context.world.bodies[body].colliders()[0];
+        context.world.colliders[collider].user_data = 0;
+        let capsule = capsule();
+        let mut trace = ContactTrace::new(4);
+        let start = Vec3::new(CRATE_AT.x - 1.03, FEET_TO_CENTER, CRATE_AT.z);
+        shove_and_slide(
+            &mut context,
+            &character(&capsule, 100.0),
+            start,
+            Vec3::X,
+            FIXED_DT,
+            Some(&mut trace),
+        );
+        assert!(
+            trace
+                .lines
+                .iter()
+                .any(|line| line.contains("ref=none bone=none source=near"))
+        );
+    }
+
+    #[test]
+    fn two_near_contacts_in_one_step_are_both_recorded() {
+        let mut batch = ground_batch();
+        batch.objects.push(object_group(
+            "meshes\\boxes.glb",
+            vec![
+                placement("000001:Test.esm", CRATE_AT + Vec3::Z * 0.5),
+                placement("000002:Test.esm", CRATE_AT - Vec3::Z * 0.5),
+            ],
+            true,
+            Some(CRATE_MASS),
+        ));
+        let baked = bake(&batch, &[("meshes\\boxes.glb", vec![box_shape(0.5)])]);
+        let mut context = wake_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        run_ticks(&mut context, 90);
+        let capsule = capsule();
+        let mut trace = ContactTrace::new(7);
+        let start = Vec3::new(CRATE_AT.x - 1.03, FEET_TO_CENTER, CRATE_AT.z);
+        shove_and_slide(
+            &mut context,
+            &character(&capsule, 100.0),
+            start,
+            Vec3::X,
+            FIXED_DT,
+            Some(&mut trace),
+        );
+        let near: Vec<_> = trace
+            .lines
+            .iter()
+            .filter(|line| line.contains("source=near"))
+            .collect();
+        assert_eq!(near.len(), 2);
+        assert!(near.iter().all(|line| line.contains("step=7")));
+        assert!(near.iter().any(|line| line.contains("000001:Test.esm")));
+        assert!(near.iter().any(|line| line.contains("000002:Test.esm")));
+    }
+
+    #[test]
+    fn observation_does_not_change_the_pushing_path_or_body_state() {
+        let mut off = context_with_resting_crate();
+        let mut on = context_with_resting_crate();
+        let capsule = capsule();
+        let character = character(&capsule, 100.0);
+        let mut off_pos = Vec3::new(CRATE_AT.x - 1.03, FEET_TO_CENTER, CRATE_AT.z);
+        let mut on_pos = off_pos;
+        let mut seen = 0;
+        for step in 1..=12 {
+            let mut trace = ContactTrace::new(step);
+            off_pos +=
+                shove_and_slide(&mut off, &character, off_pos, Vec3::X * 0.1, FIXED_DT, None);
+            on_pos += shove_and_slide(
+                &mut on,
+                &character,
+                on_pos,
+                Vec3::X * 0.1,
+                FIXED_DT,
+                Some(&mut trace),
+            );
+            seen += trace.lines.len();
+            off.step();
+            on.step();
+            let a = &off.world.bodies[crate_handle(&off)];
+            let b = &on.world.bodies[crate_handle(&on)];
+            assert_eq!(off_pos, on_pos);
+            assert_eq!(a.position(), b.position());
+            assert_eq!(a.linvel(), b.linvel());
+            assert_eq!(a.angvel(), b.angvel());
+            assert_eq!(a.is_sleeping(), b.is_sleeping());
+        }
+        assert!(seen > 0);
+    }
+
     #[test]
     fn approach_limit_is_the_free_distance_before_the_skin() {
         assert!((approach_limit(1.0, SKIN) - 0.95).abs() < 1e-6);
@@ -528,6 +751,7 @@ mod tests {
             start,
             Vec3::new(1.0, 0.0, 0.0),
             FIXED_DT,
+            None,
         );
         assert!(
             walked.x.abs() < 1e-4,
@@ -559,6 +783,7 @@ mod tests {
             start,
             Vec3::new(walking_speed * FIXED_DT, 0.0, 0.0),
             FIXED_DT,
+            None,
         );
         let speed = context.world.bodies[handle].linvel().x;
         let expected = walking_speed * PUSH_DAMPING / (1.0 + CRATE_MASS / CHARACTER_MASS);
@@ -581,7 +806,7 @@ mod tests {
             CRATE_AT.z,
         );
         let motion = Vec3::new(0.1, 0.0, 0.0);
-        let walked = shove_and_slide(&mut context, &character, start, motion, FIXED_DT);
+        let walked = shove_and_slide(&mut context, &character, start, motion, FIXED_DT, None);
         assert!(walked.abs_diff_eq(motion, 1e-5), "{walked}");
         assert!(context.world.bodies[handle].linvel().x.abs() < 1e-3);
     }

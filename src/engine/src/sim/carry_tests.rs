@@ -5,22 +5,19 @@ use std::f32::consts::FRAC_PI_2;
 use glam::{Vec2, Vec3};
 
 use super::carry::{View, throw_speed};
-use super::physics::test_support::{BodyProbe, body_probe, box_shape};
+use super::physics::test_support::box_shape;
 use super::pipboy::PipBoyAction;
 use super::test_world::{
-    Prop, SPAWN_AT, crate_prop, hold, position, prop_box, prop_entity, running, spawned_at, tick,
-    world_with,
+    CRATE_AT, LIGHT_MASS, Prop, SPAWN_AT, crate_prop, crate_state, hold, position, prop_box,
+    prop_entity, running, spawned_at, tick, world_with,
 };
 use super::{
     CENTER_ABOVE_FEET, CarriedInfo, EntityId, GrabRefusal, PlayerInput, PlayerMovement,
     ReleaseReason, SimCommand, SimWorld, refr_entity_id,
 };
 
-/// Where the crate rests in most tests: on the ground, ahead of the player along +X.
-const CRATE_AT: Vec3 = Vec3::new(206.0, 0.5, -100.0);
 /// FO4's 9 units, in engine units: how much closer than at grab time the body is held.
 const HOLD_INSET: f32 = 0.9;
-const LIGHT_MASS: f32 = 10.0;
 
 /// A crate of `mass` large enough (2 x 2 x 2) that the density clamp keeps its mass.
 fn big_crate(at: Vec3, mass: f32) -> Prop {
@@ -32,10 +29,6 @@ fn big_crate(at: Vec3, mass: f32) -> Prop {
 
 fn crate_entity() -> EntityId {
     prop_entity(0)
-}
-
-fn crate_state(sim: &SimWorld) -> BodyProbe {
-    body_probe(&sim.physics, crate_entity())
 }
 
 fn eye(sim: &SimWorld) -> Vec3 {
