@@ -27,7 +27,10 @@ Sidecar schema:
     "mass": 12.5        // optional; body mass, present only when dynamic
     "water": {"layer": 4, "part": 0, "materials": [[hash, shapes]]}  // dynamic only
     // ragdolls additionally carry "version": 2, "bodies", "constraints" - see
-    // Ragdoll bodies (v2) contract
+    // Ragdoll bodies (v2) contract. A constraint is "type" ("ragdoll", "limited_hinge" or "hinge"),
+    // "child", "parent", "frame_child", "frame_parent" (frame X axis = the twist or hinge axis), then
+    // twist/cone/plane and friction (ragdoll), "hinge" range and friction (limited_hinge), or nothing
+    // more (hinge: no range, no friction)
   }
 
 Coordinates are converted Havok -> Godot:
@@ -684,16 +687,18 @@ def _constraint_to_entry(nif_path: Path, c) -> dict:
         cone_bounded = math.isfinite(c.cone_max) and abs(c.cone_max) < -bhk.CONE_UNBOUNDED_SENTINEL
         entry["cone"] = c.cone_max if cone_bounded else None
         entry["plane"] = list(c.plane)
-    else:
+    elif c.kind == "limited_hinge":
         entry["hinge"] = list(c.hinge)
-    entry["friction"] = c.friction
+    if c.friction is not None:
+        entry["friction"] = c.friction
     return entry
 
 
 def _constraint_limit_defect(c):
     """Why a constraint's limits cannot be trusted, or None. Infinite cone bounds are a
-    legitimate "unbounded"; NaN anywhere is corrupt data."""
-    limits = {"friction": [c.friction], "twist": c.twist, "plane": c.plane, "hinge": c.hinge,
+    legitimate "unbounded"; NaN anywhere is corrupt data. A plain hinge has no limits."""
+    limits = {"friction": None if c.friction is None else [c.friction],
+              "twist": c.twist, "plane": c.plane, "hinge": c.hinge,
               "cone": None if c.cone_max is None else [c.cone_max]}
     for name, values in limits.items():
         if values is not None and any(math.isnan(v) for v in values):
@@ -932,7 +937,7 @@ def process_nif(nif_path: Path, out_path: Path) -> Optional[SidecarResult]:
 
     entries = []
     body_shapes: dict = {}       # (physics system id, body index) -> node-local entries
-    ragdoll_systems = []         # (pid, hk) of every physics system to try as a ragdoll
+    ragdoll_systems = []         # (pid, hk, names a supported constraint class) of every physics system to try as a ragdoll
     physics_by_pid: dict = {}    # pid -> [BodyPhysics], for the water summary of a dynamic NIF
     # Havok dynamic-body signal for the whole NIF. The FO4 packfile has no
     # MO_SYS_* enum (see third_party/pynifly/fo4_havok_packfile_format.md); the
@@ -963,8 +968,8 @@ def process_nif(nif_path: Path, out_path: Path) -> Optional[SidecarResult]:
             except DECODE_ERRORS as e:
                 _report_problem(f"{nif_path}: physics system {pid} undecodable", e)
                 continue
-            if bhk.has_supported_constraints(hk):
-                ragdoll_systems.append((pid, hk))
+            if bhk.packfile_names_constraint_class(hk):
+                ragdoll_systems.append((pid, hk, bhk.packfile_names_supported_constraint_class(hk)))
             try:
                 physics_by_pid[pid] = bhk.parse_body_physics(hk)
             except DECODE_ERRORS as e:
@@ -1031,19 +1036,19 @@ def process_nif(nif_path: Path, out_path: Path) -> Optional[SidecarResult]:
     bodies = []
     constraints = []
     complete = True
-    for pid, hk in ragdoll_systems:
+    for pid, hk, names_supported_class in ragdoll_systems:
         try:
             built = _build_ragdoll(nif_path, blocks, parent_of, body_owners, pid, hk, body_shapes, len(bodies))
         except DECODE_ERRORS as e:
             _report_problem(f"{nif_path}: ragdoll bodies of physics system {pid} undecodable", e)
-            complete = False
+            complete = complete and not names_supported_class
             continue
         if built is None:
             continue
         system_bodies, system_constraints, defects = built
         if defects:
             _report_not_ragdoll(nif_path, pid, defects)
-            complete = False
+            complete = complete and not names_supported_class
             continue
         bodies.extend(system_bodies)
         constraints.extend(system_constraints)

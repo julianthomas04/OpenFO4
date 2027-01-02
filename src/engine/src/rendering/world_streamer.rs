@@ -7770,6 +7770,66 @@ pub(crate) mod real_install {
         (cell.colliders, cell.baked_colliders)
     }
 
+    /// A converted model whose sidecar holds nothing but plain hinges, and the base objects that
+    /// place it.
+    pub(crate) struct PlainHingeModel {
+        pub(crate) path: String,
+        pub(crate) bodies: usize,
+        pub(crate) hinges: usize,
+        base_objects: Vec<String>,
+    }
+
+    /// Every model of the installation whose `.col.json` has constraints, all of them plain hinges.
+    pub(crate) fn plain_hinge_models() -> Vec<PlainHingeModel> {
+        let streamer = installed_streamer();
+        let shared = &streamer.worker_shared;
+        let mut models: std::collections::BTreeMap<String, Option<PlainHingeModel>> =
+            std::collections::BTreeMap::new();
+        for (form_key, info) in &shared.base_object_lookup {
+            let path = crate::assets::types::glb_key::glb_key(&info.model_path);
+            let entry = models
+                .entry(path.clone())
+                .or_insert_with(|| plain_hinge_sidecar(&shared.asset_root, &path));
+            if let Some(model) = entry {
+                model.base_objects.push(form_key.clone());
+            }
+        }
+        models.into_values().flatten().collect()
+    }
+
+    fn plain_hinge_sidecar(asset_root: &str, path: &str) -> Option<PlainHingeModel> {
+        let sidecar = super::ragdoll_sidecar_path(asset_root, path)?;
+        let text = match std::fs::read_to_string(&sidecar) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => panic!("{sidecar}: {error}"),
+        };
+        let document: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|error| panic!("{sidecar}: {error}"));
+        let constraints = document["constraints"].as_array()?;
+        let hinges = constraints
+            .iter()
+            .filter(|constraint| constraint["type"] == "hinge")
+            .count();
+        (hinges > 0 && hinges == constraints.len()).then(|| PlainHingeModel {
+            path: path.to_owned(),
+            bodies: document["bodies"].as_array().map_or(0, Vec::len),
+            hinges,
+            base_objects: Vec::new(),
+        })
+    }
+
+    /// The interior cells that place any of `models`, in form key order.
+    pub(crate) fn interior_cells_placing(models: &[PlainHingeModel]) -> Vec<String> {
+        let base_objects: Vec<&str> = models
+            .iter()
+            .flat_map(|model| model.base_objects.iter().map(String::as_str))
+            .collect();
+        installed_db()
+            .get_interior_cells_placing(&base_objects)
+            .expect("the installed database lists the cells")
+    }
+
     /// What the streaming worker hands the game for one interior cell.
     pub(crate) struct InstalledInterior {
         pub(crate) colliders: Arc<CellColliderBatch>,

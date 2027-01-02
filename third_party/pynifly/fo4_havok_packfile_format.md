@@ -147,7 +147,7 @@ Six `hkArray` slots (16 bytes each) plus 16 bytes padding:
 | 0x20 | motion properties | 0x40 | 1 per motion entry (dynamic only) |
 | 0x30 | motion cinfo | 0x70 | 1 per motion entry (dynamic only) |
 | 0x40 | BodyCInfo | 0x60 | num_bodies |
-| 0x50 | constraint cinfo | 0x18 | num_constraints (0 unless ragdoll) |
+| 0x50 | constraint cinfo | 0x18 | num_constraints (0 without constraints) |
 | 0x60 | shape refs (ShapeEntry) | 0x10 | num_bodies |
 | 0x70 | (padding) | - | - |
 
@@ -157,8 +157,8 @@ motion properties (0x20) and motion cinfo (0x30) entries. Per entry, motion prop
 hold `linearDamping` at +0x18 and `angularDamping` at +0x1C (f32); motion cinfo holds the
 motion-properties index (u16 at +0x00) and `inverseMass` (f32 at +0x04). BodyCInfo holds
 the motion index at +0x0C; an index past the motion array means a fixed body. Constraint
-cinfo: data pointer at +0x00 (global fixup to an `hkpRagdollConstraintData` or
-`hkpLimitedHingeConstraintData`, ...), body A (child) at +0x08, body B (parent) at +0x0C.
+cinfo: data pointer at +0x00 (global fixup to an `hkpRagdollConstraintData`,
+`hkpLimitedHingeConstraintData` or `hkpHingeConstraintData`, ...), body A (child) at +0x08, body B (parent) at +0x0C.
 
 Each `hkArray` is 16 bytes:
 
@@ -257,6 +257,24 @@ Data for the PSD +0x30 array. Per-body mass and inertia tensor.
 | 0x20 | 4 | inertia_xx (float32) |
 | 0x24 | 4 | inertia_yy (float32) |
 | 0x28 | 4 | inertia_zz (float32) |
+
+## Plain hinge constraint data (hkpHingeConstraintData)
+
+A plain hinge constraint data object contains two frames:
+
+| Offset | Size | Field |
+|--------|------|-------|
+| 0x30 | 0x40 | child frame |
+| 0x70 | 0x40 | parent frame |
+
+A frame is three column vec4s (the columns of its rotation; column 0 is the hinge axis)
+followed by a translation vec4, the pivot in the owning body's local space in metres.
+The columns are orthonormal with determinant +1.
+
+The object is 0xE0 bytes. The reader takes no friction and no limits from it and does
+not interpret the 0x30 bytes after the frames.
+
+The frame positions were confirmed in the game's model files by an independent derivation; how they were first obtained is not recorded. The derivation checked both frames in all 14 plain hinges: the child and parent pivots meet when mapped through the bodies' rest poses, and their axes are parallel to within two degrees. The object size is the distance between two such objects in a file; the 0x30 bytes after the frames are identical in all 14 and remain uninterpreted.
 
 ## Shape Objects
 

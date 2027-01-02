@@ -288,7 +288,7 @@ class SidecarLayerTests(unittest.TestCase):
                    mock.patch.object(bhk, "_resolve_collision_physics_pairs", return_value=[(0, 1)]),
                    mock.patch.object(bhk, "resolve_collision_body_owners", return_value={}),
                    mock.patch.object(bhk, "parse_bytes", return_value=shapes),
-                   mock.patch.object(bhk, "has_supported_constraints", return_value=False),
+                   mock.patch.object(bhk, "packfile_names_constraint_class", return_value=False),
                    mock.patch.object(bhk, "parse_body_physics", parse_body_physics)]
         worker._take_problem_count()
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack, \
