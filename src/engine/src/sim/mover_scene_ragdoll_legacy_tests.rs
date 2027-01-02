@@ -328,3 +328,134 @@ fn a_dynamic_body_still_rests_on_a_ragdoll_legacy_collider() {
         FLOOR + 2.0 * CRATE_HALF_EXTENT
     );
 }
+
+#[test]
+fn a_walking_player_opens_a_hinged_leaf_and_passes_through() {
+    use super::FIXED_DT;
+    use super::player::RADIUS;
+    use super::test_world::{hold, running};
+
+    const PLANE_X: f32 = 200.0;
+    const HALF_WIDTH: f32 = 6.0;
+    const HALF_HEIGHT: f32 = 7.0;
+    const HALF_THICKNESS: f32 = 0.5;
+    const BOTTOM: f32 = 0.3;
+    const START_DISTANCE: f32 = 15.0;
+    const MARGIN_SECONDS: f32 = 2.0;
+    let vertices: Vec<[f32; 3]> = [-HALF_THICKNESS, HALF_THICKNESS]
+        .into_iter()
+        .flat_map(|x| {
+            [-HALF_HEIGHT, HALF_HEIGHT].into_iter().flat_map(move |y| {
+                [-HALF_WIDTH, HALF_WIDTH]
+                    .into_iter()
+                    .map(move |z| [x, y, z])
+            })
+        })
+        .collect();
+    let axis_rotation = [
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    let height = BOTTOM + HALF_HEIGHT;
+    let sidecar = json!({
+        "version": 2,
+        "bodies": [
+            {"node": "Anchor", "mass": 0.0, "anchor": true, "damping": [0.0, 0.0],
+             "rest": {"t": [0.0, height, -HALF_WIDTH], "r": [0.0, 0.0, 0.0, 1.0]},
+             "shapes": [], "node_parent": null},
+            {"node": "Leaf", "mass": 2.0, "anchor": false, "damping": [0.1, 0.1],
+             "rest": {"t": [0.0, height, 0.0], "r": [0.0, 0.0, 0.0, 1.0]},
+             "shapes": [{"type": "convex", "vertices": vertices, "convex_radius": 0.0}],
+             "node_parent": 0}
+        ],
+        "constraints": [{"type": "hinge", "parent": 0, "child": 1,
+            "frame_parent": {"t": [0.0, 0.0, 0.0], "r": axis_rotation},
+            "frame_child": {"t": [0.0, 0.0, -HALF_WIDTH], "r": axis_rotation}}]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("leaf.col.json");
+    std::fs::write(&path, serde_json::to_vec(&sidecar).unwrap()).unwrap();
+    let leaf_at = Vec3::new(PLANE_X, 0.0, -100.0);
+    let wall_half = Vec3::new(40.0, HALF_HEIGHT, HALF_WIDTH);
+    let wall_a = prop_box(
+        "meshes\\wall_a.glb",
+        leaf_at + Vec3::new(0.0, HALF_HEIGHT, -2.0 * HALF_WIDTH),
+        wall_half,
+    );
+    let wall_b = prop_box(
+        "meshes\\wall_b.glb",
+        leaf_at + Vec3::new(0.0, HALF_HEIGHT, 2.0 * HALF_WIDTH),
+        wall_half,
+    );
+    let (mut batch, _) = super::test_world::cell_with_props(ground_batch(), &[wall_a, wall_b], 0);
+    let mut group = object_group(
+        RAGDOLL_PATH,
+        vec![placement(RAGDOLL_REF, leaf_at)],
+        true,
+        Some(2.0),
+    );
+    group.ragdoll_sidecar = Some(path.to_str().unwrap().to_owned());
+    batch.objects.push(group);
+    let wall_shape = prop_box("wall", Vec3::ZERO, wall_half).shape;
+    let legacy_shape = prop_box(
+        RAGDOLL_PATH,
+        Vec3::new(0.0, height, 0.0),
+        Vec3::new(HALF_THICKNESS, HALF_HEIGHT, HALF_WIDTH),
+    )
+    .shape;
+    let baked = bake(
+        &batch,
+        &[
+            ("meshes\\wall_a.glb", vec![wall_shape.clone()]),
+            ("meshes\\wall_b.glb", vec![wall_shape]),
+            (RAGDOLL_PATH, vec![legacy_shape]),
+        ],
+    );
+    let movement = PlayerMovement::default();
+    let pace = movement.standing.run.forward;
+    let mut sim = SimWorld::new(movement, EyeHeights::default(), WorldClock::fixture());
+    sim.apply(SimCommand::AddCellColliders {
+        grid: HOME_CELL,
+        batch: Arc::new(batch),
+        baked: Some(baked),
+    });
+    sim.apply(SimCommand::SetPhysicsCenter {
+        grid: HOME_CELL,
+        radius: 1,
+    });
+    tick(&mut sim, 2);
+    let joint = sim
+        .physics
+        .world
+        .impulse_joints
+        .iter()
+        .next()
+        .expect("hinge exists")
+        .1;
+    let (anchor, leaf) = (joint.body1(), joint.body2());
+    let anchor_start = *sim.physics.world.bodies[anchor].position();
+    let leaf_start = *sim.physics.world.bodies[leaf].rotation();
+    drop_player_above(
+        &mut sim,
+        leaf_at + Vec3::new(-START_DISTANCE, 0.0, HALF_WIDTH / 2.0),
+        FLOOR,
+    );
+    hold(&mut sim, running(0.0));
+    let ticks =
+        ((START_DISTANCE + RADIUS) / pace / FIXED_DT + MARGIN_SECONDS / FIXED_DT).ceil() as u32;
+    let mut max_turn = 0.0_f32;
+    for _ in 0..ticks {
+        tick(&mut sim, 1);
+        let rotation = *sim.physics.world.bodies[leaf].rotation() * leaf_start.inverse();
+        max_turn = max_turn.max(2.0 * rotation.y.abs().atan2(rotation.w.abs()));
+    }
+    let end = position(&sim);
+    assert!(end.x > PLANE_X + RADIUS, "player ended at {end}");
+    assert!(
+        max_turn > (RADIUS / (2.0 * HALF_WIDTH)).asin(),
+        "leaf turned {max_turn} radians"
+    );
+    assert_eq!(*sim.physics.world.bodies[anchor].position(), anchor_start);
+}
