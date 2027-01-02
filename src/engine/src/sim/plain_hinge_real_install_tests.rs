@@ -1,4 +1,4 @@
-//! The plain hinge models of an installation (gates, a mirror ball, a fan light) become the bodies
+//! The plain hinge models of an installation become the bodies
 //! and joints of their sidecars in the sim, and a player running at the default pace gets through the
 //! two-leaf gate. Ignored by default: they need the conversion with extractor version 5.
 //!
@@ -7,18 +7,17 @@
 
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::details::ShapeCastOptions;
-use rapier3d::prelude::{Capsule, ImpulseJointHandle, Pose};
+use rapier3d::prelude::{Capsule, ColliderHandle, ImpulseJointHandle, Pose, QueryFilter};
 
 use super::collision::{CellColliderBatch, ObjectColliderGroup};
 use super::commands::{PlayerInput, SimCommand};
-use super::mirror::{scene_query_filter, static_scene_query_filter};
+use super::mirror::{mover_scene_query_filter, scene_query_filter};
 use super::player::{CENTER_ABOVE_FEET, PLAYER_SHAPE, WALKING_LIMITS};
 use super::test_world::{hold, position, running, tick};
 use super::{EyeHeights, FIXED_DT, PlayerMovement, SimWorld, WorldClock};
-use crate::assets::db::test_support::installed_database_path;
 use crate::rendering::world_streamer::real_install::{
     PlainHingeModel, interior_cells_placing, interior_collision, plain_hinge_models,
 };
@@ -35,19 +34,21 @@ fn placed_in_an_interior(models: &[PlainHingeModel]) -> Vec<Placed<'_>> {
     let mut pending: Vec<&PlainHingeModel> = models.iter().collect();
     let mut placed = Vec::new();
     for cell in interior_cells_placing(models) {
-        if pending.is_empty() {
-            break;
-        }
         let (batch, _) = interior_collision(&cell);
         for group in &batch.objects {
-            let holds_ragdoll = group.ragdoll_sidecar.is_some() && !group.placements.is_empty();
-            if let Some(at) = pending.iter().position(|model| model.path == group.path)
-                && holds_ragdoll
-            {
-                placed.push(Placed {
-                    model: pending.remove(at),
-                    cell: cell.clone(),
-                });
+            if models.iter().any(|model| model.path == group.path) && !group.placements.is_empty() {
+                assert!(
+                    group.ragdoll_sidecar.is_some(),
+                    "{}: {} placements without a ragdoll sidecar in {cell}",
+                    group.path,
+                    group.placements.len()
+                );
+                if let Some(at) = pending.iter().position(|model| model.path == group.path) {
+                    placed.push(Placed {
+                        model: pending.remove(at),
+                        cell: cell.clone(),
+                    });
+                }
             }
         }
     }
@@ -71,6 +72,10 @@ fn group_of(placed: &Placed) -> (ObjectColliderGroup, BakedCellColliders) {
 fn sim_holding(group: ObjectColliderGroup, baked: BakedCellColliders) -> SimWorld {
     let mut batch = CellColliderBatch::default();
     batch.objects.push(group);
+    sim_with_batch(Arc::new(batch), baked)
+}
+
+fn sim_with_batch(batch: Arc<CellColliderBatch>, baked: BakedCellColliders) -> SimWorld {
     let mut sim = SimWorld::new(
         PlayerMovement::default(),
         EyeHeights::default(),
@@ -79,7 +84,7 @@ fn sim_holding(group: ObjectColliderGroup, baked: BakedCellColliders) -> SimWorl
     sim.apply(SimCommand::SetInteriorMode(true));
     sim.apply(SimCommand::AddCellColliders {
         grid: (0, 0),
-        batch: Arc::new(batch),
+        batch,
         baked: Some(baked),
     });
     sim.apply(SimCommand::SetPhysicsCenter {
@@ -92,7 +97,7 @@ fn sim_holding(group: ObjectColliderGroup, baked: BakedCellColliders) -> SimWorl
 
 #[test]
 #[ignore = "needs the conversion with extractor version 5"]
-fn every_placed_plain_hinge_model_builds_the_bodies_and_hinges_of_its_sidecar() {
+fn plain_hinge_models_placed_in_interiors_build_the_bodies_and_hinges_of_their_sidecars() {
     let models = plain_hinge_models();
     assert!(!models.is_empty(), "no converted model holds plain hinges");
     let placed = placed_in_an_interior(&models);
@@ -117,31 +122,35 @@ fn every_placed_plain_hinge_model_builds_the_bodies_and_hinges_of_its_sidecar() 
 }
 
 const GATE_REFERENCE: &str = "02FE24:Fallout4.esm";
-const LINE_FRACTIONS: [f32; 3] = [0.35, 0.5, 0.65];
+const CENTER_LINE_FRACTION: f32 = 0.5;
+const FLANK_LINE_OFFSET: f32 = 0.15;
+const LINES_ACROSS_OPENING: [f32; 3] = [
+    CENTER_LINE_FRACTION - FLANK_LINE_OFFSET,
+    CENTER_LINE_FRACTION,
+    CENTER_LINE_FRACTION + FLANK_LINE_OFFSET,
+];
 const START_LEAF_LENGTHS: f32 = 2.0;
 const BEYOND_PLANE_LEAF_LENGTHS: f32 = 2.0;
 const HOLD_SETTLING_MARGIN_SECONDS: f32 = 1.0;
-const REST_SECONDS: f32 = 7.0;
-const RESTING_BAND_IN_OFFSETS: f32 = 2.0;
+const REST_SETTLING_SECONDS: f32 = 7.0;
 
 fn ticks_of(seconds: f32) -> u32 {
     (seconds / FIXED_DT).ceil() as u32
 }
 
-fn gate_cell() -> String {
-    let path = installed_database_path().replace('\\', "/");
-    let uri = format!("file:{path}?mode=ro&immutable=1");
-    let db = rusqlite::Connection::open_with_flags(
-        uri,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )
-    .expect("open the installed database read-only");
-    db.query_row(
-        "SELECT cell_form_key FROM placed_objects WHERE form_key = ?1",
-        [GATE_REFERENCE],
-        |row| row.get::<_, String>(0),
-    )
-    .expect("the two-leaf gate has a placement and a cell")
+fn gate_cell(models: &[PlainHingeModel]) -> String {
+    interior_cells_placing(models)
+        .into_iter()
+        .find(|cell| {
+            let (batch, _) = interior_collision(cell);
+            batch.objects.iter().any(|group| {
+                group
+                    .placements
+                    .iter()
+                    .any(|placement| placement.ref_key.as_deref() == Some(GATE_REFERENCE))
+            })
+        })
+        .expect("the two-leaf gate has an interior placement")
 }
 
 fn hinge_anchor(sim: &SimWorld, joint: ImpulseJointHandle) -> Vec3 {
@@ -235,70 +244,106 @@ struct RestContact {
     reference: String,
 }
 
-fn file_stem(path: &str) -> String {
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    name.split('.').next().unwrap_or(name).to_lowercase()
-}
-
-fn contact_in_direction(sim: &SimWorld, rest: Vec3, direction: Vec3) -> Option<RestContact> {
+fn contacts_in_direction(
+    sim: &SimWorld,
+    rest: Vec3,
+    direction: Vec3,
+    distance: f32,
+) -> Vec<RestContact> {
     let [low, high] = PLAYER_SHAPE.segment();
     let capsule = Capsule::new(low, high, PLAYER_SHAPE.radius());
-    let (collider, hit) = sim
-        .physics
-        .world
-        .query_pipeline_with_filter(static_scene_query_filter(false))
-        .cast_shape(
-            &Pose::from_translation(rest),
-            direction,
-            &capsule,
-            ShapeCastOptions {
-                target_distance: 0.0,
-                stop_at_penetration: false,
-                max_time_of_impact: WALKING_LIMITS.offset * RESTING_BAND_IN_OFFSETS,
-                compute_impact_geometry_on_penetration: true,
-            },
-        )?;
-    let (model, reference) = sim
-        .physics
-        .describe_collider(collider)
-        .unwrap_or_else(|| ("unattributed".to_owned(), None));
-    Some(RestContact {
-        gap: hit.time_of_impact,
-        normal: hit.normal1,
-        model,
-        reference: reference.unwrap_or_else(|| "none".to_owned()),
-    })
+    let world = &sim.physics.world;
+    let mut contacts = Vec::new();
+    for (handle, _) in world.colliders.iter() {
+        let only_this = |candidate: ColliderHandle, _: &_| candidate == handle;
+        for mut filter in [
+            mover_scene_query_filter(true, true),
+            sim.physics.player_dynamic_filter(),
+        ] {
+            filter.predicate = Some(&only_this);
+            let Some((collider, hit)) = world.query_pipeline_with_filter(filter).cast_shape(
+                &Pose::from_translation(rest),
+                direction,
+                &capsule,
+                ShapeCastOptions {
+                    target_distance: 0.0,
+                    stop_at_penetration: false,
+                    max_time_of_impact: distance,
+                    compute_impact_geometry_on_penetration: true,
+                },
+            ) else {
+                continue;
+            };
+            let (model, reference) = sim
+                .physics
+                .describe_collider(collider)
+                .unwrap_or_else(|| ("unattributed".to_owned(), None));
+            contacts.push(RestContact {
+                gap: hit.time_of_impact,
+                normal: hit.normal1,
+                model,
+                reference: reference.unwrap_or_else(|| "none".to_owned()),
+            });
+        }
+    }
+    contacts
+}
+
+fn leaf_turn_requirements(
+    sim: &SimWorld,
+    hinges: &[ImpulseJointHandle; 2],
+    spawn: Vec3,
+    direction: Vec3,
+    axis: Vec3,
+    distance: f32,
+) -> Vec<(ImpulseJointHandle, f32)> {
+    let world = &sim.physics.world;
+    let [low, high] = PLAYER_SHAPE.segment();
+    let capsule = Capsule::new(low, high, PLAYER_SHAPE.radius());
+    hinges.iter().filter_map(|&hinge| {
+        let joint = world.impulse_joints.get(hinge).expect("the joint exists");
+        let body = &world.bodies[joint.body2()];
+        let overlaps = body.colliders().iter().any(|&collider| {
+            let only_leaf = |handle: ColliderHandle, _: &_| handle == collider;
+            let filter = QueryFilter { predicate: Some(&only_leaf), ..QueryFilter::default() };
+            world.query_pipeline_with_filter(filter).cast_shape(
+                &Pose::from_translation(spawn + Vec3::Y * CENTER_ABOVE_FEET),
+                direction,
+                &capsule,
+                ShapeCastOptions {
+                    target_distance: 0.0,
+                    stop_at_penetration: true,
+                    max_time_of_impact: distance,
+                    compute_impact_geometry_on_penetration: true,
+                },
+            ).is_some()
+        });
+        if !overlaps { return None; }
+        let align = Pose::from_parts(Vec3::ZERO, Quat::from_rotation_arc(direction, Vec3::Z));
+        let bounds = body.colliders().iter().map(|&handle| {
+            let collider = &world.colliders[handle];
+            collider.shape().compute_aabb(&(align * *collider.position()))
+        })
+            .reduce(|a, b| a.merged(&b)).expect("gate leaf has a collider");
+        let half_thickness = bounds.half_extents().z;
+        let hinge_distance = (spawn - hinge_anchor(sim, hinge)).dot(axis).abs();
+        let radius = PLAYER_SHAPE.radius();
+        let clearance = radius + half_thickness;
+        assert!(hinge_distance > clearance, "line cannot clear hinge: distance {hinge_distance}, half thickness {half_thickness}, radius {radius}");
+        Some((hinge, (clearance / hinge_distance).asin()))
+    }).collect()
 }
 
 fn route_sim(cell: &str) -> SimWorld {
     let (batch, baked) = interior_collision(cell);
-    let mut sim = SimWorld::new(
-        PlayerMovement::default(),
-        EyeHeights::default(),
-        WorldClock::fixture(),
-    );
-    sim.apply(SimCommand::SetInteriorMode(true));
-    sim.apply(SimCommand::AddCellColliders {
-        grid: (0, 0),
-        batch,
-        baked: Some(baked),
-    });
-    sim.apply(SimCommand::SetPhysicsCenter {
-        grid: (0, 0),
-        radius: 1,
-    });
-    tick(&mut sim, 2);
-    sim
+    sim_with_batch(batch, baked)
 }
 
 #[test]
 #[ignore = "needs the conversion with extractor version 5"]
 fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_obstacle() {
-    let gate_models: Vec<String> = plain_hinge_models()
-        .iter()
-        .map(|model| file_stem(&model.path))
-        .collect();
-    let cell = gate_cell();
+    let models = plain_hinge_models();
+    let cell = gate_cell(&models);
     let geometry = route_sim(&cell);
     let hinges = gate_hinges(&geometry);
     let mut anchors = hinges.map(|hinge| hinge_anchor(&geometry, hinge));
@@ -321,60 +366,123 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
     let plane = (anchors[0] + anchors[1]) * 0.5;
     let line_point = |fraction: f32| anchors[0] + opening * fraction;
     let search_height = length + CENTER_ABOVE_FEET;
-    // Prefer the positive perpendicular side when both sides have free floor.
-    let (approach, starts) = [perpendicular, -perpendicular].into_iter().find_map(|side| {
-        LINE_FRACTIONS.into_iter().map(|fraction| {
-            free_floor(&geometry, line_point(fraction) + side * length * START_LEAF_LENGTHS, search_height)
-        }).collect::<Option<Vec<_>>>().map(|starts| (side, starts))
-    }).expect("precondition: every start must be free and on walkable floor on one side of the two-leaf gate");
-    let direction = -approach;
-    let yaw = direction.z.atan2(direction.x);
-    let run_seconds = length * (START_LEAF_LENGTHS + BEYOND_PLANE_LEAF_LENGTHS)
-        / PlayerMovement::default().standing.run.forward
-        + HOLD_SETTLING_MARGIN_SECONDS;
-    for (fraction, spawn) in LINE_FRACTIONS.into_iter().zip(starts) {
-        let mut sim = route_sim(&cell);
-        sim.apply(SimCommand::SpawnPlayer { pos: spawn });
-        tick(&mut sim, 2);
-        hold(&mut sim, running(yaw));
-        let mut crossed = false;
-        for _ in 0..ticks_of(run_seconds) {
+    let sides: Vec<_> = [perpendicular, -perpendicular]
+        .into_iter()
+        .filter_map(|side| {
+            LINES_ACROSS_OPENING
+                .into_iter()
+                .map(|fraction| {
+                    free_floor(
+                        &geometry,
+                        line_point(fraction) + side * length * START_LEAF_LENGTHS,
+                        search_height,
+                    )
+                })
+                .collect::<Option<Vec<_>>>()
+                .filter(|starts| {
+                    starts.iter().all(|spawn| {
+                        contacts_in_direction(
+                            &geometry,
+                            *spawn + Vec3::Y * CENTER_ABOVE_FEET,
+                            -side,
+                            length * START_LEAF_LENGTHS,
+                        )
+                        .iter()
+                        .all(|contact| {
+                            contact.reference == GATE_REFERENCE
+                                || contact.normal.y >= WALKING_LIMITS.max_slope_climb.cos()
+                        })
+                    })
+                })
+                .map(|starts| (side, starts))
+        })
+        .collect();
+    assert!(
+        !sides.is_empty(),
+        "precondition: no side has free starts and unobstructed approaches for all {} lines",
+        LINES_ACROSS_OPENING.len()
+    );
+    for (approach, starts) in sides {
+        let direction = -approach;
+        let yaw = direction.z.atan2(direction.x);
+        let run_seconds = length * (START_LEAF_LENGTHS + BEYOND_PLANE_LEAF_LENGTHS)
+            / PlayerMovement::default().standing.run.forward
+            + HOLD_SETTLING_MARGIN_SECONDS;
+        for (fraction, spawn) in LINES_ACROSS_OPENING.into_iter().zip(starts) {
+            let mut sim = route_sim(&cell);
+            let hinges = gate_hinges(&sim);
+            let requirements = leaf_turn_requirements(
+                &sim,
+                &hinges,
+                spawn,
+                direction,
+                axis,
+                length * (START_LEAF_LENGTHS + BEYOND_PLANE_LEAF_LENGTHS),
+            );
+            let mut turns: Vec<_> = requirements
+                .into_iter()
+                .map(|(hinge, required)| {
+                    let joint = sim
+                        .physics
+                        .world
+                        .impulse_joints
+                        .get(hinge)
+                        .expect("the joint exists");
+                    let body = joint.body2();
+                    (
+                        body,
+                        *sim.physics.world.bodies[body].rotation(),
+                        required,
+                        0.0_f32,
+                    )
+                })
+                .collect();
+            sim.apply(SimCommand::SpawnPlayer { pos: spawn });
+            tick(&mut sim, 2);
+            hold(&mut sim, running(yaw));
+            let mut crossed = false;
+            for _ in 0..ticks_of(run_seconds) {
+                tick(&mut sim, 1);
+                crossed |= (position(&sim) - plane).dot(direction) > 0.0;
+                for (body, start, _, max_turn) in &mut turns {
+                    *max_turn = max_turn
+                        .max(start.angle_between(*sim.physics.world.bodies[*body].rotation()));
+                }
+            }
+            for (_, _, required, actual) in turns {
+                assert!(
+                    actual >= required,
+                    "line {fraction}, approach {approach}: leaf turned {actual} radians, needs {required}"
+                );
+            }
+            hold(&mut sim, PlayerInput::default());
+            tick(&mut sim, ticks_of(REST_SETTLING_SECONDS));
+            let rest = position(&sim);
             tick(&mut sim, 1);
-            crossed |= (position(&sim) - plane).dot(direction) > 0.0;
+            let displacement = position(&sim).distance(rest);
+            assert!(
+                crossed,
+                "line {fraction}: never crossed plane {plane}, start {spawn}, rest {rest}, direction {direction}"
+            );
+            assert!(
+                displacement <= WALKING_LIMITS.offset,
+                "line {fraction}: player did not rest at {rest}, displacement {displacement}"
+            );
+            let contacts = contacts_in_direction(&sim, rest, direction, WALKING_LIMITS.offset);
+            let blocking = contacts.iter().filter(|contact| {
+                contact.normal.dot(-direction) > 0.0
+                    && contact.normal.y.abs() < WALKING_LIMITS.max_slope_climb.cos()
+            });
+            let closest = blocking.clone().min_by(|a, b| a.gap.total_cmp(&b.gap));
+            let other = blocking
+                .filter(|contact| contact.reference != GATE_REFERENCE)
+                .min_by(|a, b| a.gap.total_cmp(&b.gap));
+            assert!(
+                other.is_some(),
+                "line {fraction}, approach {approach}: no non-gate blocking contact within {}, closest {:?}, rest {rest}",
+                WALKING_LIMITS.offset,
+                closest.map(|c| (&c.model, &c.reference, c.gap, c.normal))
+            );
         }
-        hold(&mut sim, PlayerInput::default());
-        tick(&mut sim, ticks_of(REST_SECONDS));
-        let rest = position(&sim);
-        tick(&mut sim, 1);
-        let displacement = position(&sim).distance(rest);
-        assert!(
-            crossed,
-            "line {fraction}: never crossed plane {plane}, start {spawn}, rest {rest}, direction {direction}"
-        );
-        assert!(
-            displacement <= WALKING_LIMITS.offset,
-            "line {fraction}: player did not rest at {rest}, displacement {displacement}"
-        );
-        let contact = contact_in_direction(&sim, rest, direction).unwrap_or_else(|| {
-            panic!("line {fraction}: no body in contact band at rest {rest}, direction {direction}")
-        });
-        assert!(
-            contact.reference != GATE_REFERENCE
-                && !gate_models.contains(&file_stem(&contact.model)),
-            "line {fraction}: rested against the gate: {} {}, gap {}, normal {}, rest {rest}",
-            contact.model,
-            contact.reference,
-            contact.gap,
-            contact.normal
-        );
-        assert!(
-            contact.normal.dot(-direction) > 0.0
-                && contact.normal.y.abs() < WALKING_LIMITS.max_slope_climb.cos(),
-            "line {fraction}: contact {} {} is floor or faces away: normal {}, gap {}, rest {rest}",
-            contact.model,
-            contact.reference,
-            contact.normal,
-            contact.gap
-        );
     }
 }
