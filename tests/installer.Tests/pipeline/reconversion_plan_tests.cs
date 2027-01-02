@@ -12,6 +12,20 @@ namespace InstallerTests.Pipeline
         private static Dictionary<AssetGroup, int> CurrentWith(AssetGroup group, int revision) =>
             Current.ToDictionary(r => r.Key, r => r.Key == group ? revision : r.Value);
 
+        [Theory]
+        [InlineData(13)]
+        [InlineData(14)]
+        [InlineData(15)]
+        [InlineData(16)]
+        public void AnimatedObjectRevisionRebuildsDatabaseAndScripts(int priorRevision)
+        {
+            Assert.Equal(17, Current[AssetGroup.TexturesDatabase]);
+            var prior = CurrentWith(AssetGroup.TexturesDatabase, priorRevision);
+            var plan = ReconversionPlan.Decide(Installed(prior), Current);
+            Assert.True(plan.Reconverts(AssetGroup.TexturesDatabase));
+            Assert.True(plan.Reconverts(AssetGroup.Scripts));
+        }
+
         [Fact]
         public void ReconvertAllKeepsNothing()
         {

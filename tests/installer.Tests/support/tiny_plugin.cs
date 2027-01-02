@@ -262,6 +262,15 @@ namespace InstallerTests
             return record;
         }
 
+        public AnimatedObject AddAnimatedObject(string editorId, string? model, string? unloadEvent)
+        {
+            var record = _mod.AnimatedObjects.AddNew(editorId);
+            if (model != null) record.Model = new Model { File = model };
+            record.UnloadEvent = unloadEvent;
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         public AddonNode AddAddonNode(string editorId, string model, Action<AddonNode>? configure = null)
         {
             var record = _mod.AddonNodes.AddNew(editorId);
