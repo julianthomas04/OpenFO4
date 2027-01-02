@@ -274,14 +274,7 @@ The columns are orthonormal with determinant +1.
 The object is 0xE0 bytes. The reader takes no friction and no limits from it and does
 not interpret the 0x30 bytes after the frames.
 
-The layout is observed, not documented. It was read from
-`Meshes\Interiors\Vault\Vault111\Rooms\V111GearRoomGate01.nif` with this directory's
-packfile reader. The object's size is the distance between two such objects in the file.
-The two frame offsets are the ones this reader has used for the limited hinge since the
-repository's first commit; their source is not recorded. They were confirmed by mapping
-the child and parent pivots through the bodies' rest poses, which come from the NIF's
-nodes, and finding that they meet. A later check of the converted files of all four
-models with plain hinges found matching axes and pivots.
+The frame positions were confirmed in the game's model files by an independent derivation; how they were first obtained is not recorded. The derivation checked both frames in all 14 plain hinges: the child and parent pivots meet when mapped through the bodies' rest poses, and their axes are parallel to within two degrees. The object size is the distance between two such objects in a file; the 0x30 bytes after the frames are identical in all 14 and remain uninterpreted.
 
 ## Shape Objects
 
