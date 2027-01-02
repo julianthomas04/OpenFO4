@@ -5,7 +5,7 @@
 //! The models, the base objects placing them and the cells holding those are found at run time;
 //! the route walk selects its gate by reference.
 
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 use glam::{Quat, Vec3};
 use rapier3d::parry::bounding_volume::BoundingVolume;
@@ -205,37 +205,96 @@ fn leaf_length(sim: &SimWorld, hinges: &[ImpulseJointHandle; 2], axis: Vec3) -> 
         / hinges.len() as f32
 }
 
-fn free_floor(sim: &SimWorld, point: Vec3, search_height: f32) -> Option<Vec3> {
+#[derive(Debug)]
+enum StartRefusal {
+    Overlap(String),
+    NoFloor,
+    OpeningFloor(Box<StartRefusal>),
+    DifferentFloor(f32),
+    Obstacle {
+        reference: String,
+        distance: f32,
+        normal: Vec3,
+    },
+}
+
+impl fmt::Display for StartRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Overlap(reference) => write!(f, "start overlaps reference {reference}"),
+            Self::NoFloor => write!(f, "no walkable floor"),
+            Self::OpeningFloor(reason) => write!(f, "opening floor: {reason}"),
+            Self::DifferentFloor(difference) => {
+                write!(f, "other floor, height difference {difference}")
+            }
+            Self::Obstacle {
+                reference,
+                distance,
+                normal,
+            } => {
+                write!(
+                    f,
+                    "approach obstacle reference {reference}, distance {distance}, normal {normal}"
+                )
+            }
+        }
+    }
+}
+
+fn collider_reference(sim: &SimWorld, collider: ColliderHandle) -> String {
+    sim.physics
+        .describe_collider(collider)
+        .and_then(|(_, reference)| reference)
+        .unwrap_or_else(|| "unattributed".to_owned())
+}
+
+fn free_floor(
+    sim: &SimWorld,
+    feet: Vec3,
+    search_distance: f32,
+    static_only: bool,
+) -> Result<Vec3, StartRefusal> {
     let [low, high] = PLAYER_SHAPE.segment();
     let capsule = Capsule::new(low, high, PLAYER_SHAPE.radius());
     let queries = sim
         .physics
         .world
-        .query_pipeline_with_filter(scene_query_filter());
-    let origin = point + Vec3::Y * search_height;
-    let (_, hit) = queries.cast_shape(
-        &Pose::from_translation(origin),
-        Vec3::NEG_Y,
-        &capsule,
-        ShapeCastOptions {
-            target_distance: WALKING_LIMITS.offset,
-            stop_at_penetration: true,
-            max_time_of_impact: search_height * 2.0,
-            compute_impact_geometry_on_penetration: true,
-        },
-    )?;
+        .query_pipeline_with_filter(if static_only {
+            mover_scene_query_filter(true, true)
+        } else {
+            scene_query_filter()
+        });
+    let origin = feet + Vec3::Y * CENTER_ABOVE_FEET;
+    if let Some((collider, _)) = queries
+        .intersect_shape(Pose::from_translation(origin), &capsule)
+        .next()
+    {
+        return Err(StartRefusal::Overlap(collider_reference(sim, collider)));
+    }
+    let (_, hit) = queries
+        .cast_shape(
+            &Pose::from_translation(origin),
+            Vec3::NEG_Y,
+            &capsule,
+            ShapeCastOptions {
+                target_distance: WALKING_LIMITS.offset,
+                stop_at_penetration: true,
+                max_time_of_impact: search_distance,
+                compute_impact_geometry_on_penetration: true,
+            },
+        )
+        .ok_or(StartRefusal::NoFloor)?;
     if hit.normal1.y < WALKING_LIMITS.max_slope_climb.cos() || hit.time_of_impact <= 0.0 {
-        return None;
+        return Err(StartRefusal::NoFloor);
     }
     let centre = origin - Vec3::Y * hit.time_of_impact;
-    if queries
+    if let Some((collider, _)) = queries
         .intersect_shape(Pose::from_translation(centre), &capsule)
         .next()
-        .is_some()
     {
-        return None;
+        return Err(StartRefusal::Overlap(collider_reference(sim, collider)));
     }
-    Some(centre - Vec3::Y * CENTER_ABOVE_FEET)
+    Ok(centre - Vec3::Y * CENTER_ABOVE_FEET)
 }
 
 struct RestContact {
@@ -290,6 +349,42 @@ fn contacts_in_direction(
         }
     }
     contacts
+}
+
+fn approach_start(
+    sim: &SimWorld,
+    line: Vec3,
+    side: Vec3,
+    distance: f32,
+) -> Result<Vec3, StartRefusal> {
+    let opening_floor = free_floor(sim, line, distance, true)
+        .map_err(|reason| StartRefusal::OpeningFloor(Box::new(reason)))?;
+    let spawn = free_floor(sim, line + side * distance, distance, false)?;
+    let difference = (spawn.y - opening_floor.y).abs();
+    if difference > WALKING_LIMITS.step_up {
+        return Err(StartRefusal::DifferentFloor(difference));
+    }
+    if let Some(contact) = contacts_in_direction(
+        sim,
+        spawn + Vec3::Y * (CENTER_ABOVE_FEET + WALKING_LIMITS.step_up),
+        -side,
+        distance,
+    )
+    .into_iter()
+    .filter(|contact| {
+        contact.static_pass
+            && contact.reference != GATE_REFERENCE
+            && contact.normal.y < WALKING_LIMITS.max_slope_climb.cos()
+    })
+    .min_by(|a, b| a.gap.total_cmp(&b.gap))
+    {
+        return Err(StartRefusal::Obstacle {
+            reference: contact.reference,
+            distance: contact.gap,
+            normal: contact.normal,
+        });
+    }
+    Ok(spawn)
 }
 
 fn leaf_turn_requirements(
@@ -368,44 +463,33 @@ fn a_player_running_each_route_line_passes_the_gate_and_rests_against_the_next_o
     assert!(length > 0.0, "gate leaves have no length: {length}");
     let plane = (anchors[0] + anchors[1]) * 0.5;
     let line_point = |fraction: f32| anchors[0] + opening * fraction;
-    let search_height = length + CENTER_ABOVE_FEET;
-    let sides: Vec<_> = [perpendicular, -perpendicular]
-        .into_iter()
-        .filter_map(|side| {
-            LINES_ACROSS_OPENING
-                .into_iter()
-                .map(|fraction| {
-                    free_floor(
-                        &geometry,
-                        line_point(fraction)
-                            + side * length * START_DISTANCE_FOR_ACCELERATION_IN_LEAF_LENGTHS,
-                        search_height,
-                    )
-                })
-                .collect::<Option<Vec<_>>>()
-                .filter(|starts| {
-                    starts.iter().all(|spawn| {
-                        contacts_in_direction(
-                            &geometry,
-                            *spawn + Vec3::Y * (CENTER_ABOVE_FEET + WALKING_LIMITS.step_up),
-                            -side,
-                            length * START_DISTANCE_FOR_ACCELERATION_IN_LEAF_LENGTHS,
-                        )
-                        .iter()
-                        .all(|contact| {
-                            !contact.static_pass
-                                || contact.reference == GATE_REFERENCE
-                                || contact.normal.y >= WALKING_LIMITS.max_slope_climb.cos()
-                        })
-                    })
-                })
-                .map(|starts| (side, starts))
-        })
-        .collect();
+    let mut sides = Vec::new();
+    let mut diagnostics = Vec::new();
+    for side in [perpendicular, -perpendicular] {
+        let mut starts = Vec::new();
+        for fraction in LINES_ACROSS_OPENING {
+            match approach_start(
+                &geometry,
+                line_point(fraction),
+                side,
+                length * START_DISTANCE_FOR_ACCELERATION_IN_LEAF_LENGTHS,
+            ) {
+                Ok(spawn) => {
+                    diagnostics.push(format!("side {side}, line {fraction}: qualifies"));
+                    starts.push(spawn);
+                }
+                Err(reason) => diagnostics.push(format!("side {side}, line {fraction}: {reason}")),
+            }
+        }
+        if starts.len() == LINES_ACROSS_OPENING.len() {
+            sides.push((side, starts));
+        }
+    }
     assert!(
         !sides.is_empty(),
-        "precondition: no side has free starts and unobstructed approaches for all {} lines",
-        LINES_ACROSS_OPENING.len()
+        "precondition: no side has free starts and unobstructed approaches for all {} lines: {}",
+        LINES_ACROSS_OPENING.len(),
+        diagnostics.join("; ")
     );
     for (approach, starts) in sides {
         let direction = -approach;
