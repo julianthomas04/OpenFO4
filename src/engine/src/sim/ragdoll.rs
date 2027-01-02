@@ -1277,23 +1277,16 @@ fn joint_for(constraint: &RagdollConstraint, scale: f32) -> GenericJoint {
                 &[JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ],
             )
         }
-        JointKind::LimitedHinge { range } => (
-            GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+        JointKind::LimitedHinge { .. } | JointKind::Hinge => {
+            let mut builder = GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
                 .local_frame1(frame_parent)
                 .local_frame2(frame_child)
-                .contacts_enabled(false)
-                .limits(JointAxis::AngX, widen_range(range))
-                .build(),
-            &[JointAxis::AngX],
-        ),
-        JointKind::Hinge => (
-            GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
-                .local_frame1(frame_parent)
-                .local_frame2(frame_child)
-                .contacts_enabled(false)
-                .build(),
-            &[JointAxis::AngX],
-        ),
+                .contacts_enabled(false);
+            if let JointKind::LimitedHinge { range } = constraint.kind {
+                builder = builder.limits(JointAxis::AngX, widen_range(range));
+            }
+            (builder.build(), &[JointAxis::AngX])
+        }
     };
     soften_joint(&mut joint);
     let torque = constraint.friction.unwrap_or(0.0) * FRICTION_TORQUE_SCALE;

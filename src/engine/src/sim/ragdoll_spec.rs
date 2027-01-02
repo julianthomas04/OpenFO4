@@ -45,7 +45,7 @@ pub enum JointKind {
     },
     /// Hinge about frame X; radians.
     LimitedHinge { range: [f32; 2] },
-    /// Hinge about frame X with no range and no friction: the plain hinge has neither.
+    /// Hinge about frame X with no range or friction.
     Hinge,
 }
 
@@ -56,7 +56,6 @@ pub struct RagdollConstraint {
     pub frame_child: RigidFrame,
     pub frame_parent: RigidFrame,
     pub kind: JointKind,
-    /// `None` for a plain hinge, which has no friction.
     pub friction: Option<f32>,
 }
 
@@ -338,7 +337,12 @@ fn convert_constraint(
                 .ok_or_else(|| fail("hinge range missing or invalid"))?;
             JointKind::LimitedHinge { range }
         }
-        "hinge" => JointKind::Hinge,
+        "hinge" => {
+            if raw.hinge.is_some() {
+                return Err(fail("a plain hinge carries no range"));
+            }
+            JointKind::Hinge
+        }
         _ => return Err(fail("unknown constraint type")),
     };
     match (&kind, raw.friction) {
@@ -541,10 +545,15 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_hinge_entry_ignores_a_range_key() {
+    fn a_plain_hinge_entry_carrying_a_range_is_refused_with_its_reason() {
         let ranged = with(plain_hinge(1, 0), "hinge", json!([-1.0, 0.5]));
-        let spec = parse(&two_bodies_with(&[ranged])).unwrap();
-        assert!(matches!(spec.constraints[0].kind, JointKind::Hinge));
+        assert!(matches!(
+            parse(&two_bodies_with(&[ranged])),
+            Err(RagdollSpecError::Constraint {
+                constraint: 0,
+                reason: "a plain hinge carries no range"
+            })
+        ));
     }
 
     #[test]
@@ -595,10 +604,12 @@ mod tests {
             (
                 "self constraint",
                 with(plain_hinge(1, 0), "parent", json!(1)),
+                "child and parent are the same body",
             ),
             (
                 "negative friction",
                 with(plain_hinge(1, 0), "friction", json!(-1.0)),
+                "friction is not finite and non-negative",
             ),
             (
                 "zero parent frame",
@@ -607,14 +618,15 @@ mod tests {
                     "frame_parent",
                     json!({ "t": [0, 0, 0], "r": [0, 0, 0, 0] }),
                 ),
+                "parent frame is not finite",
             ),
         ];
-        for (name, bad) in cases {
+        for (name, bad, expected_reason) in cases {
             let sidecar = two_bodies_with(&[plain_hinge(1, 0), bad]);
             assert!(
                 matches!(
                     parse(&sidecar),
-                    Err(RagdollSpecError::Constraint { constraint: 1, .. })
+                    Err(RagdollSpecError::Constraint { constraint: 1, reason }) if reason == expected_reason
                 ),
                 "{name}"
             );
